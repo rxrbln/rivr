@@ -209,7 +209,7 @@ host_ext() {
 # other vector lengths and other vector units
 vector_variants() {
 	case $1 in
-	rv64) echo "all/rv64,v=true,zvbb=true,zicond=true,zfa=true,zicbop=true,zfh=true,zvfh=true,zcb=true,vlen=256 all/rv64,v=true,zvbb=true,zicond=true,zfa=true,zicbop=true,zfh=true,zvfh=true,zcb=true,vlen=1024 zve32f/rv64,v=false,zve32f=true,vlen=128" ;;
+	rv64) echo "all/max,vlen=256 all/max,vlen=1024 zve32f/rv64,v=false,zve32f=true,vlen=128" ;;
 	rv32) echo "all/max,vlen=256 all/max,vlen=1024 zve32f/rv32i,m=true,a=true,f=true,d=true,c=true,zve32f=true,vlen=128" ;;
 	arm64) echo "all/max,sve-default-vector-length=16 all/max,sve-default-vector-length=256" ;;
 	x86-64) echo "avx2/ mmx/ 3dnow/phenom 3dnowext/phenom ssse3/Conroe mmx,sse4.1/Penryn avx/SandyBridge" ;;

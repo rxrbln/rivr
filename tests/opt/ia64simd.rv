@@ -1,0 +1,134 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 0
+// IA-64 SIMD: parallel f32 multiply-add (fpma, fpms, fpnma), unsigned byte
+// and signed halfword min/max (pmin1.u, pmax1.u, pmin2, pmax2), unsigned
+// rounding averages (pavg1.raz, pavg2.raz), and vector byte-swaps via
+// mux1.rev + mux2 / shrp
+// ir-target: ia64
+// asm: fpma
+// asm: fpms
+// asm: fpnma
+// asm: pmin1.u
+// asm: pmax1.u
+// asm: pmin2
+// asm: pmax2
+// asm: pavg.raz
+// asm: mux1.rev
+// asm: mux2
+// asm: shrp
+
+pub fn vfma(*f32 a, *f32 b, *f32 c, *f32 out, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        out[i] = a[i] * b[i] + c[i];
+}
+
+pub fn vfms(*f32 a, *f32 b, *f32 c, *f32 out, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        out[i] = a[i] * b[i] - c[i];
+}
+
+pub fn vfnma(*f32 a, *f32 b, *f32 c, *f32 out, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        out[i] = c[i] - a[i] * b[i];
+}
+
+pub fn vminmax8(*u8 a, *u8 b, *u8 mn, *u8 mx, isize n) {
+    for (isize i = 0; i < n; i += 1) {
+        mn[i] = if (a[i] < b[i]) a[i] else b[i];
+        mx[i] = if (a[i] > b[i]) a[i] else b[i];
+    }
+}
+
+pub fn vminmax16(*i16 a, *i16 b, *i16 mn, *i16 mx, isize n) {
+    for (isize i = 0; i < n; i += 1) {
+        mn[i] = if (a[i] < b[i]) a[i] else b[i];
+        mx[i] = if (a[i] > b[i]) a[i] else b[i];
+    }
+}
+
+pub fn vavg8(*u8 a, *u8 b, *u8 out, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        out[i] = ((a[i] as u32 + b[i] as u32 + 1) >> 1) as u8;
+}
+
+pub fn vavg16(*u16 a, *u16 b, *u16 out, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        out[i] = ((a[i] as u32 + b[i] as u32 + 1) >> 1) as u16;
+}
+
+pub fn vbswap16(*u16 a, *u16 out, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        out[i] = (a[i] << 8) | (a[i] >> 8);
+}
+
+pub fn vbswap32(*u32 a, *u32 out, isize n) {
+    for (isize i = 0; i < n; i += 1) {
+        u32 x = a[i];
+        out[i] = (x >> 24) | ((x >> 8) & 0xff00) | ((x << 8) & 0xff0000) | (x << 24);
+    }
+}
+
+fn isize main() {
+    const isize N = 32;
+    [N]f32 fa, fb, fc, fo;
+    [N]u8 ba, bb, bmn, bmx, bo;
+    [N]i16 sa, sb, smn, smx;
+    [N]u16 ha, hb, ho;
+    [N]u32 wa, wo;
+    for (isize i = 0; i < N; i += 1) {
+        fa[i] = (i - 10) as f32;
+        fb[i] = 2.0;
+        fc[i] = (i + 3) as f32;
+        ba[i] = (i * 11 + 10) as u8;
+        bb[i] = (255 - i * 7) as u8;
+        sa[i] = (i * 900 - 14000) as i16;
+        sb[i] = (12000 - i * 800) as i16;
+        ha[i] = (i * 2100 + 30000) as u16;
+        hb[i] = (65535 - i * 1500) as u16;
+        wa[i] = 0x12345678 + (i as u32) * 0x01020304;
+    }
+    ba[0] = 255;
+    bb[0] = 255;
+    ha[0] = 65535;
+    hb[0] = 65535;
+    vfma(&fa[0], &fb[0], &fc[0], &fo[0], N);
+    for (isize i = 0; i < N; i += 1)
+        if (fo[i] != fa[i] * fb[i] + fc[i])
+            return 1;
+    vfms(&fa[0], &fb[0], &fc[0], &fo[0], N);
+    for (isize i = 0; i < N; i += 1)
+        if (fo[i] != fa[i] * fb[i] - fc[i])
+            return 2;
+    vfnma(&fa[0], &fb[0], &fc[0], &fo[0], N);
+    for (isize i = 0; i < N; i += 1)
+        if (fo[i] != fc[i] - fa[i] * fb[i])
+            return 3;
+    vminmax8(&ba[0], &bb[0], &bmn[0], &bmx[0], N);
+    vminmax16(&sa[0], &sb[0], &smn[0], &smx[0], N);
+    vavg8(&ba[0], &bb[0], &bo[0], N);
+    vavg16(&ha[0], &hb[0], &ho[0], N);
+    for (isize i = 0; i < N; i += 1) {
+        if (bmn[i] != (if (ba[i] < bb[i]) ba[i] else bb[i]) ||
+                bmx[i] != (if (ba[i] > bb[i]) ba[i] else bb[i]))
+            return 4;
+        if (smn[i] != (if (sa[i] < sb[i]) sa[i] else sb[i]) ||
+                smx[i] != (if (sa[i] > sb[i]) sa[i] else sb[i]))
+            return 5;
+        if (bo[i] != ((ba[i] as u32 + bb[i] as u32 + 1) >> 1) as u8)
+            return 6;
+        if (ho[i] != ((ha[i] as u32 + hb[i] as u32 + 1) >> 1) as u16)
+            return 7;
+    }
+    vbswap16(&ha[0], &ho[0], N);
+    vbswap32(&wa[0], &wo[0], N);
+    for (isize i = 0; i < N; i += 1) {
+        if (ho[i] != (((ha[i] << 8) | (ha[i] >> 8)) as u16))
+            return 8;
+        u32 x = wa[i];
+        u32 e = (x >> 24) | ((x >> 8) & 0xff00) | ((x << 8) & 0xff0000) | (x << 24);
+        if (wo[i] != e)
+            return 9;
+    }
+    0
+}

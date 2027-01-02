@@ -45,12 +45,27 @@ u32 SPARC::constCost(i64 v) const {
 
 // VIS lane operations (doubles, d = a op b)
 static const VecForm vecForms[] = {
+    {::Op::Add, VL_8, VS_BIN, FPADD8},
     {::Op::Add, VL_16, VS_BIN, FPADD16},
     {::Op::Add, VL_32, VS_BIN, FPADD32},
+    {::Op::Sub, VL_8, VS_BIN, FPSUB8},
     {::Op::Sub, VL_16, VS_BIN, FPSUB16},
     {::Op::Sub, VL_32, VS_BIN, FPSUB32},
+    {::Op::Neg, VL_8, VS_NEG, FPSUB8},
     {::Op::Neg, VL_16, VS_NEG, FPSUB16},
     {::Op::Neg, VL_32, VS_NEG, FPSUB32},
+    {::Op::SMin, VL_8, VS_BIN, FPMIN8},
+    {::Op::SMin, VL_16, VS_BIN, FPMIN16},
+    {::Op::SMin, VL_32, VS_BIN, FPMIN32},
+    {::Op::SMax, VL_8, VS_BIN, FPMAX8},
+    {::Op::SMax, VL_16, VS_BIN, FPMAX16},
+    {::Op::SMax, VL_32, VS_BIN, FPMAX32},
+    {::Op::UMin, VL_8, VS_BIN, FPMINU8},
+    {::Op::UMin, VL_16, VS_BIN, FPMINU16},
+    {::Op::UMin, VL_32, VS_BIN, FPMINU32},
+    {::Op::UMax, VL_8, VS_BIN, FPMAXU8},
+    {::Op::UMax, VL_16, VS_BIN, FPMAXU16},
+    {::Op::UMax, VL_32, VS_BIN, FPMAXU32},
     {::Op::And, VL_INT, VS_BIN, FAND},
     {::Op::Or, VL_INT, VS_BIN, FOR},
     {::Op::Xor, VL_INT, VS_BIN, FXOR},
@@ -1089,10 +1104,16 @@ struct Sel : ISel {
         return;
       }
       break;
-    // VIS 1: 8-bit unsigned saturating add via fexpand (u8 << 4), fpadd16,
-    // and fpack16 with GSR.scale_factor = 3 ((s16 << 3) >> 7 clamped to [0, 255])
+    // VIS 4: direct fpaddus8/fpaddus16; VIS 1: 8-bit unsigned saturating add
+    // via fexpand (u8 << 4), fpadd16, and fpack16 with GSR.scale_factor = 3
     case ::Op::UAddSat: {
-      if (laneBytes(i->ty) != 1)
+      u32 lb = laneBytes(i->ty);
+      if (T.vis4 && (lb == 1 || lb == 2)) {
+        u32 ra = reg(a), rb = reg(b);
+        putR(lb == 1 ? FPADDUS8 : FPADDUS16, v(i), ra, rb);
+        return;
+      }
+      if (lb != 1)
         fatal("internal: no VIS form of vector UAddSat");
       u32 ra = reg(a), rb = reg(b), d = v(i);
       u32 t0 = newV(RC_FP), t1 = newV(RC_FP), t2 = newV(RC_FP), t3 = newV(RC_FP);

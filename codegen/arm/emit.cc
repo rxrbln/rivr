@@ -46,7 +46,8 @@ enum EncFmt : u8 { EF_RD_RN = 1,
                    EF_VINS,
                    EF_ZUNPK,
                    EF_FRINT,
-                   EF_CMP };
+                   EF_CMP,
+                   EF_MMI };
 static constexpr OpRow<u32> ops[OP_COUNT + 1] = {
 #define OP(op, name, ...) {__VA_ARGS__},
 #include "codegen/arm/ops.def"
@@ -488,6 +489,8 @@ bool ARM::enableExt(ExtQuery q) {
       {"fp16", EXT_FP16, FT_F16},
       {"fhm", EXT_FHM, 0},
       {"dotprod", EXT_DOTPROD, 0},
+      {"i8mm", EXT_I8MM, 0},
+      {"cssc", EXT_CSSC, FT_ABS | FT_MINMAX | FT_POPCNT | FT_COUNT32},
       {"mops", EXT_MOPS, FT_REP_MEM | FT_ERMS},
       {"lse", EXT_LSE, 0},
   };
@@ -495,39 +498,38 @@ bool ARM::enableExt(ExtQuery q) {
   bool sve2 = q.name == "all" || q.match("sve2"), sve = sve2 || q.match("sve");
   if (!hit && !sve)
     return false;
-  if ((ext & EXT_DOTPROD) && !(ext & EXT_SVE))
-    vec.dot4 = VecUnit::U8U8;
-  if (ext & EXT_FP16)
+  if (sve) {
+    ext |= EXT_SVE | (sve2 ? (u32)EXT_SVE2 : 0u);
+    vec.bytes = 0;
+    vec.mulLong = false;
+    vec.splatLane = false;
+    // urhadd (SVE2), uabd; VAccW into words by udot
+    vec.avg = (ext & EXT_SVE2) != 0;
+    vec.abd = 1 | 2 | 4;
+    vec.accw = 4;
+    vec.sad = true;
+    vec.reverse = false;
+    vec.unpack = vec.bswap = false;
+    vec.slp = vec.casts = false;
+    vec.earlyUnroll = false;
+    vec.partial = true;
+    vec.minBytes = 16;  // the shortest SVE vector
+    vec.ff = true;
+    vec.exact = true;
+    vec.mulhrs = ext & EXT_SVE2 ? VecUnit::SATURATES : VecUnit::NO_ROUND;
+    for (u32 k = 0; k < 4; k++)
+      vec.caps[k] = VC_INT | VC_MUL | VC_CMP | (ext & EXT_SVE2 ? (u32)VC_ROT : 0u) | VC_LT | VC_LTU | VC_USAT | VC_ABS | VC_SMIN | VC_UMIN | VC_RED | VC_IOTA | (k ? (u32)VC_WIDEN : 0u);
+    // float lanes: square root, minima and maxima, compares as masks, signed
+    // conversions of the width, narrower floats converted, rounding in every mode
+    vec.caps[4] = vec.caps[5] = VC_FLOAT | VC_FMA | VC_RED | VC_FSQRT | VC_FMIN | VC_LOGIC | VC_CMP | VC_LT | VC_FTOI | VC_CVT | VC_HALF;
+    vec.caps[6] = VC_FADD | VC_FMUL | VC_FSQRT | VC_FMA | VC_FMIN | VC_RED | VC_LOGIC | VC_CMP | VC_LT;
+    vec.fround[0] = vec.fround[1] = 0x1f;
+    vec.redMax = true;  // fmaxv, fminv, smaxv, sminv, umaxv, uminv
+  } else if ((ext & EXT_FP16) && !(ext & EXT_SVE)) {
     vec.caps[6] = VC_FLOAT | VC_FSQRT | VC_FMA | VC_FMIN | VC_RED | VC_LOGIC | VC_CMP | VC_LT;
-  if (!sve)
-    return true;
-  ext |= EXT_SVE | (sve2 ? (u32)EXT_SVE2 : 0u);
-  vec.bytes = 0;
-  vec.mulLong = false;
-  vec.splatLane = false;
-  // urhadd (SVE2), uabd; VAccW into words by udot
-  vec.avg = sve2;
-  vec.abd = 1 | 2 | 4;
-  vec.accw = 4;
-  vec.sad = true;
-  vec.dot4 = VecUnit::NONE;
-  vec.reverse = false;
-  vec.unpack = vec.bswap = false;
-  vec.slp = vec.casts = false;
-  vec.earlyUnroll = false;
-  vec.partial = true;
-  vec.minBytes = 16;  // the shortest SVE vector
-  vec.ff = true;
-  vec.exact = true;
-  vec.mulhrs = ext & EXT_SVE2 ? VecUnit::SATURATES : VecUnit::NO_ROUND;
-  for (u32 k = 0; k < 4; k++)
-    vec.caps[k] = VC_INT | VC_MUL | VC_CMP | (ext & EXT_SVE2 ? (u32)VC_ROT : 0u) | VC_LT | VC_LTU | VC_USAT | VC_ABS | VC_SMIN | VC_UMIN | VC_RED | VC_IOTA | (k ? (u32)VC_WIDEN : 0u);
-  // float lanes: square root, minima and maxima, compares as masks, signed
-  // conversions of the width, narrower floats converted, rounding in every mode
-  vec.caps[4] = vec.caps[5] = VC_FLOAT | VC_FMA | VC_RED | VC_FSQRT | VC_FMIN | VC_LOGIC | VC_CMP | VC_LT | VC_FTOI | VC_CVT | VC_HALF;
-  vec.caps[6] = VC_FLOAT | VC_FMA | VC_RED | VC_LOGIC;
-  vec.fround[0] = vec.fround[1] = 0x1f;
-  vec.redMax = true;  // fmaxv, fminv, smaxv, sminv, umaxv, uminv
+  }
+  vec.dot4 = ((ext & (EXT_DOTPROD | EXT_SVE)) ? (u8)VecUnit::U8U8 : 0u) |
+             ((ext & EXT_I8MM) ? (u8)VecUnit::U8S8 : 0u);
   return true;
 }
 
@@ -1228,8 +1230,6 @@ struct A64Emitter : Emitter {
           w = zred[m.aux & 7];
         else if (m.op == ZUNPK && m.aux)
           w ^= 0x00020000u;
-        else if (m.op == ZUZP1)
-          w |= E(m.r[1]) << 16;
         w |= (u32)m.imm << 22 | E(m.r[1]) << 5 | E(m.r[0]);
         break;
       }
@@ -1245,6 +1245,9 @@ struct A64Emitter : Emitter {
           w = (w & (m.aux ? 0x7fffffffu : ~0u)) |
               (m.op == CMP ? (u32)(m.imm >> 8 & 3) << 22 | (u32)(m.imm & 63) << 10 : 0u) |
               E(m.r[1]) << 16 | E(m.r[0]) << 5;
+        break;
+      case EF_MMI:
+        w = (w & (m.aux ? 0x7fffffffu : ~0u)) | ((u32)m.imm & 0xff) << 10 | E(m.r[1]) << 5 | E(m.r[0]);
         break;
       }
       b32(w);

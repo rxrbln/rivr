@@ -40,6 +40,7 @@ enum EncFmt : u8 { EF_ARITH = 1,
                    EF_LD,
                    EF_ST,
                    EF_HSH,
+                   EF_MIX,
                    EF_FMADD };
 static constexpr OpRow<u16> ops[OP_COUNT + 1] = {
 #define OP(op, name, ...) {__VA_ARGS__},
@@ -169,6 +170,9 @@ static u32 permh(u32 r, u32 c, u32 t) {
 }
 static u32 hshl(u32 r, u32 sa, u32 t) { return 0xf8000000u | r << 16 | 0x22u << 10 | sa << 6 | t; }
 static u32 hshr(bool se, u32 r, u32 sa, u32 t) { return 0xf8000000u | r << 21 | (0x32u | (u32)se) << 10 | sa << 6 | t; }
+static u32 mixhw(bool half, bool right, u32 r1, u32 r2, u32 t) {
+  return 0xf8008000u | r2 << 21 | r1 << 16 | (u32)right << 14 | (u32)half << 10 | t;
+}
 static u32 fr(u32 r) { return (r - F0) & 31; }
 // long displacement doubleword loads and stores (multiples of 8), float
 // ones (bit 1), and float words (multiples of 4, the right half in bit 1)
@@ -345,9 +349,16 @@ bool HPPA::enableExt(ExtQuery q) {
     return false;
   // halfword lanes of the integer registers: two in words (also on PA 2.0
   // CPUs, whose 32-bit kernels keep only the right halves), four in
-  // hppa64's doublewords; aligned accesses; MAX-2 adds the shifts
+  // hppa64's doublewords; aligned accesses; MAX-2 adds shifts, widening,
+  // narrowing, and lane reversal (havg is signed round-to-odd, not UAvg)
   if (ext & EXT_MAX1)
-    vec.caps[1] = VC_ADD | VC_LOGIC | (ext & EXT_MAX2 ? VC_SHL | VC_SHRL | VC_SHRA : 0u);
+    vec.caps[1] = VC_ADD | VC_LOGIC | VC_USAT | (ext & EXT_MAX2 ? VC_SHL | VC_SHRL | VC_SHRA | VC_WIDEN : 0u);
+  if (ext & EXT_MAX2) {
+    vec.caps[0] |= VC_NARROW;
+    vec.unpack = true;
+    vec.reverse = true;
+    vec.widenCost = 5;
+  }
   if (!w64 && (ext & EXT_PA20)) {
     elfFlags = 0x0214;
     addr.fpDispLo = addr.fpDispHi = 0;
@@ -582,10 +593,15 @@ static bool oneWord(const MInst& m, bool w64, bool pa20) {
   case FMPYNFADD:
   case XMPYU:
   case HADD:
+  case HADDUS:
   case HSUB:
+  case HSHLADD:
+  case HSHRADD:
   case HSHL:
   case HSHR:
   case PERMH:
+  case MIXH:
+  case MIXW:
   case DEP:
   case DEPI:
   case P_MV:
@@ -1063,6 +1079,7 @@ struct HppaEmitter : Emitter {
         b32(v == 0 ? hshl(a, (u32)m.imm & 15, d) : v == 1 ? hshr(m.imm & 16, a, (u32)m.imm & 15, d)
                                                           : permh(a, (u32)m.imm, d));
         break;
+      case EF_MIX: b32(mixhw(v != 0, m.imm != 0, a, b, d)); break;
       case EF_FMADD: b32(fmpyfadd((u32)m.imm, v != 0, sgl, a, b, m.r[3], d)); break;
       }
       return;
@@ -1149,6 +1166,8 @@ struct HppaEmitter : Emitter {
       b32(w64 ? depd(true, a, R1, 55, 8) : dep(true, a, R1, 23, 8));
       b32(copy(R1, d));
       break;
+    case HSHLADD: b32(arith(0x1cu | ((u32)m.imm & 3), a, b, d)); break;
+    case HSHRADD: b32(arith(0x14u | ((u32)m.imm & 3), a, b, d)); break;
     // halfwords reversed, then the bytes of each
     case BSWAP64:
       b32(permh(a, 0xe4, R1));

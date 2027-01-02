@@ -134,7 +134,8 @@ struct PPC : Target {
   bool remat(const MInst& m) override {
     if (m.nd != 1)
       return false;
-    if (!m.nu && (m.op == LI || m.op == LIS || (!w32 && (m.op == P_LA || m.op == P_LAF))))
+    if (!m.nu && (m.op == LI || m.op == LIS || m.op == XXSPLTIB || m.op == XXSPLTIW || m.op == XXSPLTIDP ||
+                  (m.op >= VSPLTISB && m.op <= VSPLTISW) || (!w32 && (m.op == P_LA || m.op == P_LAF))))
       return true;
     if (m.nu == 1 && m.r[1] == R1 &&
         ((m.op == ADDI && (m.flags & MF_FRAME)) ||

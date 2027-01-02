@@ -1059,21 +1059,24 @@ struct VecUnit {
   enum MulRound : u8 { NO_ROUND,
                        WRAPS,
                        SATURATES } mulhrs = NO_ROUND;  // MulHRS, and what it makes of -1 * -1
-  enum Dot4 : u8 { NONE,
-                   U8S8,
-                   U8U8 } dot4 = NONE;  // four products accumulated in a word
-  bool bswap = false;                   // Bswap of 16-, 32- and 64-bit lanes
-  u8 zip[2] = {};                       // VZip on lanes of these bytes (1 | 2 | 4 | 8): interleaved halves, even and odd lanes
-  bool permPart = false;                // VStore aux 4 of fewer bytes than a block
-  bool casts = false;                   // VMach 0, a cast: registers of bytes in memory order, whatever their lanes
-  bool halves = false;                  // copies of 8-byte vectors (MMX) through these registers
-  bool slp = false;                     // 2-wide f64 SLP (VPack, VSwap, 2-lane VLoad/VStore)
-  bool permMem = false;                 // VPerm reads a constant control from memory (no register)
-  bool earlyUnroll = false;             // unroll fixed-width EarlyExit loops 4x
-  u8 entry = 0;                         // bytes of an EarlyExit loop's single vectors ahead of its aligned loop, 0 = bytes
-  u16 own16 = 0;                        // VecOwn16
-  bool flushes = false;                 // float lanes take denormals as zero (no form of exact lanes: lowerVec16)
-  bool words = false;                   // vectors in integer registers, lowered to word operations (lowerWordVectors)
+  enum Dot4 : u8 { NONE = 0,
+                   U8S8 = 1,
+                   U8U8 = 2 };
+  u8 dot4 = NONE;            // four products accumulated in a word (Dot4 bits)
+  bool bswap = false;        // Bswap of 16-, 32- and 64-bit lanes
+  bool bitops = false;       // Clz, Ctz, Popcnt, BitRev of integer lanes
+  u8 clmul = 0;              // Clmul, ClmulH on lanes of these bytes (8)
+  u8 zip[2] = {};            // VZip on lanes of these bytes (1 | 2 | 4 | 8): interleaved halves, even and odd lanes
+  bool permPart = false;     // VStore aux 4 of fewer bytes than a block
+  bool casts = false;        // VMach 0, a cast: registers of bytes in memory order, whatever their lanes
+  bool halves = false;       // copies of 8-byte vectors (MMX) through these registers
+  bool slp = false;          // 2-wide f64 SLP (VPack, VSwap, 2-lane VLoad/VStore)
+  bool permMem = false;      // VPerm reads a constant control from memory (no register)
+  bool earlyUnroll = false;  // unroll fixed-width EarlyExit loops 4x
+  u8 entry = 0;              // bytes of an EarlyExit loop's single vectors ahead of its aligned loop, 0 = bytes
+  u16 own16 = 0;             // VecOwn16
+  bool flushes = false;      // float lanes take denormals as zero (no form of exact lanes: lowerVec16)
+  bool words = false;        // vectors in integer registers, lowered to word operations (lowerWordVectors)
   u32 width(u8 ty) const { return isVecFloat(ty) && fpBytes ? (u32)fpBytes : bytes; }
   u32 maxBytes() const { return fpBytes > bytes ? (u32)fpBytes : bytes; }
   // lanes narrower than the word in integer registers: logic, equality masks
@@ -1466,7 +1469,7 @@ inline bool irLoopHeader(const IRFunc* f, Block* b) {
 struct LoopHeaders {
   IRFunc* f;
   bool verify;
-  Vec<Block*> at;  // the blocks by their ids then
+  Vec<Block*> at;      // the blocks by their ids then
   IdVec<Block*> made;  // by id, of a block made since: the one of then with its dominators
   u64 epoch = 0;
   LoopHeaders(IRFunc* f, bool verify) : f(f), verify(verify) {}

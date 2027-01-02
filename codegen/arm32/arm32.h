@@ -34,7 +34,9 @@ enum Ext : u32 { EXT_IDIV = 1u << 0,
                  EXT_VFPV4 = 1u << 1,
                  EXT_NEON = 1u << 2,
                  EXT_V6 = 1u << 3,
-                 EXT_FPV8 = 1u << 4 };  // the VFP of ARMv8-A's AArch32: vrint*
+                 EXT_FPV8 = 1u << 4,     // the VFP of ARMv8-A's AArch32: vrint*, vcvtb.f64.f16
+                 EXT_DOTPROD = 1u << 5,  // ARMv8.2-A A32 dotprod: vudot.u8, vsdot.s8
+                 EXT_FP16 = 1u << 6 };   // ARMv8.2-A A32 FP16: scalar VFP and NEON f16
 
 enum Cond : u8 { EQ,
                  NE,

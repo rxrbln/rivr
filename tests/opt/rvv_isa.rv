@@ -1,0 +1,205 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 0
+// modes: ext
+// RVV 1.0 and Zvbb vector capabilities: averaging add (vaaddu), fractional
+// multiply (vsmul), multiply-high vx (vmulhu.vx/vmulh.vx), widening add/sub
+// (.wv), and Zvbb bit manipulations (vandn, vrev8, vbrev8, vbrev, vclz, vctz, vcpop)
+// ir-target: rv64
+// ir-flags: --cpu +v+zvbb
+// asm: csrwi.vxrm
+// asm: vaaddu.vv
+// asm: vaaddu.vx
+// asm: vsmul.vv
+// asm: vsmul.vx
+// asm: vmulhu.vx
+// asm: vmulh.vx
+// asm: vwaddu.wv
+// asm: vwadd.wv
+// asm: vwsubu.wv
+// asm: vwsub.wv
+// asm: vandn.vv
+// asm: vrev8.v
+// asm: vbrev8.v
+// asm: vbrev.v
+// asm: vclz.v
+// asm: vctz.v
+// asm: vcpop.v
+
+pub fn vavg8(*u8 d, *u8 a, *u8 b, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        d[i] = ((a[i] as u32 + b[i] as u32 + 1) >> 1) as u8;
+}
+
+pub fn vavg16_vx(*u16 d, *u16 a, u16 s, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        d[i] = ((a[i] as u32 + s as u32 + 1) >> 1) as u16;
+}
+
+pub fn vsmul_vv(*i16 d, *i16 a, *i16 b, isize n) {
+    for (isize i = 0; i < n; i += 1) {
+        i32 x = if (a[i] < -32767) -32767 else a[i] as i32;
+        d[i] = ((x * b[i] as i32 + 0x4000) >> 15) as i16;
+    }
+}
+
+pub fn vsmul_vx(*i16 d, *i16 a, i16 k, isize n) {
+    i32 ks = if (k < -32767) -32767 else k as i32;
+    for (isize i = 0; i < n; i += 1)
+        d[i] = ((a[i] as i32 * ks + 0x4000) >> 15) as i16;
+}
+
+pub fn vmulhu_vx(*u16 d, *u16 a, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        d[i] = ((a[i] as u32 * 40001) >> 16) as u16;
+}
+
+pub fn vmulh_vx(*i16 d, *i16 a, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        d[i] = ((a[i] as i32 * 20001) >> 16) as i16;
+}
+
+pub fn vwaddu_wv(*u16 d, *u16 a, *u8 b, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        d[i] = a[i] + b[i] as u16;
+}
+
+pub fn vwadd_wv(*i16 d, *i16 a, *i8 b, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        d[i] = a[i] + b[i] as i16;
+}
+
+pub fn vwsubu_wv(*u16 d, *u16 a, *u8 b, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        d[i] = a[i] - b[i] as u16;
+}
+
+pub fn vwsub_wv(*i16 d, *i16 a, *i8 b, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        d[i] = a[i] - b[i] as i16;
+}
+
+pub fn vandn_vv(*u32 d, *u32 a, *u32 b, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        d[i] = a[i] & ~b[i];
+}
+
+pub fn vrev8_32(*u32 d, *u32 a, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        d[i] = bswap(a[i]);
+}
+
+pub fn vbrev8_8(*u8 d, *u8 a, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        d[i] = bitrev(a[i]);
+}
+
+pub fn vbrev_32(*u32 d, *u32 a, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        d[i] = bitrev(a[i]);
+}
+
+pub fn vclz_32(*u32 d, *u32 a, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        d[i] = clz(a[i]) as u32;
+}
+
+pub fn vctz_32(*u32 d, *u32 a, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        d[i] = ctz(a[i]) as u32;
+}
+
+pub fn vcpop_32(*u32 d, *u32 a, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        d[i] = popcount(a[i]) as u32;
+}
+
+fn isize main() {
+    const isize N = 37;
+    [N]u8 a8, b8, d8;
+    [N]i8 s8;
+    [N]u16 a16, d16;
+    [N]i16 s16a, s16b, sd16;
+    [N]u32 a32, b32, d32;
+    for (isize i = 0; i < N; i += 1) {
+        a8[i] = (i * 37 + 5) as u8;
+        b8[i] = (255 - i * 19) as u8;
+        s8[i] = ((i * 23) - 100) as i8;
+        a16[i] = (i * 1733 + 17) as u16;
+        s16a[i] = ((i * 1901) - 20000) as i16;
+        s16b[i] = ((i * 1307) - 15000) as i16;
+        a32[i] = if (i == 0) 0 else (i as u32 * 0x1234_5679 + 0x0102_0304);
+        b32[i] = i as u32 * 0x0f0f_3355 + 0x00ff_00ff;
+    }
+    vavg8(&d8[0], &a8[0], &b8[0], N);
+    for (isize i = 0; i < N; i += 1)
+        if (d8[i] as u32 != ((a8[i] as u32 + b8[i] as u32 + 1) >> 1))
+            return 1;
+    vavg16_vx(&d16[0], &a16[0], 12345, N);
+    for (isize i = 0; i < N; i += 1)
+        if (d16[i] as u32 != ((a16[i] as u32 + 12345 + 1) >> 1))
+            return 2;
+    vsmul_vv(&sd16[0], &s16a[0], &s16b[0], N);
+    for (isize i = 0; i < N; i += 1) {
+        i32 x = if (s16a[i] < -32767) -32767 else s16a[i] as i32;
+        if (sd16[i] != ((x * s16b[i] as i32 + 0x4000) >> 15) as i16)
+            return 3;
+    }
+    vsmul_vx(&sd16[0], &s16a[0], -12345, N);
+    for (isize i = 0; i < N; i += 1)
+        if (sd16[i] != ((s16a[i] as i32 * -12345 + 0x4000) >> 15) as i16)
+            return 4;
+    vmulhu_vx(&d16[0], &a16[0], N);
+    for (isize i = 0; i < N; i += 1)
+        if (d16[i] != ((a16[i] as u32 * 40001) >> 16) as u16)
+            return 5;
+    vmulh_vx(&sd16[0], &s16a[0], N);
+    for (isize i = 0; i < N; i += 1)
+        if (sd16[i] != ((s16a[i] as i32 * 20001) >> 16) as i16)
+            return 6;
+    vwaddu_wv(&d16[0], &a16[0], &b8[0], N);
+    for (isize i = 0; i < N; i += 1)
+        if (d16[i] != (a16[i] + b8[i] as u16))
+            return 7;
+    vwadd_wv(&sd16[0], &s16a[0], &s8[0], N);
+    for (isize i = 0; i < N; i += 1)
+        if (sd16[i] != (s16a[i] + s8[i] as i16))
+            return 8;
+    vwsubu_wv(&d16[0], &a16[0], &b8[0], N);
+    for (isize i = 0; i < N; i += 1)
+        if (d16[i] != (a16[i] - b8[i] as u16))
+            return 9;
+    vwsub_wv(&sd16[0], &s16a[0], &s8[0], N);
+    for (isize i = 0; i < N; i += 1)
+        if (sd16[i] != (s16a[i] - s8[i] as i16))
+            return 10;
+    vandn_vv(&d32[0], &a32[0], &b32[0], N);
+    for (isize i = 0; i < N; i += 1)
+        if (d32[i] != (a32[i] & ~b32[i]))
+            return 11;
+    vrev8_32(&d32[0], &a32[0], N);
+    for (isize i = 0; i < N; i += 1)
+        if (d32[i] != bswap(a32[i]))
+            return 12;
+    vbrev8_8(&d8[0], &a8[0], N);
+    for (isize i = 0; i < N; i += 1)
+        if (d8[i] != bitrev(a8[i]))
+            return 13;
+    vbrev_32(&d32[0], &a32[0], N);
+    for (isize i = 0; i < N; i += 1)
+        if (d32[i] != bitrev(a32[i]))
+            return 14;
+    vclz_32(&d32[0], &a32[0], N);
+    for (isize i = 0; i < N; i += 1)
+        if (d32[i] != clz(a32[i]) as u32)
+            return 15;
+    vctz_32(&d32[0], &a32[0], N);
+    for (isize i = 0; i < N; i += 1)
+        if (d32[i] != ctz(a32[i]) as u32)
+            return 16;
+    vcpop_32(&d32[0], &a32[0], N);
+    for (isize i = 0; i < N; i += 1)
+        if (d32[i] != popcount(a32[i]) as u32)
+            return 17;
+    0
+}

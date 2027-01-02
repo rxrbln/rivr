@@ -13,6 +13,12 @@ static const VecForm vecForms[] = {
     {::Op::Add, VL_32, VS_BIN, PADD, 2},
     {::Op::UAddSat, VL_8, VS_BIN, PADDUS, 0},
     {::Op::UAddSat, VL_16, VS_BIN, PADDUS, 1},
+    {::Op::UAvg, VL_8, VS_BIN, PAVG, 0},
+    {::Op::UAvg, VL_16, VS_BIN, PAVG, 1},
+    {::Op::UMin, VL_8, VS_BIN, PMIN1U},
+    {::Op::UMax, VL_8, VS_BIN, PMAX1U},
+    {::Op::SMin, VL_16, VS_BIN, PMIN2},
+    {::Op::SMax, VL_16, VS_BIN, PMAX2},
     {::Op::Sub, VL_8, VS_BIN, PSUB, 0},
     {::Op::Sub, VL_16, VS_BIN, PSUB, 1},
     {::Op::Sub, VL_32, VS_BIN, PSUB, 2},
@@ -1227,6 +1233,51 @@ struct Sel : ISel {
       putRI(PADD, s, hi, cr, 1);
       putRI(PADD, t, s, cd, 1);
       putR(MIX2R, v(i), t, lo);
+      break;
+    }
+    case ::Op::VReverse: {
+      u32 ra = reg(a);
+      if (fl)
+        putR(FSWAP, v(i), ra, ra);
+      else if (k == 0)
+        putI(MUX1REV, v(i), ra, 0);
+      else if (k == 1)
+        putI(MUX2, v(i), ra, 0x1b);
+      else if (k == 2)
+        putRI(SHRP, v(i), ra, ra, 32);
+      else
+        putMov(v(i), ra);
+      break;
+    }
+    case ::Op::Bswap: {
+      u32 ra = reg(a);
+      if (i->imm == 64) {
+        putI(MUX1REV, v(i), ra, 0);
+      } else {
+        u32 t = newV();
+        putI(MUX1REV, t, ra, 0);
+        if (i->imm == 16)
+          putI(MUX2, v(i), t, 0x1b);
+        else
+          putRI(SHRP, v(i), t, t, 32);
+      }
+      break;
+    }
+    case ::Op::FMA: {
+      Inst* c = i->args[2];
+      u16 op = FPMA;
+      if (c->op == ::Op::FNeg) {
+        c = c->args[0];
+        op = FPMS;
+      } else if (a->op == ::Op::FNeg) {
+        a = a->args[0];
+        op = FPNMA;
+      } else if (b->op == ::Op::FNeg) {
+        b = b->args[0];
+        op = FPNMA;
+      }
+      u32 ra = reg(a), rb = reg(b), rc = reg(c);
+      putR3(op, v(i), ra, rb, rc);
       break;
     }
     case ::Op::FAdd:

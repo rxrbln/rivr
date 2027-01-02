@@ -47,6 +47,8 @@ bool RISCV::enableExt(ExtQuery q) {
       {"zbb", EXT_ZBB, FT_ROT32 | FT_ROT64 | FT_BSWAP | FT_CLZ | FT_CTZ | FT_POPCNT | FT_COUNT32 | FT_MINMAX | FT_ABS | FT_ANDN},
       {"zbc", EXT_ZBC, FT_CLMUL},
       {"zbs", EXT_ZBS, 0},
+      {"zabha", EXT_ZABHA, FT_ATOMIC_NARROW},
+      {"zacas", EXT_ZACAS, 0},
       {"zca", EXT_ZCA, 0},
       {"zcb", EXT_ZCB, 0},
       {"zicond", EXT_ZICOND, FT_SELECT},
@@ -77,11 +79,13 @@ bool RISCV::enableExt(ExtQuery q) {
   };
   bool all = q.name == "all", hit = enableExtTable(q, exts, countof(exts));
   hit |= w64 ? enableExtTable(q, vendor, countof(vendor), false) : enableExtTable(q, base, countof(base), false);
-  bool elen32 = q.match("zve32f"), v = q.match("v"), zvbb = q.match("zvbb"), thead = w64 && q.match("xtheadvector"), c = q.match("c");
+  bool elen32 = q.match("zve32f"), v = q.match("v"), zvbb = q.match("zvbb"), zvbc = q.match("zvbc"), thead = w64 && q.match("xtheadvector"), c = q.match("c");
   if (q.names)
     return false;
   if (!w64)
     floatAbi();
+  if (!(features & FT_ATOMIC))
+    ext &= ~(EXT_ZABHA | EXT_ZACAS), features &= ~(u64)FT_ATOMIC_NARROW;
   fminmaxModes = (u8)((ext & EXT_F ? (1u << FMM_NUM) : 0u) | (ext & EXT_ZFA ? (1u << FMM_IEEE) : 0u));
   if (ext & (EXT_ZBA | EXT_THBA))
     shAdd = 0xe;
@@ -105,10 +109,10 @@ bool RISCV::enableExt(ExtQuery q) {
     ext |= EXT_ZVE32F;
   else if (all || v)
     ext &= ~EXT_ZVE32F;
-  if (all || v || zvbb || thead || elen32) {
+  if (all || v || zvbb || zvbc || thead || elen32) {
     hit = true;
     if (thead) {
-      ext = (ext & ~(EXT_ZVBB | EXT_ZVFHMIN | EXT_ZVFH)) | EXT_XTHEADVECTOR;
+      ext = (ext & ~(EXT_ZVBB | EXT_ZVBC | EXT_ZVFHMIN | EXT_ZVFH)) | EXT_XTHEADVECTOR;
       vec.caps[6] = 0;
     } else if (!elen32) {
       ext &= ~EXT_XTHEADVECTOR;
@@ -128,10 +132,14 @@ bool RISCV::enableExt(ExtQuery q) {
     vec.seg = 8;  // strided vlse and vsse per field
     vec.segUsed = true;
     vec.redMax = true;
+    vec.avg = !(ext & EXT_XTHEADVECTOR);
     vec.mulhi = vec.mulhs = 2 | 4;  // vmulhu.vv, vmulh.vv
+    vec.mulhrs = (ext & EXT_XTHEADVECTOR) ? VecUnit::NO_ROUND : VecUnit::SATURATES;
     vec.shiftBy = true;
     vec.shiftVar[0] = vec.shiftVar[1] = 1 | 2 | 4 | 8;
     vec.bswap = false;
+    vec.bitops = false;
+    vec.clmul = 0;
     // a word from the lanes (vcpop.m, csrr vl): measured on the SpacemiT
     // X100, UTF-8 validation of mixed text best from 18 scalar steps on
     vec.xfer = 32;
@@ -144,12 +152,19 @@ bool RISCV::enableExt(ExtQuery q) {
   vec.minBytes = ext & EXT_ZVE32F && !(ext & EXT_ZVL128B) ? 4 : 16;
   if (all || zvbb)
     ext |= EXT_ZVBB;
-  // vector rotates and byte swaps
+  if (all || zvbc)
+    ext |= EXT_ZVBC;
+  if (ext & EXT_ZVE32F)
+    ext &= ~EXT_ZVBC;
+  // vector rotates, byte swaps and bit manipulations
   if (ext & EXT_ZVBB) {
     vec.bswap = true;
+    vec.bitops = true;
     for (u32 k = 0; k < 4; k++)
       vec.caps[k] |= VC_ROT;
   }
+  if ((ext & EXT_ZVBC) && w64)
+    vec.clmul = 8;
   // no 64-bit integer lanes on RV32: legalization splits their scalars first
   if (ext & EXT_ZVE32F || !w64)
     vec.caps[3] = 0;
@@ -202,6 +217,8 @@ void RISCV::archNames() {
       {!!(ext & EXT_ZICBOP), "zicbop1p0"},
       {!!(ext & EXT_ZICOND), "zicond1p0"},
       {f, "zicsr2p0"},
+      {!!(ext & EXT_ZABHA), "zabha1p0"},
+      {!!(ext & EXT_ZACAS), "zacas1p0"},
       {!!(ext & EXT_ZFA), "zfa1p0"},
       {!!(features & FT_F16), "zfh1p0"},
       {!!(features & FT_F16CVT), "zfhmin1p0"},
@@ -212,6 +229,7 @@ void RISCV::archNames() {
       {!!(ext & EXT_ZBC), "zbc1p0"},
       {!!(ext & EXT_ZBS), "zbs1p0"},
       {!!(ext & EXT_ZVBB), "zvbb1p0"},
+      {!!(ext & EXT_ZVBC), "zvbc1p0"},
       {v && elen32, f ? "zve32f1p0" : "zve32x1p0"},
       {v && !elen32 && !d, f ? "zve64f1p0" : "zve64x1p0"},
       {!!(ext & EXT_ZVFH), "zvfh1p0"},
@@ -421,30 +439,25 @@ void RISCV::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobb
       uses.push(A0);
       uses.push(A0 + 1);
       defs.push(A0);
-      if (m.aux < 4) {
-        defs.push(A0 + 2);
-        defs.push(A0 + 3);
-        defs.push(A0 + 4);
-        defs.push(A0 + 5);
-        defs.push(A0 + 6);
-        defs.push(T0);
-        defs.push(T1);
-      }
     }
   } else if (m.op == ATOMIC_CAS) {
     uses.push(A0);
     uses.push(A0 + 1);
     uses.push(A0 + 2);
-    defs.push(A0);
-    defs.push(A0 + 3);
-    defs.push(T0);
-    defs.push(T1);
-    if (m.aux < 4) {
-      defs.push(A0 + 4);
-      defs.push(A0 + 5);
-      defs.push(A0 + 6);
-      defs.push(A0 + 7);
-      defs.push(T2);
+    if (ext & EXT_ZACAS) {
+      defs.push(A0 + 1);
+    } else {
+      defs.push(A0);
+      defs.push(A0 + 3);
+      defs.push(T0);
+      defs.push(T1);
+      if (m.aux < 4) {
+        defs.push(A0 + 4);
+        defs.push(A0 + 5);
+        defs.push(A0 + 6);
+        defs.push(A0 + 7);
+        defs.push(T2);
+      }
     }
   }
 }
@@ -940,12 +953,15 @@ namespace {
 struct RvEmitter : Emitter {
   RvEmitter(MFunc& fn, Obj& ob, const RISCV& T, bool smallText_)
       : Emitter(fn, ob), w64(T.w64), fp64(T.ext & EXT_D), c(T.ext & EXT_C), zca(T.ext & EXT_ZCA), zcb(T.ext & EXT_ZCB),
+        zacas(T.ext & EXT_ZACAS), zabha(T.ext & EXT_ZABHA),
         xthead(T.ext & EXT_XTHEADVECTOR), pic(T.pic), obj(T.object), smallText(smallText_) {}
   bool w64, fp64;
   bool c;    // full C, including its floating-point forms
   bool zca;  // integer compressed forms
   bool callWord = false;
   bool zcb;        // Zcb: more of them
+  bool zacas;      // Zacas: amocas.{w,d} (and .{b,h} with Zabha)
+  bool zabha;      // Zabha: byte and halfword AMOs
   bool xthead;     // XTheadVector (RVV 0.7.1) encodings
   bool pic;        // -fPIC / shared library: exported calls go through PLT
   bool obj;        // -c relocatable object: exported calls may exceed +-1 MiB or be interposed
@@ -1315,9 +1331,11 @@ struct RvEmitter : Emitter {
           b32(f5 << 27 | 3u << 25 | (rs2 & 31) << 20 | (rs1 & 31) << 15 | f3 << 12 | (rd & 31) << 7 | 0x2fu);
         };
         u32 sz = m.aux;
-        if (sz < 4)
+        if (sz < 4 && !zabha)
           fatal("internal: narrow atomic on riscv");
-        u32 f3 = sz == 8 ? 3u : 2u;
+        u32 f3 = sz == 1 ? 0u : sz == 2 ? 1u
+                            : sz == 4   ? 2u
+                                        : 3u;
         u32 f5 = m.imm == AO_ADD ? 0x00u : m.imm == AO_OR ? 0x08u
                                        : m.imm == AO_AND  ? 0x0cu
                                        : m.imm == AO_XOR  ? 0x04u
@@ -1334,8 +1352,45 @@ struct RvEmitter : Emitter {
           b32(f5 << 27 | 3u << 25 | (rs2 & 31) << 20 | (rs1 & 31) << 15 | f3 << 12 | (rd & 31) << 7 | 0x2fu);
         };
         u32 sz = m.aux, a1 = A0 + 1, a2 = A0 + 2, a3 = A0 + 3;
-        if (sz < 4)
-          fatal("internal: narrow atomic on riscv");
+        if (zacas) {
+          if (sz < 4 && !zabha)
+            fatal("internal: narrow atomic on riscv");
+          u32 f3 = sz == 1 ? 0u : sz == 2 ? 1u
+                              : sz == 4   ? 2u
+                                          : 3u;
+          amo(0x05, f3, a1, A0, a2);  // amocas.{b,h,w,d}.aqrl a1, a2, (a0)
+          break;
+        }
+        if (sz < 4) {
+          if (!zabha)
+            fatal("internal: narrow atomic on riscv");
+          u32 a4 = A0 + 4, a5 = A0 + 5, a6 = A0 + 6, a7 = A0 + 7;
+          b32(encI(0x13, 7, T0, A0, -4));  // andi t0, a0, -4
+          b32(encI(0x13, 7, a4, A0, 3));   // andi a4, a0, 3
+          b32(encI(0x13, 1, a4, a4, 3));   // slli a4, a4, 3
+          if (sz == 1) {
+            b32(encI(0x13, 0, T2, ZERO, 255));  // addi t2, zero, 255
+          } else {
+            b32(encU(0x37, T2, 16));         // lui t2, 16
+            b32(encI(0x13, 0, T2, T2, -1));  // addi t2, t2, -1
+          }
+          b32(encR(ops[SLL].base, a5, T2, a4));  // sll a5, t2, a4
+          b32(encR(ops[AND].base, a6, a1, T2));  // and a6, a1, t2
+          b32(encR(ops[SLL].base, a6, a6, a4));  // sll a6, a6, a4
+          b32(encR(ops[AND].base, a7, a2, T2));  // and a7, a2, t2
+          b32(encR(ops[SLL].base, a7, a7, a4));  // sll a7, a7, a4
+          amo(0x02, 2, a3, T0, ZERO);            // lr.w.aqrl a3, (t0)
+          b32(encR(ops[AND].base, T1, a3, a5));  // and t1, a3, a5
+          b32(encB(1, T1, a6, 24));              // bne t1, a6, +24
+          b32(encR(ops[XOR].base, T1, a3, a7));  // xor t1, a3, a7
+          b32(encR(ops[AND].base, T1, T1, a5));  // and t1, t1, a5
+          b32(encR(ops[XOR].base, T1, a3, T1));  // xor t1, a3, t1
+          amo(0x03, 2, A0, T0, T1);              // sc.w.aqrl a0, t1, (t0)
+          b32(encB(1, A0, ZERO, -28));           // bne a0, zero, -28
+          b32(encR(ops[SRL].base, A0, a3, a4));  // srl a0, a3, a4
+          b32(encR(ops[AND].base, A0, A0, T2));  // and a0, a0, t2
+          break;
+        }
         u32 f3 = sz == 8 ? 3u : 2u, cmpReg = a1;
         if (sz == 4 && w64) {
           b32(encI(0x1b, 0, T0, a1, 0));  // sext.w t0, a1

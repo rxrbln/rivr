@@ -166,7 +166,8 @@ bool SPARC::enableExt(ExtQuery q) {
                S_VIS2 = 16,
                S_VIS3 = 32,
                S_CBC = 64,
-               S_FMA = 128 };
+               S_FMA = 128,
+               S_VIS4 = 256 };
   static constexpr ExtEntry exts[] = {
       {"prefetch", S_PREF, 0},
       {"v8", S_V8, FT_MUL | FT_DIV},
@@ -174,6 +175,7 @@ bool SPARC::enableExt(ExtQuery q) {
       {"vis", S_V8 | S_V8P | S_VIS, FT_MUL | FT_DIV},
       {"vis2", S_V8 | S_V8P | S_VIS | S_VIS2, FT_MUL | FT_DIV},
       {"vis3", S_V8 | S_V8P | S_VIS | S_VIS2 | S_VIS3, FT_MUL | FT_DIV},
+      {"vis4", S_V8 | S_V8P | S_VIS | S_VIS2 | S_VIS3 | S_VIS4, FT_MUL | FT_DIV},
       {"cbcond", S_V8 | S_V8P | S_CBC, FT_MUL | FT_DIV},
       {"fmaf", S_V8 | S_V8P | S_FMA, FT_MUL | FT_DIV},
   };
@@ -217,6 +219,12 @@ bool SPARC::enableExt(ExtQuery q) {
     features |= FT_FMOVE | FT_CLZ;
     vec.caps[1] |= VC_SHL | VC_SHRL | VC_SHRA;
     vec.caps[2] |= VC_SHL | VC_SHRL | VC_SHRA;
+  }
+  if (ext & S_VIS4) {
+    vis4 = true;
+    vec.caps[0] |= VC_ADD | VC_SMIN | VC_UMIN | VC_USAT;
+    vec.caps[1] |= VC_SMIN | VC_UMIN | VC_USAT;
+    vec.caps[2] |= VC_SMIN | VC_UMIN;
   }
   return true;
 }

@@ -121,5 +121,5 @@ qemu_cpu() {
 	case $1 in rv32) echo rv32i,m=true,a=true,f=true,d=true,c=true ;; ppc) echo g3 ;; ppc64be) echo e5500 ;; ppc64) echo power7 ;; arm) echo cortex-a8 ;; alpha) echo ev56 ;; mips|mipsel) echo 24Kf ;; mips64|mips64el) echo 5Kf ;; m68k) echo m68020 ;; hppa) echo pa-7300lc ;; sh4) echo sh7750r ;; i386) echo 486 ;; sparc) echo Fujitsu-MB86904,-mul,-div,-fsmuld ;; sparc64) echo TI-UltraSparc-II,-vis2 ;; esac
 }
 qemu_cpu_ext() {
-	case $1 in rv32) echo max ;; ppc) echo 7400 ;; ppc64|ppc64be) echo power10 ;; arm) echo max ;; alpha) echo ev67 ;; mips64|mips64el) echo MIPS64R2-generic ;; i386) echo Haswell-noTSX ;; sparc) echo Fujitsu-MB86904 ;; sparc64) echo Sun-UltraSparc-T2,+vis3,+fmaf ;; hppa) echo pa-8700 ;; *) qemu_cpu $1 ;; esac
+	case $1 in rv64|rv32) echo max ;; ppc) echo 7400 ;; ppc64|ppc64be) echo power10 ;; arm) echo max ;; alpha) echo ev67 ;; mips|mipsel) echo P5600 ;; mips64|mips64el) echo Loongson-3A4000 ;; i386) echo Haswell-noTSX ;; sparc) echo Fujitsu-MB86904 ;; sparc64) echo Sun-UltraSparc-T2,+vis3,+vis4,+fmaf ;; hppa) echo pa-8700 ;; *) qemu_cpu $1 ;; esac
 }

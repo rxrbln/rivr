@@ -505,7 +505,7 @@ struct Vectorizer : VecBase {
     u32 sz, st, used;
     bool store, seg, sign;
     Inst *first, *last, *v;
-    bool perm = false, zip = false, copy = false, dotb = false, dotBias = false;
+    bool perm = false, zip = false, copy = false, dotb = false, dotBias = false, dotUns = false;
     u32 src = 0;
     u8 dotC[DOT_BYTES] = {};
     i64 dotOff = 0;
@@ -863,7 +863,13 @@ struct Vectorizer : VecBase {
     }
     switch (x->op) {
     case Op::Const: return mkRange(x->imm, x->imm);
-    case Op::Bswap: return bitsRange((u32)x->imm, false);
+    case Op::Bswap:
+    case Op::BitRev:
+    case Op::Clmul:
+    case Op::ClmulH: return bitsRange((u32)x->imm, false);
+    case Op::Clz:
+    case Op::Ctz:
+    case Op::Popcnt: return mkRange(0, x->imm ? x->imm : M.wordBits);
     case Op::Load:
     case Op::Arg: return x->size ? bitsRange(x->size * 8u, x->sign) : Range();
     case Op::ZExt:
@@ -1327,6 +1333,12 @@ struct Vectorizer : VecBase {
       return !fl && x->ty == IT_W && ((cnt && (avgSum(x) || plainShift(x))) || mulHigh(x, h));
     }
     case Op::Bswap: return !fl && x->ty == IT_W && x->imm <= bits && swapFits(x, lt, S);
+    case Op::BitRev: return !fl && U.bitops && x->ty == IT_W && (u32)x->imm == bits;
+    case Op::Clz:
+    case Op::Ctz:
+    case Op::Popcnt: return !fl && U.bitops && x->ty == IT_W && (x->imm ? (u32)x->imm : M.wordBits) == bits;
+    case Op::Clmul:
+    case Op::ClmulH: return !fl && (U.clmul & S) && x->ty == IT_W && (u32)x->imm == bits;
     case Op::RotL:
     case Op::RotR:
       return !fl && x->ty == IT_W && x->imm == bits && x->args[1]->op == Op::Const && vecOp(M, x->op, lt);
@@ -1870,8 +1882,9 @@ struct Vectorizer : VecBase {
   RIVR_NOINLINE bool dotbFits(Group& g, u32 gi) {
     if (g.store || g.sz != 1 || (g.st != 2 && g.st != DOT_BYTES) || g.sign)
       return false;
-    auto dot = g.st == DOT_BYTES ? U.dot4 : VecUnit::NONE;
-    if (S != 2 || isVecFloat(lane) || U.bytes < 16 || (!dot && !(caps() & VC_DOTB)) || mixed)
+    auto dot = g.st == DOT_BYTES ? U.dot4 : (u8)VecUnit::NONE;
+    if (S != 2 || isVecFloat(lane) || (U.bytes && U.bytes < 16) || (!U.bytes && (!dot || !U.exact)) ||
+        (!dot && !(caps() & VC_DOTB)) || mixed)
       return false;
     Block* bb = g.first->bb;
     Vec<Inst*> loads;
@@ -1985,7 +1998,8 @@ struct Vectorizer : VecBase {
       if (nonzero < 2)
         continue;
       // check unbiased (signed i8 coeffs) then biased (unsigned u8 coeffs, pixels ^ 0x80)
-      bool unb = dot != VecUnit::U8U8, bia = true;
+      bool canS = !dot || (dot & VecUnit::U8S8), canU = (dot & VecUnit::U8U8) != 0;
+      bool unb = canS, bia = true;
       for (u32 p = 0; p < g.st; p++) {
         if (coeff[p] < -128 || coeff[p] > 127)
           unb = false;
@@ -2003,7 +2017,8 @@ struct Vectorizer : VecBase {
       }
       if (!unb && !bia)
         continue;
-      g.dotBias = dot != VecUnit::U8U8 && !unb;
+      g.dotUns = canU && bia;
+      g.dotBias = !g.dotUns && !unb;
       i64 sumC = 0;
       for (u32 p = 0; p < countof(g.dotC); p++) {
         i64 c = p < g.st ? coeff[p] : 0;
@@ -2089,7 +2104,7 @@ struct Vectorizer : VecBase {
     dotDead.resize(f->nextId);
     dotSign = nullptr;
     for (Group& g : groups)
-      g.perm = g.zip = g.copy = g.dotb = false;
+      g.perm = g.zip = g.copy = g.dotb = g.dotUns = false;
     for (u32 gi = 0; gi < groups.n; gi++)
       shiftCopy(gi);
     for (u32 gi = 0; gi < groups.n; gi++) {
@@ -5499,19 +5514,34 @@ struct Vectorizer : VecBase {
             if (!g.dotb || g.dotRoot != x)
               continue;
             if (!g.dotVec) {
-              Vec<u8> cb;
-              cb.resize(U.bytes);
-              for (u32 p = 0; p < U.bytes; p++)
-                cb[p] = g.dotC[p % g.st];
-              g.dotVec = rodataVec(std::move(cb), IT_V8, 1, U.bytes, ".Lvdot");
+              if (!U.bytes) {
+                u32 w = 0;
+                for (u32 p = 0; p < 4; p++)
+                  w |= (u32)g.dotC[p] << (M.bigEndian ? 24 - 8 * p : 8 * p);
+                g.dotVec = make(G, Op::VSplat, IT_V32, k(G, w));
+              } else {
+                Vec<u8> cb;
+                cb.resize(U.bytes);
+                for (u32 p = 0; p < U.bytes; p++)
+                  cb[p] = g.dotC[p % g.st];
+                g.dotVec = rodataVec(std::move(cb), IT_V8, 1, U.bytes, ".Lvdot");
+              }
             }
             if (g.dotBias && !dotSign)
-              dotSign = make(G, Op::VSplat, IT_V8, k(G, 0x80));
+              dotSign = make(G, Op::VSplat, U.bytes ? IT_V8 : IT_V32, k(G, U.bytes ? 0x80 : 0x80808080u));
             if (g.dotOff && !g.dotOffVec)
               g.dotOffVec = make(G, Op::VSplat, IT_V16, k(G, g.dotOff));
             // whole vectors of the structures, realigned where the loop does
+            const Mem& gm = groupMem(g);
             auto ld = [&](Inst* a) {
-              Inst* v = vload(b, groupMem(g), a, k(b, U.bytes), IT_V8);
+              if (!U.bytes) {
+                Inst* v = make(b, Op::VLoad, IT_V32, a, vl);
+                v->size = 4;
+                if (gm.op)
+                  v->tc = gm.op->tc;
+                return v;
+              }
+              Inst* v = vload(b, gm, a, k(b, U.bytes), IT_V8);
               if (v->op == Op::VLoad)
                 v->size = 1;
               return v;
@@ -5519,18 +5549,21 @@ struct Vectorizer : VecBase {
             Inst* a0 = saddr(b, g.base, g.st, g.start, idx, off);
             Inst* v0 = ld(a0);
             if (g.dotBias)
-              v0 = make(b, Op::Xor, IT_V8, dotSign, v0);
+              v0 = make(b, Op::Xor, v0->ty, dotSign, v0);
             Inst* d;
             if (g.st == 4) {
-              Inst* v1 = ld(make(b, Op::Add, IT_W, a0, k(b, U.bytes)));
+              Inst* vb = U.bytes ? k(b, U.bytes) : make(G, Op::VLanes, IT_W);
+              if (!U.bytes)
+                vb->imm = 1;
+              Inst* v1 = ld(make(b, Op::Add, IT_W, a0, vb));
               if (g.dotBias)
-                v1 = make(b, Op::Xor, IT_V8, dotSign, v1);
+                v1 = make(b, Op::Xor, v1->ty, dotSign, v1);
               d = make(b, Op::VDotB, IT_V16, v0, v1, g.dotVec);
             } else {
               d = make(b, Op::VDotB, IT_V16, v0, g.dotVec);
             }
             d->imm = g.st;
-            d->aux = U.dot4 == VecUnit::U8U8 && g.st == 4 ? 2 : g.dotBias;
+            d->aux = g.dotUns ? 2 : g.dotBias;
             if (g.dotOff)
               d = make(b, Op::Add, IT_V16, d, g.dotOffVec);
             vmap[x->id] = d;
@@ -6189,7 +6222,7 @@ struct Vectorizer : VecBase {
       // at most two straight-line steps of the lanes that every register of the unit holds
       const u64 minLanes = U.minBytes / S;
       if (knownSc && remSc > 0 && remSc <= 2 * minLanes && !tail && !inds.n && !streams.n && !dep &&
-          !scalarRed && !flushAt) {
+          !scalarRed && !flushAt && !anyPerm()) {
         curCopies = 0;
         for (Red& r : reds)
           r.acc = r.wide;
@@ -6202,11 +6235,16 @@ struct Vectorizer : VecBase {
           i = mkW(cur, Op::Add, i, k(cur, (i64)n));
         }
       } else {
-        if (U.exact && !M.size && M.level >= 2 && !flushAt && !dep && !scalarRed && regNeed + reds.n + 4 <= U.regs)
+        bool unrolled = U.exact && !M.size && M.level >= 2 && !flushAt && !dep && !scalarRed && regNeed + reds.n + 4 <= U.regs;
+        if (unrolled)
           loop(cur, i, 2, i);
-        else if (flushAt || dep || vred)
+        if (anyPerm()) {
           loop(cur, i, 1, i);
-        loop(cur, i, 0, i);
+        } else {
+          if (!unrolled && (flushAt || dep || vred))
+            loop(cur, i, 1, i);
+          loop(cur, i, 0, i);
+        }
       }
     } else {
       bool knownTrips = false;

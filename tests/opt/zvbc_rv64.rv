@@ -1,0 +1,58 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 0
+// modes: ext
+// Zvbc vector carry-less multiplication (vclmul.vv/vx, vclmulh.vv/vx)
+// ir-target: rv64
+// ir-flags: --cpu +v+zvbc
+// asm: vclmul.vv
+// asm: vclmul.vx
+// asm: vclmulh.vv
+// asm: vclmulh.vx
+
+pub fn vclmul_vv(*u64 d, *u64 a, *u64 b, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        d[i] = clmul(a[i], b[i]);
+}
+
+pub fn vclmul_vx(*u64 d, *u64 a, u64 k, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        d[i] = clmul(a[i], k);
+}
+
+pub fn vclmulh_vv(*u64 d, *u64 a, *u64 b, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        d[i] = clmulh(a[i], b[i]);
+}
+
+pub fn vclmulh_vx(*u64 d, *u64 a, u64 k, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        d[i] = clmulh(a[i], k);
+}
+
+fn isize main() {
+    const isize N = 19;
+    [N]u64 a, b, d;
+    u64 k = 0x1021_dead_beef_cafe;
+    for (isize i = 0; i < N; i += 1) {
+        a[i] = (i as u64) * 0x0123_4567_89ab_cdef + 1;
+        b[i] = (i as u64) * 0xfedc_ba98_7654_3211 + 3;
+    }
+    vclmul_vv(&d[0], &a[0], &b[0], N);
+    for (isize i = 0; i < N; i += 1)
+        if (d[i] != clmul(a[i], b[i]))
+            return 1;
+    vclmul_vx(&d[0], &a[0], k, N);
+    for (isize i = 0; i < N; i += 1)
+        if (d[i] != clmul(a[i], k))
+            return 2;
+    vclmulh_vv(&d[0], &a[0], &b[0], N);
+    for (isize i = 0; i < N; i += 1)
+        if (d[i] != clmulh(a[i], b[i]))
+            return 3;
+    vclmulh_vx(&d[0], &a[0], k, N);
+    for (isize i = 0; i < N; i += 1)
+        if (d[i] != clmulh(a[i], k))
+            return 4;
+    0
+}

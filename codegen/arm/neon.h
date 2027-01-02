@@ -32,8 +32,9 @@ RIVR_NOINLINE inline Inst* neonSra(Inst* i, const Vec<u8>& skip) {
   return nullptr;
 }
 
-// match shrn / rshrn: right shift (with optional rounding add) feeding a narrowing store
-RIVR_NOINLINE inline bool neonMatchShrn(Inst* val, Block* b, u32 nbBits, Vec<u8>& skip, NeonShrn& out) {
+// match shrn / rshrn: right shift (with optional rounding add in its sum tree) feeding a narrowing store
+RIVR_NOINLINE inline bool neonMatchShrn(Inst* val, Block* b, u32 nbBits, Vec<u8>& skip, NeonShrn& out,
+                                        Vec<Inst*>* bypass = nullptr) {
   if ((val->op != ::Op::ShrL && val->op != ::Op::ShrA) || val->bb != b || ISel::realUsers(val) != 1 ||
       !ISel::isC(val->args[1]))
     return false;
@@ -42,16 +43,27 @@ RIVR_NOINLINE inline bool neonMatchShrn(Inst* val, Block* b, u32 nbBits, Vec<u8>
     return false;
   Inst* src = val->args[0];
   u8 rnd = 0;
-  if (src->op == ::Op::Add && src->bb == b && ISel::realUsers(src) == 1) {
-    u64 half = 1ull << (sh - 1);
-    for (u32 j = 0; j < 2; j++)
-      if (neonSplatConst(src->args[j], 2 * nbBits, half)) {
-        skip[src->id] = 1;
-        src = src->args[1 - j];
-        rnd = 1;
-        break;
-      }
-  }
+  u64 half = 1ull << (sh - 1);
+  u32 steps = 0;
+  auto findHalf = [&](auto& self, Inst* cur) -> bool {
+    if (++steps > 32 || cur->bb != b || ISel::realUsers(cur) != 1 || skip[cur->id])
+      return false;
+    if (cur->op == ::Op::Add) {
+      for (u32 j = 0; j < 2; j++)
+        if (neonSplatConst(cur->args[j], 2 * nbBits, half)) {
+          skip[cur->id] = 1;
+          if (cur == src)
+            src = cur->args[1 - j];
+          else
+            (*bypass)[cur->id] = cur->args[1 - j];
+          rnd = 1;
+          return true;
+        }
+      return bypass && (self(self, cur->args[0]) || self(self, cur->args[1]));
+    }
+    return bypass && cur->op == ::Op::Sub && self(self, cur->args[0]);
+  };
+  findHalf(findHalf, src);
   skip[val->id] = 1;
   out = NeonShrn{src, (u8)sh, rnd, 0};
   return true;

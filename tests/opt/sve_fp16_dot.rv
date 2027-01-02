@@ -1,0 +1,83 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 0
+// SVE dot4 (udot + uzp1) and SVE FP16 (fsqrt, fmin/fmax, fcmeq/fcmgt/fcmge)
+// modes: cpu ext
+// ir-target: arm64
+// ir-flags: --cpu +sve+fp16
+// ir-only: luma fp16_math fp16_cmp fp16_le
+// ir: vdotb.4.u
+// asm: udot.z
+// asm: uzp1.z
+// asm: fsqrt.z
+// asm: fmin.z
+// asm: fmax.z
+// asm: fcmeq.z
+// asm: fcmgt.z
+// asm: fcmge.z
+
+pub fn luma(*u8 out, *u8 p, isize n) {
+    for (isize i = 0; i < n; i += 1) {
+        u32 r = p[4 * i] as u32, g = p[4 * i + 1] as u32, b = p[4 * i + 2] as u32;
+        out[i] = ((77 * r + 150 * g + 29 * b + 128) >> 8) as u8;
+    }
+}
+
+pub fn fp16_math(*f16 out, *f16 a, *f16 b, isize n) {
+    for (isize i = 0; i < n; i += 1) {
+        f16 lo = min(a[i], b[i]), hi = max(a[i], b[i]);
+        out[i] = sqrt(hi) + lo;
+    }
+}
+
+pub fn fp16_cmp(*f16 out, *f16 a, *f16 b, isize n) {
+    for (isize i = 0; i < n; i += 1) {
+        f16 x = a[i], y = b[i];
+        out[i] = if (x < y) x + 1.0 as f16 else if (x == y) 0.0 as f16 else y - 1.0 as f16;
+    }
+}
+
+pub fn fp16_le(*f16 out, *f16 a, *f16 b, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        out[i] = if (a[i] <= b[i]) a[i] * 2.0 as f16 else b[i];
+}
+
+fn isize main() {
+    const isize N = 131;
+    [4 * N]u8 pixels;
+    [N]u8 y;
+    [N]f16 a, b, o;
+    for (isize i = 0; i < countof(pixels); i += 1)
+        pixels[i] = (i * 59 + 17) as u8;
+    luma(&y[0], &pixels[0], N);
+    for (isize i = 0; i < N; i += 1) {
+        u32 r = pixels[4 * i] as u32, g = pixels[4 * i + 1] as u32, bl = pixels[4 * i + 2] as u32;
+        if (y[i] as u32 != (77 * r + 150 * g + 29 * bl + 128) >> 8)
+            return 1;
+    }
+    for (isize i = 0; i < N; i += 1) {
+        a[i] = ((i % 17) + 1) as f16 * 0.5 as f16;
+        b[i] = (((i * 3) % 17) + 1) as f16 * 0.5 as f16;
+    }
+    fp16_math(&o[0], &a[0], &b[0], N);
+    for (isize i = 0; i < N; i += 1) {
+        f16 lo = min(a[i], b[i]), hi = max(a[i], b[i]);
+        f16 want = sqrt(hi) + lo;
+        if (o[i] != want)
+            return 2;
+    }
+    fp16_cmp(&o[0], &a[0], &b[0], N);
+    for (isize i = 0; i < N; i += 1) {
+        f16 x = a[i], yv = b[i];
+        f16 want = if (x < yv) x + 1.0 as f16 else if (x == yv) 0.0 as f16 else yv - 1.0 as f16;
+        if (o[i] != want)
+            return 3;
+    }
+    fp16_le(&o[0], &a[0], &b[0], N);
+    for (isize i = 0; i < N; i += 1) {
+        f16 want = if (a[i] <= b[i]) a[i] * 2.0 as f16 else b[i];
+        if (o[i] != want)
+            return 4;
+    }
+    0
+}

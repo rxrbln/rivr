@@ -1,0 +1,109 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 0
+// Armv8.9 CSSC: scalar abs, smin/smax/umin/umax (reg and imm8), and GPR cnt
+// modes: ext
+// ir-target: arm64
+// ir-flags: --cpu +cssc
+// ir-only: abs64 abs32 smin64 smax64 umin64 umax64 smin32 smax32 umin32 umax32 clamp64 umaxi64 umini64 pop32 pop64
+// asm: abs
+// asm: smin
+// asm: smax
+// asm: umin
+// asm: umax
+// asm: smini
+// asm: smaxi
+// asm: umini
+// asm: umaxi
+// asm: cnt
+// asm-not: cnt.8b
+// asm-not: csneg
+
+pub fn i64 abs64(i64 x) {
+    if (x < 0) -x else x
+}
+
+pub fn i32 abs32(i32 x) {
+    if (x < 0) -x else x
+}
+
+pub fn i64 smin64(i64 a, i64 b) {
+    if (a < b) a else b
+}
+
+pub fn i64 smax64(i64 a, i64 b) {
+    if (a > b) a else b
+}
+
+pub fn u64 umin64(u64 a, u64 b) {
+    if (a < b) a else b
+}
+
+pub fn u64 umax64(u64 a, u64 b) {
+    if (a > b) a else b
+}
+
+pub fn i32 smin32(i32 a, i32 b) {
+    if (a < b) a else b
+}
+
+pub fn i32 smax32(i32 a, i32 b) {
+    if (a > b) a else b
+}
+
+pub fn u32 umin32(u32 a, u32 b) {
+    if (a < b) a else b
+}
+
+pub fn u32 umax32(u32 a, u32 b) {
+    if (a > b) a else b
+}
+
+pub fn i64 clamp64(i64 x) {
+    i64 a = if (x < -10) -10 else x;
+    if (a > 100) 100 else a
+}
+
+pub fn u64 umaxi64(u64 x) {
+    if (x < 5) 5 else x
+}
+
+pub fn u64 umini64(u64 x) {
+    if (x > 200) 200 else x
+}
+
+pub fn u32 pop32(u32 x) {
+    popcount(x)
+}
+
+pub fn u64 pop64(u64 x) {
+    popcount(x)
+}
+
+fn isize main() {
+    volatile i64 a = -42, b = 17;
+    volatile u64 ua = 0xffffffff00000001, ub = 9;
+    volatile i32 a32 = -123456, b32 = 789;
+    volatile u32 ua32 = 0xfffffff0, ub32 = 12;
+    if (abs64(a) != 42 || abs64(b) != 17 || abs64(0) != 0)
+        return 1;
+    if (abs32(a32) != 123456 || abs32(b32) != 789 || abs32(0) != 0)
+        return 2;
+    if (smin64(a, b) != -42 || smax64(a, b) != 17)
+        return 3;
+    if (umin64(ua, ub) != 9 || umax64(ua, ub) != ua)
+        return 4;
+    if (smin32(a32, b32) != -123456 || smax32(a32, b32) != 789)
+        return 5;
+    if (umin32(ua32, ub32) != 12 || umax32(ua32, ub32) != ua32)
+        return 6;
+    if (clamp64(-50) != -10 || clamp64(50) != 50 || clamp64(500) != 100)
+        return 7;
+    if (umaxi64(1) != 5 || umaxi64(80) != 80 || umini64(80) != 80 || umini64(999) != 200)
+        return 8;
+    if (pop32(0x12345678 as u32) != 13 || pop32(0xffffffff as u32) != 32 || pop32(0) != 0)
+        return 9;
+    if (pop64(0x123456789abcdef0 as u64) != 32 || pop64(0) != 0)
+        return 10;
+    0
+}

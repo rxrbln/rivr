@@ -485,7 +485,7 @@ bool PPC::enableExt(ExtQuery q) {
   };
   static constexpr ExtEntry exts64[] = {
       {"altivec", EXT_ALTIVEC, 0},
-      {"vsx", EXT_VSX | EXT_ALTIVEC, FT_FMOVE},
+      {"vsx", EXT_VSX | EXT_ALTIVEC, FT_FMOVE | FT_CLMUL},
       {"isel", EXT_ISEL, FT_SELECT},
       {"fpcvt", EXT_FPCVT, FT_UITOF | FT_UFTOI},
       {"popcntd", 0, FT_POPCNT},
@@ -531,6 +531,11 @@ bool PPC::enableExt(ExtQuery q) {
     features |= FT_FMINMAX;
     // xsmaxdp prefers the operand that is no NaN, +0 over -0
     fminmaxModes = (1u << FMM_NUM) | (ext & EXT_ISA3 ? (1u << FMM_IEEE) : 0u);
+    if (ext & EXT_ISA3) {
+      features |= FT_F16CVT;
+      vec.bswap = true;
+      vec.caps[4] |= VC_HALF;
+    }
     return true;
   }
   vec.align = 16;
@@ -700,6 +705,7 @@ namespace {
 struct PpcEmitter : Emitter {
   bool w32, pic;        // 32-bit: absolute addresses, with pic from the PC
   bool obj, krnl, jit;  // a relocatable object / krnl microkernel / in-process JIT
+  bool usedPrefix = false;
   PpcEmitter(MFunc& fn, Obj& ob, bool bigEndian, bool word32, bool p, bool object, bool k, bool j)
       : Emitter(fn, ob, bigEndian), w32(word32), pic(p), obj(object), krnl(k), jit(j) {}
   void nops(u32 bytes) override {
@@ -864,7 +870,7 @@ struct PpcEmitter : Emitter {
       case EF_VXI1: w = 4u << 26 | (d & 31) << 21 | ((u32)m.imm & 31) << 16 | (a & 31) << 11 | v; break;
       case EF_XX2: {
         u32 t = vsr(d), xb = vsr(a);
-        w = 60u << 26 | (t & 31) << 21 | (xb & 31) << 11 | v << 2 | (xb >> 5) << 1 | t >> 5;
+        w = 60u << 26 | (t & 31) << 21 | ((v >> 10) & 31) << 16 | (xb & 31) << 11 | (v & 511) << 2 | (xb >> 5) << 1 | t >> 5;
         break;
       }
       case EF_XX3: {
@@ -910,7 +916,43 @@ struct PpcEmitter : Emitter {
         b32(dform(26, d, d, 1));  // xori
       break;
     case ISEL: b32(31u << 26 | d << 21 | a << 16 | (m.r[2] & 31) << 11 | (u32)m.imm << 6 | 15u << 1); break;
-    case SETBC: b32(31u << 26 | d << 21 | (u32)(m.imm & 15) << 16 | (m.imm & 16 ? 416u : 384u) << 1); break;
+    case SETBC: {
+      u32 xo = 384u + (m.imm & 16 ? 32u : 0u) + (m.imm & 32 ? 64u : 0u);
+      b32(31u << 26 | d << 21 | (u32)(m.imm & 15) << 16 | xo << 1);
+      break;
+    }
+    case MTVSRDD: {
+      u32 t = vsr(d), ra = m.nu > 1 ? a : 0u, rb = m.nu > 1 ? b : a;
+      b32(31u << 26 | (t & 31) << 21 | ra << 16 | rb << 11 | 435u << 1 | t >> 5);
+      break;
+    }
+    case LXSIHZX:
+    case STXSIHX: {
+      bool st = m.op == STXSIHX;
+      u32 t = vsr(st ? a : d), base = st ? d : a;
+      u32 ra = m.index ? base : 0u, rb = m.index ? m.r[m.index] : base;
+      if (!m.index && m.imm) {
+        if (fits16(m.imm))
+          b32(dform(14, R0, 0, m.imm));
+        else
+          loadR0(m.imm);
+        ra = base;
+        rb = R0;
+      }
+      b32(31u << 26 | (t & 31) << 21 | ra << 16 | rb << 11 | (st ? 941u : 813u) << 1 | t >> 5);
+      break;
+    }
+    // Power ISA 3.1 prefixed splats: must not cross a 64-byte boundary
+    case XXSPLTIW:
+    case XXSPLTIDP: {
+      usedPrefix = true;
+      if (((base + here) & 63) == 60 || reach == 2)
+        b32(0x60000000);
+      u32 t = vsr(d), u = (u32)m.imm;
+      b32(0x05000000u | (u >> 16));
+      b32(32u << 26 | (t & 31) << 21 | (m.op == XXSPLTIW ? 6u : 4u) << 16 | (t >> 5) << 16 | (u & 0xffffu));
+      break;
+    }
     // frD = frA * frC + frB
     case FMADD:
       b32((m.imm ? 59u : 63u) << 26 | (d & 31) << 21 | (a & 31) << 16 | (m.r[3] & 31) << 11 | (b & 31) << 6 | (29u - m.aux) << 1);
@@ -1168,6 +1210,11 @@ struct PpcEmitter : Emitter {
 void PPC::emit(MFunc& f, Obj& o) {
   PpcEmitter e(f, o, bigEndian, w32, w32 && pic, object, krnl, jit);
   e.run();
+  if (e.usedPrefix) {
+    o.usedAlign = std::max(o.usedAlign, 64u);
+    if (o.funcs[f.index].align && o.funcs[f.index].align < 64)
+      o.funcs[f.index].align = 64;
+  }
   // st_other 3: the local entry point 8 bytes after the global one
   if (!w32 && f.blocks[0].insts[0].imm & 1)
     o.funcs[f.index].other = 3 << 5;

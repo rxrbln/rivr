@@ -92,10 +92,10 @@ static const VecForm sveForms[] = {
     {::Op::FAdd, VL_FLOAT | VL_F16, VS_BIN, ZFADD},
     {::Op::FSub, VL_FLOAT | VL_F16, VS_BIN, ZFSUB},
     {::Op::FMul, VL_FLOAT | VL_F16, VS_BIN, ZFMUL},
-    {::Op::FSqrt, VL_FLOAT, VS_UN, ZFSQRT},
-    {::Op::FEq, VL_FLOAT, VS_BIN, ZFCMEQ},
-    {::Op::FLt, VL_FLOAT, VS_REV, ZFCMGT},
-    {::Op::FLe, VL_FLOAT, VS_REV, ZFCMGE},
+    {::Op::FSqrt, VL_FLOAT | VL_F16, VS_UN, ZFSQRT},
+    {::Op::FEq, VL_FLOAT | VL_F16, VS_BIN, ZFCMEQ},
+    {::Op::FLt, VL_FLOAT | VL_F16, VS_REV, ZFCMGT},
+    {::Op::FLe, VL_FLOAT | VL_F16, VS_REV, ZFCMGE},
     {::Op::Not, VL_INT | VL_FLOAT | VL_F16, VS_UN, ZNOT},
     {::Op::Neg, VL_INT, VS_UN, ZNEG},
     {::Op::FNeg, VL_FLOAT | VL_F16, VS_UN, ZFNEG},
@@ -105,13 +105,13 @@ static const VecForm sveForms[] = {
     {::Op::ShrA, VL_INT, VS_SHIFT, ZASR},
     // destructive under p0 (imm 1: emit movprfx d, a first in vecPut)
     {::Op::Mul, VL_INT, VS_BIN, ZMUL, 1},
-    {::Op::FDiv, VL_FLOAT | VL_F16, VS_BIN, ZFDIV, 1},
+    {::Op::FDiv, VL_FLOAT, VS_BIN, ZFDIV, 1},
     {::Op::SMin, VL_INT, VS_BIN, ZSMIN, 1},
     {::Op::SMax, VL_INT, VS_BIN, ZSMAX, 1},
     {::Op::UMin, VL_INT, VS_BIN, ZUMIN, 1},
     {::Op::UMax, VL_INT, VS_BIN, ZUMAX, 1},
-    {::Op::FMin, VL_FLOAT, VS_BIN, ZFMIN, 1},
-    {::Op::FMax, VL_FLOAT, VS_BIN, ZFMAX, 1},
+    {::Op::FMin, VL_FLOAT | VL_F16, VS_BIN, ZFMIN, 1},
+    {::Op::FMax, VL_FLOAT | VL_F16, VS_BIN, ZFMAX, 1},
     {::Op::UAbd, VL_8 | VL_16 | VL_32, VS_BIN, ZUABD, 1},
     {::Op::UAvg, VL_8 | VL_16, VS_BIN, ZURHADD, 1},
     {::Op::MulHU, VL_16 | VL_32, VS_BIN, ZUMULH, 1},
@@ -124,7 +124,7 @@ static const MemOps memOpTable = {{{LDRB, LDRH, LDRW, LDRX}, {LDRSB, LDRSH, LDRS
 
 struct Sel : ISel {
   Sel(IRModule& m, IRFunc& fn, MFunc& out, u32 ext, bool abs)
-      : ISel(m, fn, out), sve(ext & EXT_SVE), sve2(ext & EXT_SVE2), fhm(ext & EXT_FHM), absTables(abs) {
+      : ISel(m, fn, out), sve(ext & EXT_SVE), sve2(ext & EXT_SVE2), fhm(ext & EXT_FHM), cssc(ext & EXT_CSSC), absTables(abs) {
     memOps = memOpTable;
     vec = sve ? sveForms : neonForms;
     nvec = sve ? countof(sveForms) : countof(neonForms);
@@ -142,8 +142,8 @@ struct Sel : ISel {
     findLoops();
   }
 
-  bool sve, sve2, fhm;  // SVE instead of NEON, SVE2, FEAT_FHM
-  bool absTables;       // jump tables of absolute addresses
+  bool sve, sve2, fhm, cssc;  // SVE instead of NEON, SVE2, FEAT_FHM, FEAT_CSSC
+  bool absTables;             // jump tables of absolute addresses
   using Shrn = NeonShrn;
   struct StoreGrp {
     Inst* first = nullptr;
@@ -154,7 +154,7 @@ struct Sel : ISel {
     Inst *tv = nullptr, *ev = nullptr, *m = nullptr;
   };
   Vec<u8> vnarrow, wmul, wadd, vmulFused, vshrnSkip, vstoreGpos, vstoreGlen, vqSkip, vfhm;
-  Vec<Inst*> vmlaMul, vqPair;
+  Vec<Inst*> vmlaMul, vqPair, vshrnBypass;
   Vec<u32> vstoreGid;
   Vec<u8> ordered;  // by id: a load or store that is a load-acquire or store-release
   Vec<StoreGrp> vstoreGrps;
@@ -205,7 +205,7 @@ struct Sel : ISel {
             vshrnInfo[val->id] = Shrn{src, 0, 0, 1};
             continue;
           }
-          neonMatchShrn(val, b, nb, vshrnSkip, vshrnInfo[val->id]);
+          neonMatchShrn(val, b, nb, vshrnSkip, vshrnInfo[val->id], &vshrnBypass);
         }
       }
     // skip splats whose only real users were absorbed into rshrn / uqxtn
@@ -218,7 +218,7 @@ struct Sel : ISel {
         for (Inst* u : i->users) {
           if (u->op == ::Op::DbgValue)
             continue;
-          all &= vshrnSkip[u->id] && vshrnInfo[u->id].src != i;
+          all &= vshrnSkip[u->id] && vshrnInfo[u->id].src != i && vshrnBypass[u->id] != i;
           for (Inst* w : u->users)
             all &= vshrnInfo[w->id].src != i;
         }
@@ -499,6 +499,7 @@ struct Sel : ISel {
     vmlaMul.resize(f.nextId);
     vstoreGid.resize(f.nextId);
     vqPair.resize(f.nextId);
+    vshrnBypass.resize(f.nextId);
     vshrnInfo.resize(f.nextId);
     vbsl.resize(f.nextId);
     analyzeNeonShrn();
@@ -1108,8 +1109,29 @@ struct Sel : ISel {
     bool inv = false;
     return selFolded(u, finst, src, other, inv) && finst == x;
   }
+  RIVR_NOINLINE bool minMax32(Inst* i) {
+    if (!cssc || i->ty != IT_W || i->op < ::Op::SMin || i->op > ::Op::UMax)
+      return false;
+    bool sg = i->op == ::Op::SMin || i->op == ::Op::SMax;
+    if (sg && !low32(i))
+      return false;
+    auto ok = [&](Inst* x) {
+      if (isC(x))
+        return sg ? (x->imm >= INT32_MIN && x->imm <= INT32_MAX) : ((u64)x->imm <= UINT32_MAX);
+      return x->op == (sg ? ::Op::SExt : ::Op::ZExt) && x->imm == 32 && x->bb == i->bb &&
+             inReg(x->args[0]) && !absorbed(x->args[0]);
+    };
+    return ok(i->args[0]) && ok(i->args[1]);
+  }
+  RIVR_NOINLINE bool fusedMinMaxExt(Inst* z) {
+    if (!cssc || (z->op != ::Op::SExt && z->op != ::Op::ZExt) || z->imm != 32 ||
+        realUsers(z) != 1 || (z->id < folded.n && folded[z->id]))
+      return false;
+    Inst* u = realUser(z);
+    return u && u->bb == z->bb && minMax32(u);
+  }
   bool absorbed(Inst* x) override {
-    return fusedMul(x) || fusedShl(x) || fusedNotOf(x) || fusedShrZExt(x) || fusedSelOp(x);
+    return fusedMul(x) || fusedShl(x) || fusedNotOf(x) || fusedShrZExt(x) || fusedSelOp(x) || fusedMinMaxExt(x);
   }
   RIVR_NOINLINE void addSub(Inst* d, Inst* a, Inst* b, bool sub) {
     // madd / msub: the other operand plus or minus the product
@@ -2000,7 +2022,7 @@ struct Sel : ISel {
       u32 cur = reg(val);
       for (u32 w = L; w > s; w--) {
         u32 d = w - 1 == s ? V0 + 28 + k : newV(RC_VEC);
-        putI(ZUZP1, d, cur, w - 1);
+        putVm(ZUZP1, d, cur, cur, w - 1);
         cur = d;
       }
     }
@@ -2186,6 +2208,10 @@ struct Sel : ISel {
       bindVec(i, reg(b));
       return;
     }
+    if (!sve && vshrnBypass.n && vshrnBypass[i->id]) {
+      bindVec(i, reg(vshrnBypass[i->id]));
+      return;
+    }
     if ((!sve && vshrnSkip.n && vshrnSkip[i->id]) || (vmulFused.n && vmulFused[i->id]))
       return;
     if (!sve)
@@ -2350,15 +2376,20 @@ struct Sel : ISel {
     }
     case ::Op::VDotB: {
       // UZP1 keeps the low half of each word in pixel order.
+      // aux == 2: u8*u8 (udot); aux == 0: u8*i8 (usdot x, coeff); aux == 1: i8*u8 (usdot coeff, x)
       u32 coeff = reg(i->args[2]);
+      u16 dop = i->aux == 2 ? (sve ? ZUDOT : VUDOT) : (sve ? ZUSDOT : VUSDOT);
       auto dot = [&](Inst* x) {
-        u32 d = newV(RC_VEC);
-        putI(VDUPR, d, XZR, 2);
-        putR3(VUDOT, d, d, reg(x), coeff);
+        u32 d = newV(RC_VEC), rx = reg(x);
+        if (sve)
+          putU(ZDUPZ, d, 2);
+        else
+          putI(VDUPR, d, XZR, 2);
+        putR3(dop, d, d, i->aux == 1 ? coeff : rx, i->aux == 1 ? rx : coeff);
         return d;
       };
       u32 lo = dot(a), hi = dot(b);
-      putVm(VUZP1, v(i), lo, hi, 1);
+      putVm(sve ? ZUZP1 : VUZP1, v(i), lo, hi, 1);
       break;
     }
     case ::Op::VField: break;  // by its VLoad
@@ -2647,8 +2678,8 @@ struct Sel : ISel {
     }
     case ::Op::FNe: {
       u32 ra = reg(a), rb = reg(b), eq = newV(RC_VEC);
-      putVm(VFCMEQ, eq, ra, rb, fsz);
-      putI(VNOT, v(i), eq, 0);
+      putVm(sve ? ZFCMEQ : VFCMEQ, eq, ra, rb, fsz);
+      putI(sve ? ZNOT : VNOT, v(i), eq, sve ? sz : 0);
       break;
     }
     // SVE: the active lanes reduced into a SIMD register, then moved;
@@ -2813,6 +2844,24 @@ struct Sel : ISel {
     }
     default: fatal("internal: no %s form of vector '%s'", sve ? "SVE" : "NEON", opName(i->op));
     }
+  }
+
+  void emitMinMax(u32 d, Inst* x, Inst* y, u32 k, bool w32) {
+    static const u16 rr[] = {SMIN, SMAX, UMIN, UMAX};
+    static const u16 ri[] = {SMINI, SMAXI, UMINI, UMAXI};
+    bool uns = k >= 2;
+    if (isC(x) && !isC(y))
+      std::swap(x, y);
+    if (isC(y)) {
+      bool fit = uns ? (w32 ? (u32)y->imm <= 255 : (u64)y->imm <= 255)
+                     : (w32 ? (i32)y->imm >= -128 && (i32)y->imm <= 127 : y->imm >= -128 && y->imm <= 127);
+      if (fit) {
+        putIA(ri[k], d, reg(x), y->imm, w32);
+        return;
+      }
+    }
+    u32 rx = reg(x), ry = reg(y);
+    putR(rr[k], d, rx, ry).aux = w32;
   }
 
   RIVR_NOINLINE void emitShifted(u16 op, u32 d, u32 rn, Inst* s, bool z32 = false) {
@@ -3084,8 +3133,12 @@ struct Sel : ISel {
       putIA(CLZ, v(i), t, 0, w32);
       break;
     }
-    // a 32-bit fmov clears the upper half
+    // a 32-bit fmov clears the upper half; FEAT_CSSC cnt runs in GPRs
     case ::Op::Popcnt: {
+      if (cssc) {
+        putIA(CNT, v(i), reg(a), 0, i->imm == 32);
+        break;
+      }
       u32 vt = newV(RC_FP), vc = newV(RC_FP), vs = newV(RC_FP);
       putI(FMOV_FX, vt, reg(a), i->imm == 64);
       putI(VCNT, vc, vt, 0);
@@ -3143,11 +3196,25 @@ struct Sel : ISel {
         putR(SUB, v(i), XZR, reg(a));
       break;
     case ::Op::Abs: {
+      if (cssc) {
+        putI(ABS, v(i), reg(a), 0);
+        break;
+      }
       u32 ra = regN(a);
       MInst& c = putP(CMPI);
       c.nu = 1;
       c.r[0] = ra;
       putRI(CSNEG, v(i), ra, ra, GE);
+      break;
+    }
+    case ::Op::SMin:
+    case ::Op::SMax:
+    case ::Op::UMin:
+    case ::Op::UMax: {
+      bool w = minMax32(i);
+      Inst* x0 = w && !isC(a) ? a->args[0] : a;
+      Inst* x1 = w && !isC(b) ? b->args[0] : b;
+      emitMinMax(v(i), x0, x1, (u32)i->op - (u32)::Op::SMin, w);
       break;
     }
     case ::Op::Not:
@@ -3196,6 +3263,25 @@ struct Sel : ISel {
       }
       // a mask of the condition: csetm (csinv of xzr), or csinc/csneg/csinv
       Inst* y = i->args[2];
+      if (cssc && a->imm == 32 && low32(i) && a->op >= ::Op::LtS && a->op <= ::Op::LeU) {
+        bool sg = a->op == ::Op::LtS || a->op == ::Op::LeS;
+        if (sg && isK0(a->args[1]) && y == a->args[0] && b->op == ::Op::Neg && b->args[0] == a->args[0]) {
+          putIA(ABS, v(i), reg(a->args[0]), 0, 1);
+          break;
+        }
+        if (sg && isK0(a->args[0]) && b == a->args[1] && y->op == ::Op::Neg && y->args[0] == a->args[1]) {
+          putIA(ABS, v(i), reg(a->args[1]), 0, 1);
+          break;
+        }
+        if (b == a->args[0] && y == a->args[1]) {
+          emitMinMax(v(i), b, y, sg ? 0u : 2u, true);
+          break;
+        }
+        if (b == a->args[1] && y == a->args[0]) {
+          emitMinMax(v(i), b, y, sg ? 1u : 3u, true);
+          break;
+        }
+      }
       u64 low = i->lowBits && i->lowBits < 64 ? (1ull << i->lowBits) - 1 : ~0ull;
       auto all = [&](Inst* k) { return isC(k) && ((u64)k->imm & low) == low; };
       u16 op = CSEL;
@@ -3246,9 +3332,12 @@ struct Sel : ISel {
       putRI(op, v(i), rx, ry, inv ? cc ^ 1 : cc);
       break;
     }
-    case ::Op::SExt: putI(SBFM, v(i), reg(a), (i->imm - 1) << 8); break;
+    case ::Op::SExt:
+      if (!fusedMinMaxExt(i))
+        putI(SBFM, v(i), reg(a), (i->imm - 1) << 8);
+      break;
     case ::Op::ZExt:
-      if (!fusedShrZExt(i))
+      if (!fusedShrZExt(i) && !fusedMinMaxExt(i))
         putI(UBFM, v(i), reg(a), (i->imm - 1) << 8);
       break;
     case ::Op::Load: load(i); break;

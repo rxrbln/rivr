@@ -80,6 +80,19 @@ OP(FCTIDZ,     "fctidz",     scOp(OC_FADD),        EF_FP1,   815 | 2 << 10)  // 
 OP(FCTID,      "fctid",      scOp(OC_FADD),        EF_FP1,   814)  // rounded in the current mode
 OP(MTVSRD,     "mtvsrd",     scOp(OC_VALU),        EF_MVVSR, 179, OF_INV)
 OP(MFVSRD,     "mfvsrd",     scOp(OC_VALU),        EF_MVVSR, 51 | 1024)  // bit moves between register files (POWER8)
+OP(MTVSRDD,    "mtvsrdd",    scOp(OC_VALU),        0,        0,   OF_INV)
+OP(MFVSRLD,    "mfvsrld",    scOp(OC_VALU),        EF_MVVSR, 307 | 1024)  // ISA 3.0 doubleword moves to/from VSR
+OP(LXSIHZX,    "lxsihzx",    scLd(OC_FLOAD, 2))
+OP(STXSIHX,    "stxsihx",    scSt(OC_STORE, 2))  // ISA 3.0 scalar halfword VSR load/store
+OP(XSCVHPDP,   "xscvhpdp",   scOp(OC_FADD),        EF_XX2,   347 | 16 << 10)
+OP(XSCVDPHP,   "xscvdphp",   scOp(OC_FADD),        EF_XX2,   347 | 17 << 10)  // ISA 3.0 scalar f16 <-> f64
+OP(XVCVHPSP,   "xvcvhpsp",   scOp(OC_VFP),         EF_XX2,   475 | 24 << 10)
+OP(XVCVSPHP,   "xvcvsphp",   scOp(OC_VFP),         EF_XX2,   475 | 25 << 10)  // ISA 3.0 vector f16 <-> f32
+OP(XXBRH,      "xxbrh",      scOp(OC_VALU),        EF_XX2,   475 | 7 << 10)
+OP(XXBRW,      "xxbrw",      scOp(OC_VALU),        EF_XX2,   475 | 15 << 10)
+OP(XXBRD,      "xxbrd",      scOp(OC_VALU),        EF_XX2,   475 | 23 << 10)  // ISA 3.0 vector byte reverse
+OP(XXSPLTIW,   "xxspltiw",   scOp(OC_VALU),        0,        0,   OF_INV)
+OP(XXSPLTIDP,  "xxspltidp",  scOp(OC_VALU),        0,        0,   OF_INV)  // ISA 3.1 prefixed 32-bit constant splats
 // 32-bit words (classic 32-bit PowerPC)
 OP(MULLW,      "mullw",      scOp(OC_MUL),         EF_X,     px(235, 1))
 OP(MULLI,      "mulli",      scOp(OC_MULI),        EF_D,     7)  // d, a, imm: the low product with a 16-bit immediate (also 64-bit)
@@ -136,6 +149,10 @@ OP(VOR,        "vor",        scOp(OC_VALU),        EF_VX,    1156)
 OP(VXOR,       "vxor",       scOp(OC_VALU),        EF_VX,    1220)
 OP(VNOR,       "vnor",       scOp(OC_VALU),        EF_VX,    1284)
 OP(VMULUWM,    "vmuluwm",    scOp(OC_VMUL),        EF_VX,    137)
+OP(VPMSUMW,    "vpmsumw",    scOp(OC_VMUL),        EF_VX,    1160)
+OP(VPMSUMD,    "vpmsumd",    scOp(OC_VMUL),        EF_VX,    1224)
+OP(VNEGW,      "vnegw",      scOp(OC_VALU),        EF_VX1,   1538 | 6 << 16)
+OP(VNEGD,      "vnegd",      scOp(OC_VALU),        EF_VX1,   1538 | 7 << 16)
 OP(VMULESW,    "vmulesw",    scOp(OC_VMUL),        EF_VX,    904)
 OP(VMULOSW,    "vmulosw",    scOp(OC_VMUL),        EF_VX,    392)
 OP(VMULESH,    "vmulesh",    scOp(OC_VMUL),        EF_VX,    840)

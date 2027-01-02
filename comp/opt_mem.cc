@@ -1277,7 +1277,8 @@ bool Opt::wholeCopies() {
   Range r;
   for (Block* b : f->blocks)
     for (Inst* i : b->insts)
-      if (!i->dead && (i->op == Op::VLoad || i->op == Op::VStore) && wholeVec(i) && slotAt(i, r)) {
+      if (!i->dead && (i->op == Op::VLoad || i->op == Op::VStore) && wholeVec(i) &&
+          (!M->vec.bytes || i->args.back()->op == Op::Const) && slotAt(i, r)) {
         u8 ty = i->op == Op::VStore ? i->args[1]->ty : i->ty;
         if (i->size == laneBytes(ty) && !(i->op == Op::VLoad && !M->vec.casts && onlyCopied(i)))
           vecs.push(r);
@@ -1298,7 +1299,9 @@ bool Opt::wholeCopies() {
     return any;
   };
   auto partOf = [&](Inst* x) {
-    return used(x) && !x->dead && !x->vol && !x->imm && (x->op == Op::Load || x->op == Op::Store ? !x->aux || (M->features & FT_MISALIGNED) : wholeVec(x) && M->vec.bytes);
+    return used(x) && !x->dead && !x->vol && !x->imm &&
+           (x->op == Op::Load || x->op == Op::Store ? !x->aux || (M->features & FT_MISALIGNED)
+                                                    : wholeVec(x) && M->vec.bytes && x->args.back()->op == Op::Const);
   };
   // vector loads take any address
   auto source = [&](Inst* x) {
@@ -5153,7 +5156,7 @@ RIVR_NOINLINE u32 Opt::flushConst(Block* b, Vec<Inst*>& run, Vec<i16>& bytes, u3
 // backends fold into fmsub, fnmadd and fnmsub; without FT_FMA, FT_MADD
 // (aux 1) also permits the product rounded, as on the R5000 and R10000
 bool Opt::fusable(u8 ty) {
-  if (ty == IT_F32 || ty == IT_F64)
+  if (ty == IT_F32 || ty == IT_F64 || (ty == IT_F16 && (M->features & FT_F16)))
     return hasFMA(M->features, ty) || (M->features & FT_MADD);
   return isVecFloat(ty) && (M->vec.caps[ty - IT_V8] & VC_FMA);
 }

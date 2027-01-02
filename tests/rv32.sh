@@ -31,6 +31,11 @@ u64 bits(double x) { Bits v = {x}; return v.u; }
 double one(void) { return 1; }
 #ifdef __GCC_HAVE_SYNC_COMPARE_AND_SWAP_4
 int add1(int* p) { return __atomic_fetch_add(p, 1, __ATOMIC_SEQ_CST); }
+unsigned char addb(unsigned char* p, unsigned char v) { return __atomic_fetch_add(p, v, __ATOMIC_SEQ_CST); }
+unsigned short xchgh(unsigned short* p, unsigned short v) { return __atomic_exchange_n(p, v, __ATOMIC_SEQ_CST); }
+int cas32(int* p, int e, int d) { return __sync_val_compare_and_swap(p, e, d); }
+unsigned char cas8(unsigned char* p, unsigned char e, unsigned char d) { return __sync_val_compare_and_swap(p, e, d); }
+unsigned short cas16(unsigned short* p, unsigned short e, unsigned short d) { return __sync_val_compare_and_swap(p, e, d); }
 #endif
 C
 
@@ -76,6 +81,12 @@ code sel "czero.eqz c.jr"
 code one "fli.d c.jr"
 object "--cpu +zbb+zcb" "0x5" rv32i2p1_m2p0_a2p1_f2p2_d2p2_c2p0_zicsr2p0_zca1p0_zcb1p0_zbb1p0
 code half "c.zext.h c.jr"
+object "--cpu +zacas+zabha" "0x5" rv32i2p1_m2p0_a2p1_f2p2_d2p2_c2p0_zicsr2p0_zabha1p0_zacas1p0
+code cas32 "amocas.w.aqrl c.mv c.jr"
+code cas8 "amocas.b.aqrl andi c.jr"
+code cas16 "amocas.h.aqrl slli srli c.jr"
+code addb "amoadd.b.aqrl andi c.jr"
+code xchgh "amoswap.h.aqrl slli srli c.jr"
 object "--cpu +zbb+zcb-c" "0x5" rv32i2p1_m2p0_a2p1_f2p2_d2p2_zicsr2p0_zca1p0_zcb1p0_zbb1p0
 code half "c.zext.h c.jr"
 code sum "c.add c.jr"

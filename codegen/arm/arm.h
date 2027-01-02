@@ -35,7 +35,9 @@ enum Ext : u32 { EXT_SVE = 1u << 0,
                  EXT_FHM = 1u << 3,
                  EXT_MOPS = 1u << 4,
                  EXT_DOTPROD = 1u << 5,
-                 EXT_LSE = 1u << 6 };
+                 EXT_LSE = 1u << 6,
+                 EXT_I8MM = 1u << 7,
+                 EXT_CSSC = 1u << 8 };
 
 enum Cond : u8 { EQ = 0,
                  NE = 1,
@@ -176,7 +178,7 @@ struct ARM : Target {
   bool isCopy(const MInst& m, u32& d, u32& s) override;
   bool earlyDef(const MInst& m) override { return (m.aux & 3) && m.op >= STRB && m.op <= STRX; }
   bool remat(const MInst& m) override {
-    if ((m.op == MOVZ || m.op == MOVN || m.op == ORRI || m.op == FMOVI || m.op == P_LA || m.op == P_ADRP || m.op == P_LAF) &&
+    if ((m.op == MOVZ || m.op == MOVN || m.op == ORRI || m.op == FMOVI || m.op == ZDUPZ || m.op == P_LA || m.op == P_ADRP || m.op == P_LAF) &&
         m.nd == 1 && m.nu == 0)
       return true;
     if (m.op == ADDI && (m.flags & MF_FRAME) && m.nd == 1 && m.nu == 1 && m.r[1] == SP)

@@ -1,0 +1,45 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 0
+// SH-4 ISA: dmuls.l for signed high-word multiply (constant division),
+// swap.w for 32-bit rotate-by-16, and pref for prefetch() and opt-in
+// --cpu +prefetch loop prefetching
+// ir-target: sh4
+// ir-flags: -O3 --cpu +prefetch
+// asm: dmuls.l
+// asm: swap.w
+// asm: pref
+
+pub fn i32 sdiv7(i32 x) {
+    x / 7
+}
+
+pub fn u32 rot16(u32 x) {
+    (x << 16) | (x >> 16)
+}
+
+pub fn u32 sum_pref(*u32 a, isize n) {
+    prefetch(a as *u8);
+    u32 s = 0;
+    for (isize i = 0; i < n; i += 1)
+        s += a[i];
+    s
+}
+
+fn isize main() {
+    fn i32(i32) d = sdiv7;
+    fn u32(u32) r = rot16;
+    if (d(49) != 7 || d(-49) != -7 || d(20) != 2 || d(-20) != -2 || d(0) != 0)
+        return 1;
+    if (r(0x12345678) != 0x56781234 || r(0xdeadbeef) != 0xbeefdead)
+        return 2;
+    [64]u32 a;
+    u32 expect = 0;
+    for (isize i = 0; i < 64; i += 1) {
+        a[i] = (i * 3 + 1) as u32;
+        expect += a[i];
+    }
+    if (sum_pref(&a[0], 64) != expect)
+        return 3;
+    0
+}

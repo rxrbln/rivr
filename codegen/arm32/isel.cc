@@ -7,15 +7,23 @@
 
 namespace arm32 {
 
-// the 8-bit VFP immediate of a float, or -1: +-(16..31) / 16 * 2^(-3..4)
-static i32 vfpImm(u64 bits, bool dbl) {
-  u32 sign = (u32)(bits >> (dbl ? 63 : 31)) & 1;
-  u32 ebits = dbl ? 11 : 8, fbits = dbl ? 52 : 23;
+static u32 fprec(u8 ty) { return ty == IT_F64 ? 1 : ty == IT_F16 ? 2
+                                                                 : 0; }
+
+// the 8-bit VFP immediate of a float (prec: 0 f32, 1 f64, 2 f16), or -1: +-(16..31) / 16 * 2^(-3..4)
+static i32 vfpImm(u64 bits, u32 prec) {
+  u32 sbit = prec == 1 ? 63 : prec == 2 ? 15
+                                        : 31;
+  u32 ebits = prec == 1 ? 11 : prec == 2 ? 5
+                                         : 8;
+  u32 fbits = prec == 1 ? 52 : prec == 2 ? 10
+                                         : 23;
+  u32 sign = (u32)(bits >> sbit) & 1;
   u64 frac = bits & ((1ull << fbits) - 1);
   u32 e = (u32)(bits >> fbits) & ((1u << ebits) - 1);
   if (frac & ((1ull << (fbits - 4)) - 1))
     return -1;
-  // exponent bits: NOT(b), then b repeated ebits - 2 times, then cd
+  // exponent bits: NOT(b), then b repeated ebits - 3 times, then cd
   u32 b = e >> (ebits - 2) & 1, rep = (e >> 2) & ((1u << (ebits - 3)) - 1);
   if ((e >> (ebits - 1) & 1) == b || rep != (b ? (1u << (ebits - 3)) - 1 : 0))
     return -1;
@@ -31,14 +39,14 @@ static const VecForm neonForms[] = {
     {::Op::UAbd, VL_8 | VL_16 | VL_32, VS_BIN, NABDU},
     {::Op::Sub, VL_W, VS_BIN, NSUB},
     {::Op::Mul, VL_W, VS_BIN, NMUL},
-    {::Op::And, VL_INT | VL_FLOAT, VS_BIN, NAND},
-    {::Op::Or, VL_INT | VL_FLOAT, VS_BIN, NORR},
-    {::Op::Xor, VL_INT | VL_FLOAT, VS_BIN, NEOR},
+    {::Op::And, VL_INT | VL_FLOAT | VL_F16, VS_BIN, NAND},
+    {::Op::Or, VL_INT | VL_FLOAT | VL_F16, VS_BIN, NORR},
+    {::Op::Xor, VL_INT | VL_FLOAT | VL_F16, VS_BIN, NEOR},
     {::Op::UAddSat, VL_W, VS_BIN, NQADDU},
     {::Op::MulHRS, VL_16, VS_BIN, NQRDMULH},
     {::Op::Eq, VL_W, VS_BIN, NCEQ},
     {::Op::LtU, VL_W, VS_REV, NCGTU},
-    {::Op::Not, VL_INT | VL_FLOAT, VS_UN, NMVN},
+    {::Op::Not, VL_INT | VL_FLOAT | VL_F16, VS_UN, NMVN},
     {::Op::Neg, VL_W, VS_UN, NNEG},
     {::Op::Bswap, VL_16 | VL_32 | VL_64, VS_UN, NREVB},
     {::Op::Abs, VL_W, VS_UN, NABS},
@@ -49,16 +57,16 @@ static const VecForm neonForms[] = {
     {::Op::Shl, VL_W, VS_SHIFT, NSHL},
     {::Op::ShrL, VL_W, VS_SHIFT, NSHRU},
     {::Op::ShrA, VL_W, VS_SHIFT, NSHRS},
-    {::Op::FAdd, VL_F32, VS_BIN, NFADD},
-    {::Op::FSub, VL_F32, VS_BIN, NFSUB},
-    {::Op::FMul, VL_F32, VS_BIN, NFMUL},
-    {::Op::FNeg, VL_F32, VS_UN, NFNEG},
-    {::Op::FAbs, VL_F32, VS_UN, NFABS},
-    {::Op::FEq, VL_F32, VS_BIN, NFCEQ},
-    {::Op::FLt, VL_F32, VS_REV, NFCGT},
-    {::Op::FLe, VL_F32, VS_REV, NFCGE},
-    {::Op::FMin, VL_F32, VS_BIN, NFMIN},
-    {::Op::FMax, VL_F32, VS_BIN, NFMAX},
+    {::Op::FAdd, VL_F32 | VL_F16, VS_BIN, NFADD},
+    {::Op::FSub, VL_F32 | VL_F16, VS_BIN, NFSUB},
+    {::Op::FMul, VL_F32 | VL_F16, VS_BIN, NFMUL},
+    {::Op::FNeg, VL_F32 | VL_F16, VS_UN, NFNEG},
+    {::Op::FAbs, VL_F32 | VL_F16, VS_UN, NFABS},
+    {::Op::FEq, VL_F32 | VL_F16, VS_BIN, NFCEQ},
+    {::Op::FLt, VL_F32 | VL_F16, VS_REV, NFCGT},
+    {::Op::FLe, VL_F32 | VL_F16, VS_REV, NFCGE},
+    {::Op::FMin, VL_F32 | VL_F16, VS_BIN, NFMIN},
+    {::Op::FMax, VL_F32 | VL_F16, VS_BIN, NFMAX},
     {::Op::IToF, VL_F32, VS_UN, NCVTFS},
     {::Op::FToI, VL_32, VS_UN, NCVTSF},
 };
@@ -447,11 +455,12 @@ struct Sel : ISel {
   }
 
   RIVR_NOINLINE void fconst(u32 d, Inst* c) {
-    bool dbl = c->ty == IT_F64;
+    u32 prec = fprec(c->ty);
+    bool dbl = prec == 1;
     u64 bits = dbl ? (u64)c->imm : (u32)c->imm;
-    i32 e = c->ty == IT_F16 || (T.ext & EXT_V6) ? -1 : vfpImm(bits, dbl);
+    i32 e = (T.ext & EXT_V6) || (prec == 2 && !(T.ext & EXT_FP16)) ? -1 : vfpImm(bits, prec);
     if (e >= 0) {
-      MInst& m = putI(VMOVI, d, 0, e | (dbl ? 0x100 : 0));
+      MInst& m = putI(VMOVI, d, 0, e | (prec << 8));
       m.nu = 0;
       return;
     }
@@ -500,11 +509,13 @@ struct Sel : ISel {
     Inst* u = realUser(m);
     return m->op == ::Op::Mul && u && fusedProduct(u) == m;
   }
+  u32 fmaNegs(u8 ty) override { return isVecTy(ty) ? 1u : 3u; }
+
   // the product of a float sum or difference that vmla, vmls or vnmls takes
   // (VFPv3 rounds their product: the bits of vmul and vadd, ARM DDI 0406C
   // A8.8.337): a multiplication of its type only it uses, in its block
   RIVR_NOINLINE static Inst* floatProduct(Inst* s) {
-    if ((s->ty != IT_F32 && s->ty != IT_F64) || (s->op != ::Op::FAdd && s->op != ::Op::FSub))
+    if ((s->ty != IT_F16 && s->ty != IT_F32 && s->ty != IT_F64) || (s->op != ::Op::FAdd && s->op != ::Op::FSub))
       return nullptr;
     for (u32 k = 2; k-- > 0;) {
       Inst* m = s->args[k];
@@ -517,36 +528,52 @@ struct Sel : ISel {
     Inst* u = realUser(m);
     return m->op == ::Op::FMul && u && floatProduct(u) == m;
   }
-  // NEON's vmla and vmls (integer lanes, f32 with the product rounded): a
+  // NEON's vmla and vmls (integer lanes, f32/f16 with the product rounded): a
   // vector product only the sum or difference (its subtrahend) uses
   RIVR_NOINLINE bool vecFused(Inst* s, Inst* m) {
-    bool f = s->ty == IT_VF32;
+    bool f = s->ty == IT_VF32 || s->ty == IT_VF16;
     return !(vskip.n && vskip[s->id]) && (f || s->ty == IT_V8 || s->ty == IT_V16 || s->ty == IT_V32) &&
            (f ? s->op == ::Op::FAdd || s->op == ::Op::FSub : s->op == ::Op::Add || s->op == ::Op::Sub) &&
            m->op == (f ? ::Op::FMul : ::Op::Mul) && m->ty == s->ty && m->bb == s->bb && realUsers(m) == 1 &&
            (m == s->args[1] || (m == s->args[0] && (s->op == ::Op::Add || s->op == ::Op::FAdd)));
+  }
+  RIVR_NOINLINE bool vecAbdFused(Inst* s, Inst* a) {
+    return !(vskip.n && vskip[s->id]) && !(wadd.n && wadd[s->id]) &&
+           (s->ty == IT_V8 || s->ty == IT_V16 || s->ty == IT_V32) && s->op == ::Op::Add &&
+           a->op == ::Op::UAbd && a->ty == s->ty && a->bb == s->bb && realUsers(a) == 1;
   }
   RIVR_NOINLINE bool vecMulAcc(Inst* i) {
     Inst* u = realUser(i);
     if ((i->op == ::Op::Mul || i->op == ::Op::FMul) && u && (vecFused(u, u->args[1]) ? u->args[1] : vecFused(u, u->args[0]) ? u->args[0]
                                                                                                                             : nullptr) == i)
       return true;
+    if (i->op == ::Op::UAbd && u && (vecAbdFused(u, u->args[1]) ? u->args[1] : vecAbdFused(u, u->args[0]) ? u->args[0]
+                                                                                                          : nullptr) == i)
+      return true;
     Inst* m = vecFused(i, i->args[1]) ? i->args[1] : vecFused(i, i->args[0]) ? i->args[0]
                                                                              : nullptr;
-    if (!m)
+    if (m) {
+      bool f = i->ty == IT_VF32 || i->ty == IT_VF16, add = i->op == ::Op::Add || i->op == ::Op::FAdd;
+      u32 ra = v(m->args[0]), rb = v(m->args[1]), rx = v(i->args[m == i->args[0] ? 1 : 0]);
+      u8 wm = wmul.n ? wmul[m->id] : 0;
+      putMov(v(i), rx, false);
+      MInst x = mR(f ? (add ? NFMLA : NFMLS) : wm ? (add ? NMLAL : NMLSL)
+                                           : add  ? NMLA
+                                                  : NMLS,
+                   v(i), ra, rb);
+      x.nu = 3;
+      x.r[3] = v(i);
+      x.imm = wm ? (lanes(i->ty) - 1) | (wm == 1) << 2 : lanes(i->ty);
+      put(x);
+      return true;
+    }
+    Inst* abd = vecAbdFused(i, i->args[1]) ? i->args[1] : vecAbdFused(i, i->args[0]) ? i->args[0]
+                                                                                     : nullptr;
+    if (!abd)
       return false;
-    bool f = i->ty == IT_VF32, add = i->op == ::Op::Add || i->op == ::Op::FAdd;
-    u32 ra = v(m->args[0]), rb = v(m->args[1]), rx = v(i->args[m == i->args[0] ? 1 : 0]);
-    u8 wm = wmul.n ? wmul[m->id] : 0;
+    u32 ra = reg(abd->args[0]), rb = reg(abd->args[1]), rx = reg(i->args[abd == i->args[0] ? 1 : 0]);
     putMov(v(i), rx, false);
-    MInst x = mR(f ? (add ? NFMLA : NFMLS) : wm ? (add ? NMLAL : NMLSL)
-                                         : add  ? NMLA
-                                                : NMLS,
-                 v(i), ra, rb);
-    x.nu = 3;
-    x.r[3] = v(i);
-    x.imm = wm ? (lanes(i->ty) - 1) | (wm == 1) << 2 : lanes(i->ty);
-    put(x);
+    putR3(NABAU, v(i), ra, rb, v(i)).imm = lanes(i->ty);
     return true;
   }
   bool absorbed(Inst* x) override { return fusedMul(x) || floatMul(x); }
@@ -555,16 +582,17 @@ struct Sel : ISel {
     Inst* m = floatProduct(d);
     if (!m)
       return false;
-    bool dbl = d->ty == IT_F64, first = m == d->args[0];
+    u32 prec = fprec(d->ty);
+    bool first = m == d->args[0];
     Inst* x = d->args[first ? 1 : 0];
     u32 ra = reg(m->args[0]), rb = reg(m->args[1]);
-    putMov(v(d), reg(x), !dbl);
+    putMov(v(d), reg(x), prec != 1);
     MInst a = mR(d->op == ::Op::FAdd ? VMLA : first ? VNMLS
                                                     : VMLS,
                  v(d), ra, rb);
     a.nu = 3;
     a.r[3] = v(d);
-    a.imm = dbl;
+    a.imm = prec;
     put(a);
     return true;
   }
@@ -690,7 +718,7 @@ struct Sel : ISel {
       m.nu = 2;
       m.r[0] = _h0;
       m.r[1] = _h1;
-      m.imm = a->ty == IT_F64;
+      m.imm = fprec(a->ty);
       Cond res = cond(c->op, false);
       flagsSet(c, res);
       return res;
@@ -973,7 +1001,7 @@ struct Sel : ISel {
   void fop(Inst* i) override {
     Inst* a = i->args[0];
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
-    u32 dbl = a->ty == IT_F64;
+    u32 prec = fprec(a->ty);
     if (floatMul(i) || mulAcc(i))
       return;
     switch (i->op) {
@@ -982,18 +1010,19 @@ struct Sel : ISel {
     case ::Op::FMul:
     case ::Op::FDiv: {
       static const u16 ops[] = {VADD, VSUB, VMUL, VDIV};
-      floatArith(i, ops, dbl);
+      floatArith(i, ops, prec);
       break;
     }
-    case ::Op::FNeg: putI(VNEG, v(i), reg(a), dbl); break;
-    case ::Op::FAbs: putI(VABS, v(i), reg(a), dbl); break;
-    case ::Op::FSqrt: putI(VSQRT, v(i), reg(a), dbl); break;
-    case ::Op::FRound: putI(VRINT, v(i), reg(a), dbl | (u32)i->imm << 1); break;
-    // vfma accumulates into its destination
+    case ::Op::FNeg: putI(VNEG, v(i), reg(a), prec); break;
+    case ::Op::FAbs: putI(VABS, v(i), reg(a), prec); break;
+    case ::Op::FSqrt: putI(VSQRT, v(i), reg(a), prec); break;
+    case ::Op::FRound: putI(VRINT, v(i), reg(a), prec | (u32)i->imm << 2); break;
+    // vfma/vfms/vfnms/vfnma accumulate into their destination
     case ::Op::FMA: {
-      u32 ra = reg(a), rb = reg(b), rc = reg(i->args[2]);
-      putMov(v(i), rc, !dbl);
-      putR3(VFMA, v(i), ra, rb, v(i)).imm = dbl;
+      static const u16 ops[] = {VFMA, VFMS, VFNMS, VFNMA};
+      u32 neg = 0, ra = reg(fmaArg(i, 0, neg)), rb = reg(fmaArg(i, 1, neg)), rc = reg(fmaArg(i, 2, neg));
+      putMov(v(i), rc, prec != 1);
+      putR3(ops[neg], v(i), ra, rb, v(i)).imm = prec;
       break;
     }
     // a < b ? a : b and a > b ? a : b: MI and GT are false when unordered
@@ -1004,8 +1033,8 @@ struct Sel : ISel {
       c.nu = 2;
       c.r[0] = ra;
       c.r[1] = rb;
-      c.imm = dbl;
-      putRI(FSEL, v(i), ra, rb, (i->op == ::Op::FMin ? MI : GT) | dbl << 4);
+      c.imm = prec;
+      putRI(FSEL, v(i), ra, rb, (i->op == ::Op::FMin ? MI : GT) | (prec == 1 ? 16 : 0));
       break;
     }
     case ::Op::FEq:
@@ -1024,25 +1053,29 @@ struct Sel : ISel {
     case ::Op::IToF: {
       u32 t = newV(RC_FP);
       putI(VMOVSR, t, reg(a), 0);
-      putI(VCVTFI, v(i), t, (i->ty == IT_F64) | (i->sign ? 0 : 2));
+      putI(VCVTFI, v(i), t, fprec(i->ty) | (i->sign ? 0 : 4));
       break;
     }
     case ::Op::FToI: {
       u32 t = newV(RC_FP);
-      putI(VCVTIF, t, reg(a), dbl | (i->sign ? 0 : 2));
+      putI(VCVTIF, t, reg(a), prec | (i->sign ? 0 : 4));
       putI(VMOVRS, v(i), t, 0);
       break;
     }
     case ::Op::FConv:
       if (i->ty == a->ty)
-        putMov(v(i), reg(a), !dbl);
+        putMov(v(i), reg(a), prec != 1);
       else if (a->ty == IT_F16) {
-        u32 t = i->ty == IT_F64 ? newV(RC_FP) : v(i);
-        putI(VCVTSH, t, reg(a), 0);
-        if (i->ty == IT_F64)
-          putI(VCVTDS, v(i), t, 0);
+        if (i->ty == IT_F64 && (T.ext & (EXT_FPV8 | EXT_FP16)))
+          putI(VCVTSH, v(i), reg(a), 1);
+        else {
+          u32 t = i->ty == IT_F64 ? newV(RC_FP) : v(i);
+          putI(VCVTSH, t, reg(a), 0);
+          if (i->ty == IT_F64)
+            putI(VCVTDS, v(i), t, 0);
+        }
       } else if (i->ty == IT_F16)
-        putI(VCVTHS, v(i), reg(a), 0);
+        putI(VCVTHS, v(i), reg(a), a->ty == IT_F64);
       else
         putI(i->ty == IT_F64 ? VCVTDS : VCVTSD, v(i), reg(a), 0);
       break;
@@ -1183,8 +1216,8 @@ struct Sel : ISel {
       return;
     Inst* a = i->args[0];
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
-    u8 t = i->op == ::Op::VStore ? b->ty : i->op == ::Op::VAll || i->op == ::Op::VFirst ? a->ty
-                                                                                        : i->ty;
+    u8 t = i->op == ::Op::VStore ? b->ty : i->op == ::Op::VAll || i->op == ::Op::VFirst || i->op == ::Op::VRed ? a->ty
+                                                                                                               : i->ty;
     auto neonAddr = [&](Inst* m, bool& post) -> u32 {
       if (npost.n && npost[m->id].gid) {
         const NPost& np = npost[m->id];
@@ -1215,28 +1248,36 @@ struct Sel : ISel {
       } else {
         putIA(NLD1, cur, ra, 0, bytes);
       }
-      for (u32 w = s; w < end; w++) {
-        u32 d = w + 1 == end ? v(i) : newV(RC_VEC);
-        putIA(NMOVL, d, cur, w, i->sign);
-        cur = d;
-      }
+      if (isVecFloat(t) && s < L)
+        putI(NCVTSH, v(i), cur, 0);
+      else
+        for (u32 w = s; w < end; w++) {
+          u32 d = w + 1 == end ? v(i) : newV(RC_VEC);
+          putIA(NMOVL, d, cur, w, i->sign);
+          cur = d;
+        }
       break;
     }
-    // narrower elements: vqmovun, vshrn/vrshrn, or vmovn a lane width at a time
+    // narrower elements: vqmovun, vshrn/vrshrn, vcvt.f16.f32, or vmovn a lane width at a time
     case ::Op::VStore: {
       Shrn sh = vshrn.n ? vshrn[b->id] : Shrn{};
       u32 rv = sh.src ? reg(sh.src) : reg(b);
       u32 s = (u32)__builtin_ctz(i->size), L = lanes(t), bytes = 16u >> (L - s);
-      for (u32 w = L; w > s; w--) {
+      if (isVecFloat(t) && s < L) {
         u32 d = newV(RC_VEC);
-        if (w == L && sh.sat)
-          putI(NQMOVUN, d, rv, w - 1);
-        else if (w == L && sh.shift)
-          putIA(NSHRN, d, rv, sh.shift, (4u << L) | (u32)sh.round << 6);
-        else
-          putI(NMOVN, d, rv, w - 1);
+        putI(NCVTHS, d, rv, 0);
         rv = d;
-      }
+      } else
+        for (u32 w = L; w > s; w--) {
+          u32 d = newV(RC_VEC);
+          if (w == L && sh.sat)
+            putI(NQMOVUN, d, rv, w - 1);
+          else if (w == L && sh.shift)
+            putIA(NSHRN, d, rv, sh.shift, (4u << L) | (u32)sh.round << 6);
+          else
+            putI(NMOVN, d, rv, w - 1);
+          rv = d;
+        }
       bool post = false;
       u32 ra = neonAddr(i, post);
       if (post) {
@@ -1284,6 +1325,40 @@ struct Sel : ISel {
       }
       break;
     }
+    // VDotB: four byte products per word (vudot.u8 / vsdot.s8), narrowed into i16 lanes
+    case ::Op::VDotB: {
+      u32 coeff = reg(i->args[2]);
+      u16 op = i->aux == 2 ? NUDOT : NSDOT;
+      auto dot = [&](Inst* x) {
+        u32 d = newV(RC_VEC);
+        MInst& z = putI(NMOVI0, d, 0, 0);
+        z.nu = 0;
+        putR3(op, d, reg(x), coeff, d);
+        return d;
+      };
+      u32 lo = dot(a), hi = dot(b);
+      putI(NMOVN, v(i), lo, 1);
+      MInst& h = putR(NMOVN, v(i), hi, v(i));
+      h.imm = 1;
+      h.aux = 1;
+      break;
+    }
+    case ::Op::VRed: {
+      if (!isVecFloat(t) || i->imm != (i64)::Op::FAdd)
+        fatal("internal: NEON vector reduction of this operation");
+      u32 d = v(i), s = lanes(t);
+      putI(NFADDF, d, reg(a), s);
+      putI(NFPADD, d, d, s);
+      if (t == IT_VF16)
+        putI(NFPADD, d, d, s);
+      break;
+    }
+    case ::Op::FMA: {
+      u32 neg = 0, ra = reg(fmaArg(i, 0, neg)), rb = reg(fmaArg(i, 1, neg)), rc = reg(fmaArg(i, 2, neg));
+      putMov(v(i), rc, false);
+      putR3(neg ? NFFMS : NFFMA, v(i), ra, rb, v(i)).imm = lanes(t);
+      break;
+    }
     case ::Op::Bitcast: putMov(v(i), reg(a), false); break;
     // the lanes of each half reversed, then the halves exchanged
     case ::Op::VReverse: {
@@ -1293,8 +1368,13 @@ struct Sel : ISel {
       putR(NEXT8, v(i), r, r);
       break;
     }
-    // a float from the low half of its d register
+    // a float from the low lane of its d register
     case ::Op::VSplat:
+      if (isC(a) && !a->imm) {
+        MInst& m = putI(NMOVI0, v(i), 0, 0);
+        m.nu = 0;
+        break;
+      }
       putI(isVecFloat(t) ? NDUPS : NDUP, v(i), reg(a), vnarrow.n && vnarrow[i->id] ? lanes(t) - 1 : lanes(t));
       break;
     case ::Op::VAll:
@@ -1368,7 +1448,7 @@ struct Sel : ISel {
   void inst(Inst* i) override {
     if (vskip.n && vskip[i->id])
       return;
-    if (isVecTy(i->ty) || i->op == ::Op::VStore || i->op == ::Op::VAll || i->op == ::Op::VFirst) {
+    if (isVecTy(i->ty) || i->op == ::Op::VStore || i->op == ::Op::VAll || i->op == ::Op::VFirst || i->op == ::Op::VRed) {
       vinst(i);
       return;
     }

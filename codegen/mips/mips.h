@@ -44,7 +44,8 @@ enum RelKind : u16 { REL_26,
                      REL_TPREL,
                      REL_PCHL };  // jal; the address by lui, addiu (n64: 6 instructions)
 enum Ext : u32 { EXT_R1 = 1u << 0,
-                 EXT_R2 = 1u << 1 };
+                 EXT_R2 = 1u << 1,
+                 EXT_MSA = 1u << 2 };
 
 inline MInst mMV(u32 d, u32 s) { return mI(P_MV, d, s, 0); }
 
@@ -64,15 +65,20 @@ struct MIPS : Target {
     return t.n;
   }
   u32 immCost(::Op op, i64 v) const override { return (op == ::Op::Add ? fits16(v) : fitsU16(v)) ? 0 : constCost(v); }
-  u32 spillSize(u8 cls) override { return cls == RC_INT && !w64 ? 4 : 8; }
+  u32 spillSize(u8 cls) override { return cls == RC_VEC ? 16 : cls == RC_INT && !w64 ? 4
+                                                                                     : 8; }
+  u32 spillAlign(u8 cls) override { return cls == RC_VEC ? (w64 ? 16 : 8) : spillSize(cls); }
+  bool vecSpills() override { return true; }
   bool enableExt(ExtQuery q) override;
   void isel(IRModule& m, IRFunc& f, MFunc& mf) override;
   void operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) override;
   void schedInfo(const MInst& m, SchedInfo& s) override;
   SpillForm spillForm(u32 reg, u8 cls) override;
+  bool reloadCopy(u32 d, u32 s, MInst& m) override;
+  bool fullCopy(const MInst& m) override { return m.op == V_MV; }
   bool isCopy(const MInst& m, u32& d, u32& s) override;
   bool remat(const MInst& m) override {
-    return m.nd == 1 && ((m.nu == 1 && m.r[1] == ZERO && (m.op == ADDIU || m.op == ORI)) || (m.op == LUI && m.nu == 0));
+    return m.nd == 1 && ((m.nu == 1 && m.r[1] == ZERO && (m.op == ADDIU || m.op == ORI)) || ((m.op == LUI || m.op == V_LDI) && m.nu == 0));
   }
   bool invariant(const MInst& m) override;
   // P_LA, P_LAF: lui, addiu (n64 lui, then daddiu and dsll by 16 twice and

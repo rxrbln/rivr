@@ -171,11 +171,16 @@ OP(VSE64,          "vse64.v",          scSt(OC_VALU, 0),        F_VS,   {0x27, 7
 OP(VADD_VV,        "vadd.vv",          scOp(OC_VALU),           F_V,    0x57)
 OP(VSUB_VV,        "vsub.vv",          scOp(OC_VALU),           F_V,    {0x57, 0, 0x02})
 OP(VAND_VV,        "vand.vv",          scOp(OC_VALU),           F_V,    {0x57, 0, 0x09})
+OP(VANDN_VV,       "vandn.vv",         scOp(OC_VALU),           F_V,    {0x57, 0, 0x01})  // Zvbb
 OP(VOR_VV,         "vor.vv",           scOp(OC_VALU),           F_V,    {0x57, 0, 0x0a})
 OP(VXOR_VV,        "vxor.vv",          scOp(OC_VALU),           F_V,    {0x57, 0, 0x0b})
 OP(VMUL_VV,        "vmul.vv",          scOp(OC_VMUL),           F_V,    {0x57, 2, 0x25})
 OP(VMULH_VV,       "vmulh.vv",         scOp(OC_VMUL),           F_V,    {0x57, 2, 0x27})
 OP(VMULHU_VV,      "vmulhu.vv",        scOp(OC_VMUL),           F_V,    {0x57, 2, 0x24})
+OP(VSMUL_VV,       "vsmul.vv",         scOp(OC_VMUL),           F_V,    {0x57, 0, 0x27})
+OP(VAADDU_VV,      "vaaddu.vv",        scOp(OC_VALU),           F_V,    {0x57, 2, 0x08})
+OP(VCLMUL_VV,      "vclmul.vv",        scOp(OC_VMUL),           F_V,    {0x57, 2, 0x0c})  // Zvbc
+OP(VCLMULH_VV,     "vclmulh.vv",       scOp(OC_VMUL),           F_V,    {0x57, 2, 0x0d})  // Zvbc
 OP(VSADDU_VV,      "vsaddu.vv",        scOp(OC_VALU),           F_V,    {0x57, 0, 0x20})
 OP(VMIN_VV,        "vmin.vv",          scOp(OC_VALU),           F_V,    {0x57, 0, 0x05})
 OP(VMAX_VV,        "vmax.vv",          scOp(OC_VALU),           F_V,    {0x57, 0, 0x07})
@@ -188,6 +193,12 @@ OP(VAND_VX,        "vand.vx",          scOp(OC_VALU),           F_V,    {0x57, 4
 OP(VOR_VX,         "vor.vx",           scOp(OC_VALU),           F_V,    {0x57, 4, 0x0a})
 OP(VXOR_VX,        "vxor.vx",          scOp(OC_VALU),           F_V,    {0x57, 4, 0x0b})
 OP(VMUL_VX,        "vmul.vx",          scOp(OC_VMUL),           F_V,    {0x57, 6, 0x25})
+OP(VMULH_VX,       "vmulh.vx",         scOp(OC_VMUL),           F_V,    {0x57, 6, 0x27})
+OP(VMULHU_VX,      "vmulhu.vx",        scOp(OC_VMUL),           F_V,    {0x57, 6, 0x24})
+OP(VSMUL_VX,       "vsmul.vx",         scOp(OC_VMUL),           F_V,    {0x57, 4, 0x27})
+OP(VAADDU_VX,      "vaaddu.vx",        scOp(OC_VALU),           F_V,    {0x57, 6, 0x08})
+OP(VCLMUL_VX,      "vclmul.vx",        scOp(OC_VMUL),           F_V,    {0x57, 6, 0x0c})  // Zvbc
+OP(VCLMULH_VX,     "vclmulh.vx",       scOp(OC_VMUL),           F_V,    {0x57, 6, 0x0d})  // Zvbc
 OP(VSADDU_VX,      "vsaddu.vx",        scOp(OC_VALU),           F_V,    {0x57, 4, 0x20})
 OP(VMIN_VX,        "vmin.vx",          scOp(OC_VALU),           F_V,    {0x57, 4, 0x05})
 OP(VMAX_VX,        "vmax.vx",          scOp(OC_VALU),           F_V,    {0x57, 4, 0x07})
@@ -218,7 +229,12 @@ OP(VFMAX_VV,       "vfmax.vv",         scOp(OC_VFP),            F_V,    {0x57, 1
 OP(VFSGNJN_VV,     "vfsgnjn.vv",       scOp(OC_VFP),            F_V,    {0x57, 1, 0x09})
 OP(VFSGNJX_VV,     "vfsgnjx.vv",       scOp(OC_VFP),            F_V,    {0x57, 1, 0x0A})
 OP(VFSQRT_V,       "vfsqrt.v",         scOp(OC_FDIV),           F_VM,   {0x57, 1, 0x13})
-OP(VREV8_V,        "vrev8.v",          scOp(OC_VALU),           F_VM,   {0x57, 2, 0x12, 9})  // Zvbb
+OP(VBREV8_V,       "vbrev8.v",         scOp(OC_VALU),           F_VM,   {0x57, 2, 0x12, 8})   // Zvbb
+OP(VREV8_V,        "vrev8.v",          scOp(OC_VALU),           F_VM,   {0x57, 2, 0x12, 9})   // Zvbb
+OP(VBREV_V,        "vbrev.v",          scOp(OC_VALU),           F_VM,   {0x57, 2, 0x12, 10})  // Zvbb
+OP(VCLZ_V,         "vclz.v",           scOp(OC_VALU),           F_VM,   {0x57, 2, 0x12, 12})  // Zvbb
+OP(VCTZ_V,         "vctz.v",           scOp(OC_VALU),           F_VM,   {0x57, 2, 0x12, 13})  // Zvbb
+OP(VCPOP_V,        "vcpop.v",          scOp(OC_VALU),           F_VM,   {0x57, 2, 0x12, 14})  // Zvbb
 OP(VFADD_VF,       "vfadd.vf",         scOp(OC_VFP),            F_V,    {0x57, 5})
 OP(VFSUB_VF,       "vfsub.vf",         scOp(OC_VFP),            F_V,    {0x57, 5, 0x02})
 OP(VFRSUB_VF,      "vfrsub.vf",        scOp(OC_VFP),            F_V,    {0x57, 5, 0x27})
@@ -239,6 +255,10 @@ OP(VWADDU_VV,      "vwaddu.vv",        scOp(OC_VALU),           F_V,    {0x57, 2
 OP(VWADD_VV,       "vwadd.vv",         scOp(OC_VALU),           F_V,    {0x57, 2, 0x31})  // d, vs2, vs1: widening signed add (early def)
 OP(VWSUBU_VV,      "vwsubu.vv",        scOp(OC_VALU),           F_V,    {0x57, 2, 0x32})  // d, vs2, vs1: widening unsigned sub (early def)
 OP(VWSUB_VV,       "vwsub.vv",         scOp(OC_VALU),           F_V,    {0x57, 2, 0x33})  // d, vs2, vs1: widening signed sub (early def)
+OP(VWADDU_WV,      "vwaddu.wv",        scOp(OC_VALU),           F_V,    {0x57, 2, 0x34})  // d, vs2 (2*SEW), vs1 (SEW): widening unsigned add (early def)
+OP(VWADD_WV,       "vwadd.wv",         scOp(OC_VALU),           F_V,    {0x57, 2, 0x35})  // d, vs2 (2*SEW), vs1 (SEW): widening signed add (early def)
+OP(VWSUBU_WV,      "vwsubu.wv",        scOp(OC_VALU),           F_V,    {0x57, 2, 0x36})  // d, vs2 (2*SEW), vs1 (SEW): widening unsigned sub (early def)
+OP(VWSUB_WV,       "vwsub.wv",         scOp(OC_VALU),           F_V,    {0x57, 2, 0x37})  // d, vs2 (2*SEW), vs1 (SEW): widening signed sub (early def)
 OP(VWMULU_VV,      "vwmulu.vv",        scOp(OC_VMUL),           F_V,    {0x57, 2, 0x38})  // d, vs2, vs1: widening unsigned mul (early def)
 OP(VWMULU_VX,      "vwmulu.vx",        scOp(OC_VMUL),           F_V,    {0x57, 6, 0x38})  // d, vs2, rs1: widening unsigned mul (early def)
 OP(VWMUL_VV,       "vwmul.vv",         scOp(OC_VMUL),           F_V,    {0x57, 2, 0x3B})  // d, vs2, vs1: widening signed mul (early def)

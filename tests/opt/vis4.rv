@@ -1,0 +1,155 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 0
+// SPARC64 VIS 4 (--cpu +vis4): 8-bit add/sub, direct unsigned saturating
+// adds on 8 and 16-bit lanes without fpack16/wrgsr, and signed/unsigned
+// min/max across 8, 16, and 32-bit lanes
+// ir-target: sparc64
+// ir-flags: --cpu +vis4
+// asm: fpadd8
+// asm: fpsub8
+// asm: fpaddus8
+// asm: fpaddus16
+// asm: fpmin8
+// asm: fpmax8
+// asm: fpminu8
+// asm: fpmaxu8
+// asm: fpmin16
+// asm: fpmax16
+// asm: fpminu16
+// asm: fpmaxu16
+// asm: fpmin32
+// asm: fpmax32
+// asm: fpminu32
+// asm: fpmaxu32
+// asm-not: fpack16
+
+pub fn addsub8(*u8 a, *u8 b, *u8 s, *u8 d, isize n) {
+    for (isize i = 0; i < n; i += 1) {
+        s[i] = a[i] + b[i];
+        d[i] = a[i] - b[i];
+    }
+}
+
+pub fn usat8(*u8 a, *u8 b, *u8 c, isize n) {
+    for (isize i = 0; i < n; i += 1) {
+        u32 s = a[i] as u32 + b[i] as u32;
+        c[i] = (if (s > 255) 255 else s) as u8;
+    }
+}
+
+pub fn usat16(*u16 a, *u16 b, *u16 c, isize n) {
+    for (isize i = 0; i < n; i += 1) {
+        u32 s = a[i] as u32 + b[i] as u32;
+        c[i] = (if (s > 65535) 65535 else s) as u16;
+    }
+}
+
+pub fn minmax8(*i8 a, *i8 b, *i8 mn, *i8 mx, isize n) {
+    for (isize i = 0; i < n; i += 1) {
+        mn[i] = if (a[i] < b[i]) a[i] else b[i];
+        mx[i] = if (a[i] > b[i]) a[i] else b[i];
+    }
+}
+
+pub fn minmaxu8(*u8 a, *u8 b, *u8 mn, *u8 mx, isize n) {
+    for (isize i = 0; i < n; i += 1) {
+        mn[i] = if (a[i] < b[i]) a[i] else b[i];
+        mx[i] = if (a[i] > b[i]) a[i] else b[i];
+    }
+}
+
+pub fn minmax16(*i16 a, *i16 b, *i16 mn, *i16 mx, isize n) {
+    for (isize i = 0; i < n; i += 1) {
+        mn[i] = if (a[i] < b[i]) a[i] else b[i];
+        mx[i] = if (a[i] > b[i]) a[i] else b[i];
+    }
+}
+
+pub fn minmaxu16(*u16 a, *u16 b, *u16 mn, *u16 mx, isize n) {
+    for (isize i = 0; i < n; i += 1) {
+        mn[i] = if (a[i] < b[i]) a[i] else b[i];
+        mx[i] = if (a[i] > b[i]) a[i] else b[i];
+    }
+}
+
+pub fn minmax32(*i32 a, *i32 b, *i32 mn, *i32 mx, isize n) {
+    for (isize i = 0; i < n; i += 1) {
+        mn[i] = if (a[i] < b[i]) a[i] else b[i];
+        mx[i] = if (a[i] > b[i]) a[i] else b[i];
+    }
+}
+
+pub fn minmaxu32(*u32 a, *u32 b, *u32 mn, *u32 mx, isize n) {
+    for (isize i = 0; i < n; i += 1) {
+        mn[i] = if (a[i] < b[i]) a[i] else b[i];
+        mx[i] = if (a[i] > b[i]) a[i] else b[i];
+    }
+}
+
+fn isize main() {
+    const isize N = 32;
+    [N]u8 ua, ub, us, ud, umn, umx;
+    [N]i8 sa, sb, smn, smx;
+    [N]u16 ha, hb, hs, hmn, hmx;
+    [N]i16 sha, shb, shmn, shmx;
+    [N]u32 wa, wb, wmn, wmx;
+    [N]i32 swa, swb, swmn, swmx;
+    for (isize i = 0; i < N; i += 1) {
+        ua[i] = (i * 11 + 200) as u8;
+        ub[i] = (i * 7 + 80) as u8;
+        sa[i] = (i * 9 - 120) as i8;
+        sb[i] = (60 - i * 5) as i8;
+        ha[i] = (i * 3000 + 30000) as u16;
+        hb[i] = (i * 2500 + 20000) as u16;
+        sha[i] = (i * 1700 - 20000) as i16;
+        shb[i] = (15000 - i * 1300) as i16;
+        wa[i] = (i as u32) * 100000000 + 2000000000;
+        wb[i] = 3000000000 - (i as u32) * 70000000;
+        swa[i] = (i as i32) * 100000 - 1500000;
+        swb[i] = 1000000 - (i as i32) * 90000;
+    }
+    addsub8(&ua[0], &ub[0], &us[0], &ud[0], N);
+    for (isize i = 0; i < N; i += 1)
+        if (us[i] != (ua[i] + ub[i]) || ud[i] != (ua[i] - ub[i]))
+            return 1;
+    usat8(&ua[0], &ub[0], &us[0], N);
+    for (isize i = 0; i < N; i += 1) {
+        u32 e = ua[i] as u32 + ub[i] as u32;
+        if (us[i] != (if (e > 255) 255 else e) as u8)
+            return 2;
+    }
+    usat16(&ha[0], &hb[0], &hs[0], N);
+    for (isize i = 0; i < N; i += 1) {
+        u32 e = ha[i] as u32 + hb[i] as u32;
+        if (hs[i] != (if (e > 65535) 65535 else e) as u16)
+            return 3;
+    }
+    minmax8(&sa[0], &sb[0], &smn[0], &smx[0], N);
+    minmaxu8(&ua[0], &ub[0], &umn[0], &umx[0], N);
+    minmax16(&sha[0], &shb[0], &shmn[0], &shmx[0], N);
+    minmaxu16(&ha[0], &hb[0], &hmn[0], &hmx[0], N);
+    minmax32(&swa[0], &swb[0], &swmn[0], &swmx[0], N);
+    minmaxu32(&wa[0], &wb[0], &wmn[0], &wmx[0], N);
+    for (isize i = 0; i < N; i += 1) {
+        if (smn[i] != (if (sa[i] < sb[i]) sa[i] else sb[i]) ||
+                smx[i] != (if (sa[i] > sb[i]) sa[i] else sb[i]))
+            return 4;
+        if (umn[i] != (if (ua[i] < ub[i]) ua[i] else ub[i]) ||
+                umx[i] != (if (ua[i] > ub[i]) ua[i] else ub[i]))
+            return 5;
+        if (shmn[i] != (if (sha[i] < shb[i]) sha[i] else shb[i]) ||
+                shmx[i] != (if (sha[i] > shb[i]) sha[i] else shb[i]))
+            return 6;
+        if (hmn[i] != (if (ha[i] < hb[i]) ha[i] else hb[i]) ||
+                hmx[i] != (if (ha[i] > hb[i]) ha[i] else hb[i]))
+            return 7;
+        if (swmn[i] != (if (swa[i] < swb[i]) swa[i] else swb[i]) ||
+                swmx[i] != (if (swa[i] > swb[i]) swa[i] else swb[i]))
+            return 8;
+        if (wmn[i] != (if (wa[i] < wb[i]) wa[i] else wb[i]) ||
+                wmx[i] != (if (wa[i] > wb[i]) wa[i] else wb[i]))
+            return 9;
+    }
+    0
+}

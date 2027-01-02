@@ -106,7 +106,7 @@ constexpr u32 NVEC = countof(vecForms), NVSXF = rowOf(VADDUBM), NVMXF = NVEC - r
 
 namespace {
 
-static const MemOps memOpTable = {{{LBZ, LHZ, LWZ, LD}, {LBZ, LHA, LWA, LD}}, {STB, STH, STW, STD}, {0, LFS, LFD}, {0, STFS, STFD}};
+static const MemOps memOpTable = {{{LBZ, LHZ, LWZ, LD}, {LBZ, LHA, LWA, LD}}, {STB, STH, STW, STD}, {LXSIHZX, LFS, LFD}, {STXSIHX, STFS, STFD}};
 
 struct Sel : ISel {
   bool w32, be, pic;
@@ -386,8 +386,48 @@ struct Sel : ISel {
     putIA(op, d, base, 0, 1);
   }
 
-  // FPRs hold singles in double format, so f32 constants use the double bits
+  // Power ISA 3.1B xxspltidp: subnormal binary32 immediates are undefined
+  static bool xxspltidpOk(u32 u) {
+    u32 exp = (u >> 23) & 0xffu;
+    return (u & 0x7fffffffu) == 0 || (exp != 0 && exp != 0xffu);
+  }
+  static bool f64AsF32(u64 bits, u32& u) {
+    double db;
+    memcpy(&db, &bits, 8);
+    float fl = (float)db;
+    memcpy(&u, &fl, 4);
+    double db2 = fl;
+    u64 bits2;
+    memcpy(&bits2, &db2, 8);
+    return bits2 == bits && xxspltidpOk(u);
+  }
+  // FPRs hold singles in double format, so f32 constants use the double bits;
+  // f16 constants live in VSR[d][48:63]
   RIVR_NOINLINE void fconst(u32 d, Inst* c) {
+    if (c->ty == IT_F16) {
+      if (c->imm == 0 && isa3() && vsx()) {
+        MInst& m = putI(XXSPLTIB, d, 0, 0);
+        m.nu = 0;
+        return;
+      }
+      u32 t = newV();
+      li(cb->insts, t, (i64)(u16)c->imm);
+      putI(MTVSRD, d, t, 0);
+      return;
+    }
+    if (c->imm == 0 && isa3() && vsx()) {
+      MInst& m = putI(XXSPLTIB, d, 0, 0);
+      m.nu = 0;
+      return;
+    }
+    if (isa31() && vsx()) {
+      u32 u = (u32)c->imm;
+      if ((c->ty == IT_F32 && xxspltidpOk(u)) || (c->ty == IT_F64 && f64AsF32((u64)c->imm, u))) {
+        MInst& m = putI(XXSPLTIDP, d, 0, u);
+        m.nu = 0;
+        return;
+      }
+    }
     if (!fmove()) {
       poolLoad(d, (u64)c->imm, c->ty == IT_F32);
       return;
@@ -774,7 +814,8 @@ struct Sel : ISel {
   RIVR_NOINLINE void addrMode(Inst* a, MInst& m, u32 baseIdx, u32 size) {
     Addr r = address(a, size);
     bool ds = m.op == LWA || m.op == LD || m.op == STD;
-    bool ok = foldsData && (!ds || (r.base && r.base->op == ::Op::Global && M.globals[(u32)r.base->imm].align >= 4 && !(r.disp & 3)));
+    bool ok = foldsData && m.op != LXSIHZX && m.op != STXSIHX &&
+              (!ds || (r.base && r.base->op == ::Op::Global && M.globals[(u32)r.base->imm].align >= 4 && !(r.disp & 3)));
     placeAddr(r, m, baseIdx, size, R2, ok);
   }
 
@@ -789,6 +830,8 @@ struct Sel : ISel {
     } else if (Inst* ru = realUser(m); ru && ru->op == ::Op::Bswap && swapLoad(ru))
       return false;
     bool f = isFloatTy(st ? m->args[1]->ty : m->ty);
+    if (f && m->size == 2)
+      return false;
     if (!f && m->size == 8 && (c & 3))
       return false;
     if (!f && !st && !w32 && m->sign && m->size == 4 && isC(u->args[1]))
@@ -1011,9 +1054,13 @@ struct Sel : ISel {
         break;
       }
     }
-    // singles already are in double format
+    // singles already are in double format; ISA 3.0 xscvhpdp/xscvdphp convert f16 directly
     case ::Op::FConv:
-      if (i->ty == IT_F32)
+      if (a->ty == IT_F16)
+        putI(XSCVHPDP, v(i), reg(a), 0);
+      else if (i->ty == IT_F16)
+        putI(XSCVDPHP, v(i), reg(a), 0);
+      else if (i->ty == IT_F32)
         putI(FRSP, v(i), reg(a), 0);
       else
         putMov(v(i), reg(a));
@@ -1345,6 +1392,8 @@ struct Sel : ISel {
     if (u->ty != IT_W || carryUser(u))
       return false;
     bool neg = u->op == ::Op::Neg || (u->op == ::Op::Sub && u->args[1] == c && isK0(u->args[0]));
+    if (isa31() && isCmp(c->op))
+      return neg;
     if (signForm(c)) {
       if (M.features & FT_SELECT)
         return neg;
@@ -1370,6 +1419,17 @@ struct Sel : ISel {
   RIVR_NOINLINE void carryOp(Inst* d, Inst* x, Inst* c, bool sub) {
     if (x && sub && isK0(x))
       x = nullptr;
+    if (isa31() && !x && sub) {
+      u32 bit;
+      bool tr, uns;
+      cond(c->op, bit, tr, uns);
+      cmp(c, uns, &bit);
+      MInst& m = putP(SETBC);
+      m.nd = 1;
+      m.r[0] = v(d);
+      m.imm = bit | (tr ? 32 : 48);
+      return;
+    }
     if (signForm(c)) {
       bool lt = c->op == ::Op::LtS || c->op == ::Op::LtU;
       u32 m = x || !lt ? newV() : v(d);
@@ -1822,13 +1882,17 @@ struct Sel : ISel {
       unpacks.clear();
       unpackBlock = bid;
     }
-    // f32 elements as f64 lanes (VSX): the half's words twice, word 0 of each
-    // doubleword converted
+    // f16 -> f32 (xvcvhpsp) and f32 -> f64 (xvcvspdp): duplicate each element across its target lane
     if (isVecFloat(i->ty)) {
       bool hi = (be != (i->imm & 1)) ^ (!be && !isa3() && (!swapLE || unswappedSrc(i->args[0])));
       u32 t = newV(RC_VEC);
-      putR(hi ? XXMRGHW : XXMRGLW, t, x, x);
-      putI(XVCVSPDP, v(i), t, 0);
+      if (i->ty == IT_VF32) {
+        putR(hi ? VMRGHH : VMRGLH, t, x, x);
+        putI(XVCVHPSP, v(i), t, 0);
+      } else {
+        putR(hi ? XXMRGHW : XXMRGLW, t, x, x);
+        putI(XVCVSPDP, v(i), t, 0);
+      }
       return;
     }
     u32 L = lg(laneBytes(i->ty)), s = lg(i->size), z = i->sign ? 0 : vsplti(2, 0);
@@ -1881,11 +1945,16 @@ struct Sel : ISel {
         g = h;
       }
       putI(MTVSRD, x, g, 0);
-      // f32 elements of f64 lanes: words 0 0 1 1, word 0 of each doubleword converted
+      // f16 -> f32 (vmrghh + xvcvhpsp) and f32 -> f64 (xxmrghw + xvcvspdp)
       if (fl) {
         u32 t = newV(RC_VEC);
-        putR(XXMRGHW, t, x, x);
-        putI(XVCVSPDP, v(i), t, 0);
+        if (i->ty == IT_VF32) {
+          putR(VMRGHH, t, x, x);
+          putI(XVCVHPSP, v(i), t, 0);
+        } else {
+          putR(XXMRGHW, t, x, x);
+          putI(XVCVSPDP, v(i), t, 0);
+        }
         return;
       }
     } else {
@@ -1907,12 +1976,16 @@ struct Sel : ISel {
   // (POWER8) or as the words at the address aligned to n (AltiVec stvewx)
   RIVR_NOINLINE void truncStore(Inst* i, Inst* a, Inst* b) {
     u32 L = lg(laneBytes(b->ty)), s = lg(i->size), n = 16u >> (L - s), x = reg(b);
-    // f64 lanes as f32 elements: each in both words of its doubleword, words 1
-    // and 2 into doubleword 0 (Power ISA 3.1C xvcvdpsp)
+    // f32 -> f16 (xvcvsphp + vpkuwum) and f64 -> f32 (xvcvdpsp + xxsldwi)
     if (isVecFloat(b->ty)) {
       u32 c = newV(RC_VEC), w = newV(RC_VEC), g = newV();
-      putI(XVCVDPSP, c, x, 0);
-      putRI(XXSLDWI, w, c, c, 1);
+      if (b->ty == IT_VF32) {
+        putI(XVCVSPHP, c, x, 0);
+        putR(VPKUWUM, w, c, c);
+      } else {
+        putI(XVCVDPSP, c, x, 0);
+        putRI(XXSLDWI, w, c, c, 1);
+      }
       putI(MFVSRD, g, w, 0);
       if (lanesBE()) {
         u32 h = newV();
@@ -2111,11 +2184,30 @@ struct Sel : ISel {
         m.nu = 0;
         return;
       }
+      if (isa31() && vsx() && (k == 1 || k == 2 || (k == 3 && (u32)c == (u32)((u64)c >> 32)))) {
+        u32 w = k == 1 ? (u32)(u16)c * 0x00010001u : (u32)c;
+        MInst& m = putI(XXSPLTIW, v(i), 0, w);
+        m.nu = 0;
+        return;
+      }
     }
     if ((t == IT_VF32 || t == IT_VF64) && a->op == ::Op::Const && a->imm == 0) {
       MInst& m = putI(VSPLTISW, v(i), 0, 0);
       m.nu = 0;
       return;
+    }
+    if ((t == IT_VF32 || t == IT_VF64) && a->op == ::Op::Const && isa31() && vsx()) {
+      u32 u = (u32)a->imm;
+      if (t == IT_VF32) {
+        MInst& m = putI(XXSPLTIW, v(i), 0, u);
+        m.nu = 0;
+        return;
+      }
+      if (f64AsF32((u64)a->imm, u)) {
+        MInst& m = putI(XXSPLTIDP, v(i), 0, u);
+        m.nu = 0;
+        return;
+      }
     }
     if (splatted(a)) {
       u32 w = (u32)a->imm ^ (be ? 0 : lanesBE() ? 1
@@ -2186,6 +2278,10 @@ struct Sel : ISel {
     // xvrspi*, xvrdpi* (VSX), vrfi* (AltiVec f32)
     if (i->op == ::Op::FRound) {
       putI(vsx() ? XVRPI : VRFI, v(i), reg(i->args[0]), i->imm | (i->ty == IT_VF64 ? 8 : 0));
+      return;
+    }
+    if (i->op == ::Op::Neg && isa3() && vsx() && (i->ty == IT_V32 || i->ty == IT_V64)) {
+      putI(i->ty == IT_V32 ? VNEGW : VNEGD, v(i), reg(i->args[0]), 0);
       return;
     }
     if (vecForm(i))
@@ -2399,6 +2495,11 @@ struct Sel : ISel {
       putRI(XXPERMDI, v(i), x, x, 2);
       break;
     }
+    case ::Op::Bswap:
+      putI(k == 1 ? XXBRH : k == 2 ? XXBRW
+                                   : XXBRD,
+           v(i), reg(a), 0);
+      break;
     // realignment by -a (lvsr or lvsl and vperm, AltiVec PEM 3.1.6): an
     // aligned a takes all of hi;
     // little endian reverses the bytes, the control and the operands
@@ -2609,6 +2710,10 @@ struct Sel : ISel {
           putI(XSCVDPSPN, f, x, 0);
           putI(MFVSRD, v(i), f, 0);
           putI(SRDI, v(i), v(i), 32);
+        } else if (a->ty == IT_F16 && (!i->lowBits || i->lowBits > 16)) {
+          u32 t = newV();
+          putI(MFVSRD, t, x, 0);
+          putI(CLRLDI, v(i), t, 48);
         } else
           putI(MFVSRD, v(i), x, 0);
       }
@@ -2789,6 +2894,42 @@ struct Sel : ISel {
         u32 t = newV();
         putI(CLRLWI, t, ra, 0);
         putI(POPCNTW, v(i), t, 0);
+      }
+      break;
+    }
+    case ::Op::Clmul:
+    case ::Op::ClmulH: {
+      u32 n = (u32)i->imm, ra = reg(a), rb = reg(b);
+      u32 va = newV(RC_VEC), vb = newV(RC_VEC), vp = newV(RC_VEC);
+      if (n == 32) {
+        putI(MTVSRWZ, va, ra, 0);
+        putI(MTVSRWZ, vb, rb, 0);
+        putR(VPMSUMW, vp, va, vb);
+        bool low = i->op == ::Op::Clmul && i->lowBits && i->lowBits <= 32;
+        u32 g = low ? v(i) : newV();
+        putI(MFVSRD, g, vp, 0);
+        if (!low)
+          putI(i->op == ::Op::Clmul ? CLRLDI : SRDI, v(i), g, 32);
+      } else {
+        if (isa3()) {
+          putI(MTVSRDD, va, ra, 0);
+          putI(MTVSRDD, vb, rb, 0);
+        } else {
+          u32 ta = newV(RC_VEC), z = vsplti(2, 0);
+          putI(MTVSRD, ta, ra, 0);
+          putR(XXPERMDI, va, ta, z);
+          putI(MTVSRD, vb, rb, 0);
+        }
+        putR(VPMSUMD, vp, va, vb);
+        if (i->op == ::Op::ClmulH) {
+          putI(MFVSRD, v(i), vp, 0);
+        } else if (isa3()) {
+          putI(MFVSRLD, v(i), vp, 0);
+        } else {
+          u32 sw = newV(RC_VEC);
+          putRI(XXPERMDI, sw, vp, vp, 2);
+          putI(MFVSRD, v(i), sw, 0);
+        }
       }
       break;
     }

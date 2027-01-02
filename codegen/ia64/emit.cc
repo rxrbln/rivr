@@ -131,12 +131,15 @@ IA64::IA64(bool krnl) : krnl(krnl) {
   vec.align = 8;
   vec.regs = 16;
   vec.unpack = true;
-  vec.caps[0] = VC_ADD | VC_LOGIC | VC_USAT | VC_CMP;
-  vec.caps[1] = VC_INT | VC_MUL | VC_WIDEN | VC_USAT | VC_CMP;
+  vec.avg = true;
+  vec.reverse = true;
+  vec.bswap = true;
+  vec.caps[0] = VC_ADD | VC_LOGIC | VC_USAT | VC_UMIN | VC_CMP;
+  vec.caps[1] = VC_INT | VC_MUL | VC_WIDEN | VC_USAT | VC_SMIN | VC_CMP;
   // search loops: pcmp.eq lane masks, czx.r for the first zero lane
   vec.alignSearch = true;
   vec.caps[2] = VC_INT | VC_MUL | VC_WIDEN;
-  vec.caps[4] = VC_FADD | VC_FMUL;
+  vec.caps[4] = VC_FADD | VC_FMUL | VC_FMA;
   // psad1: a sum of the 8 bytes' absolute differences (not run on hardware yet)
   vec.accw = 8;
   vec.sad = true;
@@ -1223,13 +1226,16 @@ struct IaEmitter : Emitter {
     }
     case PADD:
     case PADDUS:
+    case PAVG:
     case PSUB:
     case PCMPEQ: {
       u32 k = (u32)m.imm;
-      addRW(U_A, opc(8) | fld(1, 34, 2) | fld(k == 2, 36, 1) | fld(k == 1, 33, 1) | fld(m.op == PSUB ? 1 : m.op == PCMPEQ ? 9
-                                                                                                                          : 0,
-                                                                                        29, 4) |
-                     fld(m.op == PADDUS ? 2 : 0, 27, 2) | fld(d, 6, 7) | fld(a, 13, 7) | fld(b, 20, 7),
+      u32 x4 = m.op == PSUB ? 1 : m.op == PCMPEQ ? 9
+                              : m.op == PAVG     ? 2
+                                                 : 0;
+      u32 x2b = m.op == PADDUS ? 2 : m.op == PAVG ? 3
+                                                  : 0;
+      addRW(U_A, opc(8) | fld(1, 34, 2) | fld(k == 2, 36, 1) | fld(k == 1, 33, 1) | fld(x4, 29, 4) | fld(x2b, 27, 2) | fld(d, 6, 7) | fld(a, 13, 7) | fld(b, 20, 7),
             d, a, b, 2);
       break;
     }
@@ -1277,9 +1283,12 @@ struct IaEmitter : Emitter {
       break;
     }
     case FPMA:
-    case FPMS: {
+    case FPMS:
+    case FPNMA: {
       u32 c = m.r[3];
-      Ins& x = add(U_F, opc(m.op == FPMA ? 9 : 0xb) | fld(1, 36, 1) | fld(fr(d), 6, 7) | fld(fr(c), 13, 7) | fld(fr(a), 20, 7) | fld(fr(b), 27, 7));
+      u32 maj = m.op == FPMA ? 9 : m.op == FPMS ? 0xb
+                                                : 0xd;
+      Ins& x = add(U_F, opc(maj) | fld(1, 36, 1) | fld(fr(d), 6, 7) | fld(fr(c), 13, 7) | fld(fr(a), 20, 7) | fld(fr(b), 27, 7));
       x.r(a);
       x.r(b);
       x.r(c);
@@ -2268,11 +2277,14 @@ struct IaEmitter : Emitter {
     if (n == SLOTS)
       close(false), start();
     if (x.flags & SF_CALL) {
-      close(false);
-      start();
+      if (n)
+        close(true), start();
+      else if (out.n)
+        out.back().tmpl |= 1;
       group.clear();
       groupStore = false;
       groupAny = false;
+      forceStop = false;
     }
   }
 
@@ -2419,31 +2431,52 @@ struct IaEmitter : Emitter {
     save(snap);
     u32 fromB = !snap.n && snap.on && !(out[snap.on - 1].tmpl & 1) ? snap.on - 1 : snap.on;
     auto restore = [&]() { this->restore(snap); };
-    u32 ord[PLACE_MAX], best[PLACE_MAX], used = 0, bestCost = ~0u;
-    // depth-first over the orders the dependences allow, the given one first
-    auto dfs = [&](auto& self, u32 d) -> void {
-      if (d == k) {
-        for (u32 j = 0; j < k; j++)
-          place(xs[ord[j]]);
-        u32 cost = out.n * SLOTS + n + i0Penalty(fromB);
-        restore();
-        if (cost < bestCost) {
-          bestCost = cost;
-          for (u32 j = 0; j < k; j++)
-            best[j] = ord[j];
-        }
-        return;
-      }
+    // when an open bundle enters a cycle that both has and lacks hazards with
+    // the open group, also try ending that group at the cycle boundary so
+    // M;MI / MI;I can absorb the new cycle without NOPs
+    bool hasStop = false, hasNoStop = false;
+    if (snap.n && !snap.forceStop)
       for (u32 j = 0; j < k; j++) {
-        if (used >> j & 1 || (pre[j] & ~used))
-          continue;
-        used |= 1u << j;
-        ord[d] = j;
-        self(self, d + 1);
-        used &= ~(1u << j);
+        bool s = needStop(ins[xs[j]]);
+        hasStop |= s;
+        hasNoStop |= !s;
       }
+    u32 ord[PLACE_MAX], best[PLACE_MAX], used = 0, bestCost = ~0u;
+    bool bestStop = false;
+    // depth-first over the orders the dependences allow, the given one first
+    auto runDfs = [&](bool startStop) {
+      auto dfs = [&](auto& self, u32 d) -> void {
+        if (d == k) {
+          if (startStop)
+            forceStop = true;
+          for (u32 j = 0; j < k; j++)
+            place(xs[ord[j]]);
+          u32 cost = out.n * SLOTS + n + i0Penalty(fromB);
+          restore();
+          if (cost < bestCost) {
+            bestCost = cost;
+            bestStop = startStop;
+            for (u32 j = 0; j < k; j++)
+              best[j] = ord[j];
+          }
+          return;
+        }
+        for (u32 j = 0; j < k; j++) {
+          if (used >> j & 1 || (pre[j] & ~used))
+            continue;
+          used |= 1u << j;
+          ord[d] = j;
+          self(self, d + 1);
+          used &= ~(1u << j);
+        }
+      };
+      dfs(dfs, 0);
     };
-    dfs(dfs, 0);
+    runDfs(false);
+    if (hasStop && hasNoStop)
+      runDfs(true);
+    if (bestStop)
+      forceStop = true;
     for (u32 j = 0; j < k; j++)
       place(xs[best[j]]);
   }
@@ -4630,10 +4663,10 @@ struct IaEmitter : Emitter {
     // registers past the frame only in a leaf: they are the output area
     // callees and system calls (out0-out7) see; already-allocated locals
     // (32 .. 32 + sol - 1) are free to reuse whenever dead
-    bool leaf = (cloop || back) && alloc && !f.hasCalls;
+    bool leaf = alloc && !f.hasCalls;
     for (u32 k = 0; leaf && k < f.blocks.n; k++)
       for (MInst& m : f.blocks[k].insts)
-        leaf &= m.op != SYSCALL;
+        leaf &= m.op != SYSCALL && m.op != P_TAIL && m.op != P_TAILR;
     Vec<u32> pool;
     u32 localLim = alloc && !(kernel.n && kernel[b]) ? (leaf ? 128 : 32 + sol) : 0;
     buildRenamePool(pool, localLim, !cloop);
@@ -5214,9 +5247,15 @@ struct IaEmitter : Emitter {
     for (u32 b = 0; b < nb; b++) {
       if (isTable[b])
         continue;
-      if (target[b] && n) {
-        close(false);
-        start();
+      if (target[b]) {
+        if (n)
+          close(true), start();
+        else if (groupAny && out.n)
+          out.back().tmpl |= 1;
+        group.clear();
+        groupStore = false;
+        groupAny = false;
+        forceStop = false;
       }
       u32 e = sbEnd[b];
       for (u32 q = b; q <= e; q++)
@@ -5227,6 +5266,18 @@ struct IaEmitter : Emitter {
       for (u32 k = first[b]; k < first[e + 1]; k++) {
         if (!(ins[k].flags & (SF_CALL | SF_FIRST | SF_BARRIER))) {
           region.push(k);
+          continue;
+        }
+        if (ins[k].flags & SF_CALL) {
+          region.push(k);
+          if (!kernel[b])
+            schedule(region, seq, meta);
+          else
+            placeKernel(region, b, rowFrom[b]);
+          placeSeq(seq, meta);
+          seq.clear();
+          meta.clear();
+          region.clear();
           continue;
         }
         if (!kernel[b])

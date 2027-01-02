@@ -1478,6 +1478,8 @@ struct Expander : Rewriter {
       return call(buf, i->ty, a, i->args[1], last);
     }
     case Op::Bswap:
+      if (i->ty != IT_W)
+        return nullptr;
       if (misaligned(a) && !has(FT_MISALIGNED) && a->size * 8u == i->imm && irSoleUser(a) == i && canSinkLoad(a, i))
         return loadBytes(a->args[0], a->size, true, false, a->vol);
       if (!has(FT_MISALIGNED) && swappedStores(i))
@@ -2340,6 +2342,12 @@ struct Vec16 : WordLanes {
     case Op::MulHRS: return U.mulhrs != VecUnit::NO_ROUND && lb == 2;
     case Op::UAvg: return U.avg && lb <= 2;
     case Op::UAbd: return U.abd & lb;
+    case Op::Clz:
+    case Op::Ctz:
+    case Op::Popcnt:
+    case Op::BitRev: return U.bitops;
+    case Op::Clmul:
+    case Op::ClmulH: return U.clmul & lb;
     case Op::FRound: return U.fround[lb == 8] >> i->imm & 1;
     default: return true;
     }

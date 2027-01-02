@@ -1,0 +1,64 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 0
+// modes: ext
+// Zacas and Zabha atomic compare-and-swap and narrow AMOs on RISC-V
+// ir-target: rv64
+// ir-flags: --cpu +zacas+zabha
+// asm: atomic.cas
+// asm: atomic.rmw
+
+pub fn u8 cas8(*u8 p, u8 e, u8 d) {
+    atomic_cmpxchg(p, e, d)
+}
+
+pub fn u16 cas16(*u16 p, u16 e, u16 d) {
+    atomic_cmpxchg(p, e, d)
+}
+
+pub fn u32 cas32(*u32 p, u32 e, u32 d) {
+    atomic_cmpxchg(p, e, d)
+}
+
+pub fn u64 cas64(*u64 p, u64 e, u64 d) {
+    atomic_cmpxchg(p, e, d)
+}
+
+pub fn u8 add8(*u8 p, u8 v) {
+    atomic_add(p, v)
+}
+
+pub fn u16 xchg16(*u16 p, u16 v) {
+    atomic_xchg(p, v)
+}
+
+fn isize main() {
+    [4]u8 b = [10, 20, 30, 40];
+    [2]u16 h = [1000, 2000];
+    u32 w = 0x1234_5678;
+    u64 q = 0x1122_3344_5566_7788;
+    if (cas8(&b[1], 19, 99) != 20 || b[1] != 20)
+        return 1;
+    if (cas8(&b[1], 20, 99) != 20 || b[1] != 99)
+        return 2;
+    if (b[0] != 10 || b[2] != 30 || b[3] != 40)
+        return 3;
+    if (cas16(&h[1], 1999, 5000) != 2000 || h[1] != 2000)
+        return 4;
+    if (cas16(&h[1], 2000, 5000) != 2000 || h[1] != 5000 || h[0] != 1000)
+        return 5;
+    if (cas32(&w, 0, 1) != 0x1234_5678 || w != 0x1234_5678)
+        return 6;
+    if (cas32(&w, 0x1234_5678, 0xdead_beef) != 0x1234_5678 || w != 0xdead_beef)
+        return 7;
+    if (cas64(&q, 1, 2) != 0x1122_3344_5566_7788 || q != 0x1122_3344_5566_7788)
+        return 8;
+    if (cas64(&q, 0x1122_3344_5566_7788, 0xfeed_face_cafe_babe) != 0x1122_3344_5566_7788 ||
+            q != 0xfeed_face_cafe_babe)
+        return 9;
+    if (add8(&b[2], 5) != 30 || b[2] != 35)
+        return 10;
+    if (xchg16(&h[0], 7777) != 1000 || h[0] != 7777)
+        return 11;
+    0
+}

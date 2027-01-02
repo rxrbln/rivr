@@ -51,15 +51,61 @@ namespace {
 
 static const MemOps memOpTable = {{{LBU, LHU, LWU, LD}, {LB, LH, LW, LD}}, {SB, SH, SW, SD}, {0, LWC1, LDC1}, {0, SWC1, SDC1}};
 
+static constexpr VecForm msaForms[] = {
+    {::Op::Add, VL_INT, VS_BIN, V_ADDV},
+    {::Op::Sub, VL_INT, VS_BIN, V_SUBV},
+    {::Op::Neg, VL_INT, VS_NEG, V_SUBV},
+    {::Op::Mul, VL_INT, VS_BIN, V_MULV},
+    {::Op::And, VL_INT | VL_FLOAT, VS_BIN, V_AND},
+    {::Op::Or, VL_INT | VL_FLOAT, VS_BIN, V_OR},
+    {::Op::Xor, VL_INT | VL_FLOAT, VS_BIN, V_XOR},
+    {::Op::Not, VL_INT | VL_FLOAT, VS_SELF, V_NOR},
+    {::Op::Shl, VL_INT, VS_SHIFT, V_SLLI},
+    {::Op::ShrL, VL_INT, VS_SHIFT, V_SRLI},
+    {::Op::ShrA, VL_INT, VS_SHIFT, V_SRAI},
+    {::Op::Eq, VL_INT, VS_BIN, V_CEQ},
+    {::Op::LtS, VL_INT, VS_BIN, V_CLT_S},
+    {::Op::LtU, VL_INT, VS_BIN, V_CLT_U},
+    {::Op::LeS, VL_INT, VS_BIN, V_CLE_S},
+    {::Op::LeU, VL_INT, VS_BIN, V_CLE_U},
+    {::Op::SMin, VL_INT, VS_BIN, V_MIN_S},
+    {::Op::SMax, VL_INT, VS_BIN, V_MAX_S},
+    {::Op::UMin, VL_INT, VS_BIN, V_MIN_U},
+    {::Op::UMax, VL_INT, VS_BIN, V_MAX_U},
+    {::Op::UAddSat, VL_INT, VS_BIN, V_ADDS_U},
+    {::Op::UAvg, VL_8 | VL_16, VS_BIN, V_AVER_U},
+    {::Op::UAbd, VL_8 | VL_16 | VL_32, VS_BIN, V_ASUB_U},
+    {::Op::FAdd, VL_FLOAT, VS_BIN, V_FADD},
+    {::Op::FSub, VL_FLOAT, VS_BIN, V_FSUB},
+    {::Op::FMul, VL_FLOAT, VS_BIN, V_FMUL},
+    {::Op::FDiv, VL_FLOAT, VS_BIN, V_FDIV},
+    {::Op::FSqrt, VL_FLOAT, VS_UN, V_FSQRT},
+    {::Op::FMin, VL_FLOAT, VS_BIN, V_FMIN},
+    {::Op::FMax, VL_FLOAT, VS_BIN, V_FMAX},
+    {::Op::FEq, VL_FLOAT | VL_32 | VL_64, VS_BIN, V_FCEQ},
+    {::Op::FNe, VL_FLOAT | VL_32 | VL_64, VS_BIN, V_FCUNE},
+    {::Op::FLt, VL_FLOAT | VL_32 | VL_64, VS_BIN, V_FCLT},
+    {::Op::FLe, VL_FLOAT | VL_32 | VL_64, VS_BIN, V_FCLE},
+    {::Op::IToF, VL_FLOAT, VS_UN, V_FFINT_S},
+    {::Op::FToI, VL_32 | VL_64, VS_UN, V_FTRUNC_S},
+};
+
 struct Sel : ISel {
-  bool w64, be, r1, r2;
+  bool w64, be, r1, r2, msa;
   bool pic;
   u32 base = 0;  // pic: the function's address, t9 at its entry
-  Sel(IRModule& m, IRFunc& fn, MFunc& out, bool n64, bool bigEndian, bool rev1, bool rev2, bool p)
-      : ISel(m, fn, out), w64(n64), be(bigEndian), r1(rev1), r2(rev2), pic(p) {
+  i8 vMemDf = -1;
+  Vec<Inst*> vmac;
+  Vec<BitMux> vbsel;
+  Sel(IRModule& m, IRFunc& fn, MFunc& out, bool n64, bool bigEndian, bool rev1, bool rev2, bool hasMsa, bool p)
+      : ISel(m, fn, out), w64(n64), be(bigEndian), r1(rev1), r2(rev2), msa(hasMsa), pic(p) {
     memOps = memOpTable;
     if (!w64)
       memOps.ld[0][2] = LW;
+    if (msa) {
+      vec = msaForms;
+      nvec = countof(msaForms);
+    }
     foldsData = !w64 && !pic;
     zeroReg = ZERO;
     spReg = SP;
@@ -87,9 +133,12 @@ struct Sel : ISel {
   i64 cv(Inst* c) const { return w64 ? c->imm : (i64)(i32)c->imm; }
   bool cI(Inst* c) const { return isC(c) && !isFloatTy(c->ty); }
   bool fp(u32 r) { return isVreg(r) ? mf.vregClass(r) == RC_FP : r >= F0; }
+  bool vreg(u32 r) { return isVreg(r) && mf.vregClass(r) == RC_VEC; }
   // FPR copies in the value's format: mov.d of a single is unpredictable (the R12000 loses it)
   RIVR_NOINLINE MInst& putMov(VReg d, VReg s, bool single = false) {
     u32 rs = s.get(this), rd = d.get(this);
+    if (vreg(rd) || vreg(rs))
+      return putI(V_MV, rd, rs, 0);
     return putI(fp(rd) ? (u16)P_FMV : (u16)P_MV, rd, rs, fp(rd) ? (i64)single : 0);
   }
 
@@ -148,7 +197,12 @@ struct Sel : ISel {
   void selImm(u32 d, i64 v) override { li(cb->insts, d, w64 ? v : (i32)v, w64); }
   void selFConst(u32 d, Inst* i) override { fconst(d, i); }
   void selLa(u32 d, Inst* i) override { la(d, (u32)i->imm, i->op == ::Op::Func); }
-  void selMov(u32 d, u32 s, u8 ty) override { putMov(d, s, ty == IT_F32); }
+  void selMov(u32 d, u32 s, u8 ty) override {
+    if (isVecTy(ty))
+      putI(V_MV, d, s, 0);
+    else
+      putMov(d, s, ty == IT_F32);
+  }
   // lld compares a 32-bit expected value sign extended
   u32 casExpected(Inst* i) override { return w64 && i->size == 4 ? sext32(i->args[1]) : reg(i->args[1]); }
 
@@ -356,9 +410,10 @@ struct Sel : ISel {
   }
 
   // MIPS IV / MIPS32r2 (FT_MADD): msub takes a negated addend, nmadd and nmsub
-  // negate the rounded sum, which signed zeros (c - a * b) do not permit for a negated product
-  u32 fmaNegs(u8 ty) override { return w64 || r2 ? 2 : 0; }
-  bool fmaNegSum(u8 ty) override { return w64 || r2; }
+  // negate the rounded sum, which signed zeros (c - a * b) do not permit for a negated product;
+  // MSA fmsub.df computes wd - ws * wt (negated product)
+  u32 fmaNegs(u8 ty) override { return isVecFloat(ty) ? 1 : (w64 || r2 ? 2 : 0); }
+  bool fmaNegSum(u8 ty) override { return !isVecFloat(ty) && (w64 || r2); }
   RIVR_NOINLINE void madd(Inst* d, Inst* f, bool negSum) {
     u32 neg = 0, ra = reg(fmaArg(f, 0, neg)), rb = reg(fmaArg(f, 1, neg)), rc = reg(fmaArg(f, 2, neg));
     MInst& m = putR((u16)(FMADD + (negSum ? 2 : 0) + (neg >> 1)), v(d), ra, rb);
@@ -367,7 +422,7 @@ struct Sel : ISel {
     m.imm = f->ty == IT_F32;
   }
 
-  bool foldsBranch(Inst* c) override { return isCmp(c->op) || isFCmp(c->op); }
+  bool foldsBranch(Inst* c) override { return isCmp(c->op) || isFCmp(c->op) || (msa && c->op == ::Op::VAll); }
   bool foldsSelect(Inst* c) override { return (w64 || r1) && (isCmp(c->op) || isFCmp(c->op)); }
   bool hasInsert() override { return true; }
   bool insertOk(const Insert& r) override {
@@ -402,7 +457,18 @@ struct Sel : ISel {
   RIVR_NOINLINE void branch(Inst* t) {
     Inst* c = t->args[0];
     u32 tb = t->tgt[0]->id;
-    if (folded[c->id] && isFCmp(c->op)) {
+    if (folded[c->id] && c->op == ::Op::VAll) {
+      Inst* m0 = c->args[0];
+      if (isNotCmpMask(m0)) {
+        MInst m = br1(VBZ, reg(m0->args[0]), tb);
+        m.imm = 4;  // bz.v: all 128 bits zero <=> every lane of Not(cmp) is nonzero
+        put(m);
+      } else {
+        MInst m = br1(VBNZ, reg(m0), tb);
+        m.imm = vdf(m0->ty);
+        put(m);
+      }
+    } else if (folded[c->id] && isFCmp(c->op)) {
       bool inv;
       fcmp(c, inv);
       putBr(inv ? BC1F : BC1T, tb);
@@ -450,7 +516,11 @@ struct Sel : ISel {
 
   // base + signed 16-bit displacement; n64/r2 float accesses also base + index
   bool dataFold(Inst*, i64, u32) override { return foldsData && !curInLoop(); }
-  bool dispOk(i64 d) override { return fits16(d); }
+  bool dispOk(i64 d) override {
+    if (vMemDf >= 0)
+      return !(d & ((1 << vMemDf) - 1)) && fits10(d >> vMemDf);
+    return fits16(d);
+  }
   bool fpMem = false;
   u32 indexShifts(u32 size) override { return fpMem && (M.features & FT_INDEXED) ? ISel::indexShifts(size) : 0; }
   RIVR_NOINLINE void addrMode(Inst* a, MInst& m, u32 baseIdx, u32 size, bool fl) {
@@ -640,7 +710,499 @@ struct Sel : ISel {
       putI(SRL, v(i), h, 32);
   }
 
+  // --- MIPS MSA (128-bit SIMD) ---
+  static u32 vdf(u8 ty) { return (u32)__builtin_ctz(laneBytes(ty)); }
+  static u32 fdf(u8 ty) { return laneBytes(ty) == 8 ? 1u : 0u; }
+
+  u32 vldi(u32 df, i64 val) {
+    u32 d = newV(RC_VEC);
+    MInst& m = putU(V_LDI, d, val);
+    m.aux = df;
+    return d;
+  }
+  u32 vecZero() override { return vldi(0, 0); }
+
+  void vecPut(MInst& m, const VecForm& f, Inst* i) override {
+    if (m.op == V_FFINT_S && !i->sign)
+      m.op = V_FFINT_U;
+    else if (m.op == V_FTRUNC_S && !i->sign)
+      m.op = V_FTRUNC_U;
+    if (f.shape == VS_SHIFT)
+      m.aux = vdf(i->ty);
+    else if (m.op >= V_FADD && m.op <= V_FTRUNC_U)
+      m.imm = fdf(i->op == ::Op::FToI ? i->args[0]->ty : i->ty);
+    else if (m.op >= V_AND && m.op <= V_BSEL)
+      m.imm = 0;
+    else
+      m.imm = vdf(i->ty);
+    put(m);
+  }
+  void vecShiftBy(MInst& m, Inst* i) override {
+    m.op = i->op == ::Op::Shl ? V_SLL : i->op == ::Op::ShrA ? V_SRA
+                                                            : V_SRL;
+    m.nu = 2;
+    m.r[2] = reg(i->args[1]);
+    m.imm = vdf(i->ty);
+    put(m);
+  }
+
+  RIVR_NOINLINE void vmemAddr(Inst* a, MInst& m, u32 bi, u32 df) {
+    vMemDf = (i8)df;
+    Addr r = address(a, 16);
+    vMemDf = -1;
+    placeAddr(r, m, bi, 16, ZERO, false);
+    m.aux = df;
+  }
+
+  // reverse bytes within each lane of `bytes` bytes (for Bswap and BE memory-order conversions)
+  RIVR_NOINLINE u32 bswapLanes(u32 x, u32 bytes, u32 dst = 0) {
+    if (bytes <= 1) {
+      if (dst)
+        putI(V_MV, dst, x, 0);
+      return dst ? dst : x;
+    }
+    u32 d = dst ? dst : newV(RC_VEC);
+    if (bytes == 2) {
+      u32 hi = newV(RC_VEC), lo = newV(RC_VEC);
+      putIA(V_SLLI, hi, x, 8, 1);
+      putIA(V_SRLI, lo, x, 8, 1);
+      putR(V_OR, d, hi, lo);
+    } else if (bytes == 4) {
+      putIA(V_SHF, d, x, 0x1b, 0);
+    } else {
+      u32 t = newV(RC_VEC);
+      putIA(V_SHF, t, x, 0x1b, 0);
+      putIA(V_SHF, d, t, 0xb1, 2);
+    }
+    return d;
+  }
+
+  // on big-endian, convert a vector between lane widths preserving memory byte order
+  RIVR_NOINLINE u32 vcastOrder(u32 r, u8 fromTy, u8 toTy, u32 dst = 0) {
+    if (!be || laneBytes(fromTy) == laneBytes(toTy)) {
+      if (dst)
+        putI(V_MV, dst, r, 0);
+      return dst ? dst : r;
+    }
+    u32 a = laneBytes(fromTy) > 1 ? bswapLanes(r, laneBytes(fromTy)) : r;
+    return bswapLanes(a, laneBytes(toTy), dst);
+  }
+
+  RIVR_NOINLINE void vunpack(Inst* i) {
+    u32 s = (u32)__builtin_ctz(i->size), L = vdf(i->ty);
+    u32 x = reg(i->args[0]), z = i->sign ? 0 : vecZero();
+    for (u32 l = s; l < L; l++) {
+      bool hi = ((u64)i->imm >> (L - 1 - l)) & 1;
+      u32 extReg = z;
+      if (i->sign) {
+        extReg = newV(RC_VEC);
+        putIA(V_SRAI, extReg, x, (8u << l) - 1, l);
+      }
+      u32 d = l + 1 == L ? v(i) : newV(RC_VEC);
+      putRI(hi ? V_ILVL : V_ILVR, d, extReg, x, l);
+      x = d;
+    }
+  }
+
+  RIVR_NOINLINE void vsplat(Inst* i, Inst* a, u8 t) {
+    u32 df = vdf(t);
+    if (!isVecFloat(t) && isC(a)) {
+      i64 c = df == 0 ? (i8)a->imm : df == 1 ? (i16)a->imm
+                                 : df == 2   ? (i32)a->imm
+                                             : a->imm;
+      if (fits10(c)) {
+        MInst& m = putU(V_LDI, v(i), c);
+        m.aux = df;
+        return;
+      }
+    }
+    if (isVecFloat(t) && isC(a)) {
+      if (!a->imm) {
+        MInst& m = putU(V_LDI, v(i), 0);
+        m.aux = 0;
+        return;
+      }
+      if (t == IT_VF32 || w64) {
+        u32 g = newV();
+        li(cb->insts, g, t == IT_VF32 ? (i32)a->imm : a->imm, w64);
+        putI(V_FILL, v(i), g, df);
+        return;
+      }
+    }
+    if (splatted(a)) {
+      putIA(V_SPLATI, v(i), reg(a->args[0]), a->imm, df);
+      return;
+    }
+    if (isVecFloat(t)) {
+      putIA(V_SPLATI, v(i), reg(a), 0, df);
+      return;
+    }
+    putI(V_FILL, v(i), reg(a), df);
+  }
+
+  RIVR_NOINLINE void vred(Inst* i, Inst* a, u8 t) {
+    ::Op op = (::Op)i->imm;
+    u32 ra = reg(a);
+    if (isVecFloat(t)) {
+      u16 fop = op == ::Op::FMin ? V_FMIN : op == ::Op::FMax ? V_FMAX
+                                                             : V_FADD;
+      u32 f = fdf(t), t1 = newV(RC_VEC), s1 = newV(RC_VEC);
+      putIA(V_SHF, t1, ra, 0x4e, 2);
+      putRI(fop, s1, ra, t1, f);
+      if (t == IT_VF32) {
+        u32 t2 = newV(RC_VEC), s2 = newV(RC_VEC);
+        putIA(V_SHF, t2, s1, 0xb1, 2);
+        putRI(fop, s2, s1, t2, f);
+        s1 = s2;
+      }
+      putI(V_MV, v(i), s1, 0);
+      return;
+    }
+    u32 df = vdf(t);
+    if (op == ::Op::Add && i->aux == 1 && laneBytes(t) < (w64 ? 8u : 4u)) {
+      u32 cur = ra;
+      for (u32 d = df + 1; d <= 3; d++) {
+        u32 nxt = newV(RC_VEC);
+        putRI(V_HADD_U, nxt, cur, cur, d);
+        cur = nxt;
+      }
+      u32 sw = newV(RC_VEC), s = newV(RC_VEC);
+      putIA(V_SHF, sw, cur, 0x4e, 2);
+      putRI(V_ADDV, s, cur, sw, 3);
+      if (df == 0)
+        putIA(V_COPY_U, v(i), s, 0, 1);
+      else if (df == 1)
+        putIA(V_COPY_S, v(i), s, 0, 2);
+      else
+        putIA(V_COPY_S, v(i), s, 0, 3);
+      return;
+    }
+    u16 mop = op == ::Op::Add ? V_ADDV : op == ::Op::And ? V_AND
+                                     : op == ::Op::Or    ? V_OR
+                                     : op == ::Op::Xor   ? V_XOR
+                                     : op == ::Op::SMin  ? V_MIN_S
+                                     : op == ::Op::SMax  ? V_MAX_S
+                                     : op == ::Op::UMin  ? V_MIN_U
+                                     : op == ::Op::UMax  ? V_MAX_U
+                                                         : 0;
+    if (!mop)
+      fatal("internal: unsupported VRed '%s' for MIPS MSA", opName(op));
+    bool isBit = mop >= V_AND && mop <= V_XOR;
+    u32 cur = ra;
+    auto fold = [&](u32 shfDf, u32 imm8) {
+      u32 sw = newV(RC_VEC), nxt = newV(RC_VEC);
+      putIA(V_SHF, sw, cur, imm8, shfDf);
+      putRI(mop, nxt, cur, sw, isBit ? 0 : df);
+      cur = nxt;
+    };
+    fold(2, 0x4e);
+    if (df < 3)
+      fold(2, 0xb1);
+    if (df < 2)
+      fold(1, 0xb1);
+    if (df < 1)
+      fold(0, 0xb1);
+    bool sgn = op == ::Op::SMin || op == ::Op::SMax;
+    u16 cop = df == 3 || (!w64 && df == 2) || sgn ? V_COPY_S : V_COPY_U;
+    putIA(cop, v(i), cur, 0, df);
+  }
+
+  // a Not of a vector compare mask: its zero lanes are the compare's all-ones lanes
+  static bool isNotCmpMask(Inst* x) {
+    if (x->op != ::Op::Not || !isVecTy(x->ty))
+      return false;
+    ::Op op = x->args[0]->op;
+    return isCmp(op) || isFCmp(op);
+  }
+
+  // index of the first zero lane via ceq + byte-reverse + nlzc (branchless, endian-independent)
+  RIVR_NOINLINE void vfirst(Inst* i, Inst* a) {
+    u32 df = vdf(a->ty), z;
+    if (isNotCmpMask(a)) {
+      z = reg(a->args[0]);
+    } else {
+      z = newV(RC_VEC);
+      putRI(V_CEQ, z, reg(a), vecZero(), df);
+    }
+    if (df == 3) {
+      u32 b0 = newV();
+      putIA(V_COPY_U, b0, z, 0, 0);
+      putI(SLTIU, v(i), b0, 1);
+      return;
+    }
+    if (df == 2) {
+      u32 p1 = newV(RC_VEC), p2 = newV(RC_VEC), rev = newV(RC_VEC), lz = newV(RC_VEC), c = newV();
+      putRI(V_PCKEV, p1, z, z, 1);
+      putRI(V_PCKEV, p2, p1, p1, 0);
+      putIA(V_SHF, rev, p2, 0x1b, 0);
+      putI(V_NLZC, lz, rev, 2);
+      putIA(V_COPY_U, c, lz, 0, 0);
+      putI(SRL, v(i), c, 3);
+      return;
+    }
+    if (df == 1) {
+      u32 p1 = newV(RC_VEC), r1 = newV(RC_VEC), r2 = newV(RC_VEC), lz = newV(RC_VEC), c = newV();
+      putRI(V_PCKEV, p1, z, z, 0);
+      putIA(V_SHF, r1, p1, 0x1b, 0);
+      putIA(V_SHF, r2, r1, 0xb1, 2);
+      putI(V_NLZC, lz, r2, 3);
+      putIA(V_COPY_U, c, lz, 0, 0);
+      putI(SRL, v(i), c, 3);
+      return;
+    }
+    u32 r1 = newV(RC_VEC), r2 = newV(RC_VEC), lz = newV(RC_VEC);
+    u32 c0 = newV(), c1 = newV(), hi = newV(), mk = newV(), add = newV(), tot = newV();
+    putIA(V_SHF, r1, z, 0x1b, 0);
+    putIA(V_SHF, r2, r1, 0xb1, 2);
+    putI(V_NLZC, lz, r2, 3);
+    putIA(V_COPY_U, c0, lz, 0, 0);
+    putIA(V_COPY_U, c1, lz, 8, 0);
+    putI(SRL, hi, c0, 6);
+    putR(SUBU, mk, ZERO, hi);
+    putR(AND, add, c1, mk);
+    putR(ADDU, tot, c0, add);
+    putI(SRL, v(i), tot, 3);
+  }
+
+  void foldMore(Block* b) override {
+    if (!M.level || !msa)
+      return;
+    for (u32 k = b->insts.n; k-- > 0;) {
+      Inst* i = b->insts[k];
+      if (i->dead || !isVecTy(i->ty) || folded[i->id])
+        continue;
+      BitMux bm;
+      if (matchBitMux(i, bm) && !folded[bm.s0->id] && !folded[bm.s1->id] && (!bm.s2 || !folded[bm.s2->id])) {
+        if (!vbsel.n)
+          vbsel.assign(f.nextId, BitMux{});
+        vbsel[i->id] = bm;
+        folded[bm.s0->id] = folded[bm.s1->id] = F_MAC;
+        if (bm.s2)
+          folded[bm.s2->id] = F_MAC;
+        continue;
+      }
+      if (!isVecFloat(i->ty) && (i->op == ::Op::Add || i->op == ::Op::Sub)) {
+        Inst* mul = nullptr;
+        if (i->args[1]->op == ::Op::Mul && i->args[1]->bb == b && !folded[i->args[1]->id] && realUsers(i->args[1]) == 1)
+          mul = i->args[1];
+        else if (i->op == ::Op::Add && i->args[0]->op == ::Op::Mul && i->args[0]->bb == b && !folded[i->args[0]->id] &&
+                 realUsers(i->args[0]) == 1)
+          mul = i->args[0];
+        if (mul) {
+          if (!vmac.n)
+            vmac.assign(f.nextId, nullptr);
+          vmac[i->id] = mul;
+          folded[mul->id] = F_MAC;
+        }
+      }
+    }
+  }
+
+  RIVR_NOINLINE void vinst(Inst* i) {
+    if (folded[i->id] == F_MAC || folded[i->id] == F_NEG)
+      return;
+    if (vbsel.n && vbsel[i->id].m) {
+      const BitMux& bm = vbsel[i->id];
+      u32 rm = reg(bm.m), rtv = reg(bm.tv), rev = reg(bm.ev), d = v(i);
+      putI(V_MV, d, rm, 0);
+      putR3(V_BSEL, d, rev, rtv, d);
+      return;
+    }
+    if (vmac.n && vmac[i->id]) {
+      Inst* mul = vmac[i->id];
+      Inst* acc = i->args[0] == mul ? i->args[1] : i->args[0];
+      u32 ra = reg(mul->args[0]), rb = reg(mul->args[1]), rc = reg(acc), d = v(i);
+      putI(V_MV, d, rc, 0);
+      MInst& m = putR3(i->op == ::Op::Sub ? V_MSUBV : V_MADDV, d, ra, rb, d);
+      m.imm = vdf(i->ty);
+      return;
+    }
+    if (vecForm(i))
+      return;
+    Inst* a = i->args.n > 0 ? i->args[0] : nullptr;
+    Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
+    u8 t = i->op == ::Op::VStore ? b->ty : i->op == ::Op::VAll || i->op == ::Op::VFirst || i->op == ::Op::VRed ? a->ty
+                                                                                                               : i->ty;
+    switch (i->op) {
+    case ::Op::VLoad: {
+      MInst m = mI(V_LD, v(i), 0, 0);
+      vmemAddr(a, m, 1, vdf(t));
+      put(m);
+      break;
+    }
+    case ::Op::VStore: {
+      MInst m = mS(V_ST, 0, reg(b), 0);
+      vmemAddr(a, m, 0, vdf(t));
+      put(m);
+      break;
+    }
+    case ::Op::VSplat: vsplat(i, a, t); break;
+    case ::Op::VAll:
+      if (!folded[i->id])
+        putIA(VALL_SET, v(i), reg(a), 0, vdf(a->ty));
+      break;
+    case ::Op::VFirst: vfirst(i, a); break;
+    case ::Op::VRed: vred(i, a, t); break;
+    case ::Op::VExtract: {
+      if (splatted(i))
+        break;
+      u8 wantTy = i->size == 1 ? IT_V8 : i->size == 2 ? IT_V16
+                                     : i->size == 4   ? IT_V32
+                                                      : IT_V64;
+      u32 ra = vcastOrder(reg(a), a->ty, wantTy);
+      if (i->ty == IT_F32 || i->ty == IT_F64) {
+        if (!i->imm) {
+          putI(V_MV, v(i), ra, 0);
+        } else {
+          u32 tmp = newV(RC_VEC);
+          putIA(V_SPLATI, tmp, ra, i->imm, i->ty == IT_F64 ? 3 : 2);
+          putI(V_MV, v(i), tmp, 0);
+        }
+        break;
+      }
+      u32 df = (u32)__builtin_ctz(i->size);
+      u16 cop = df == 3 || (!w64 && df == 2) ? V_COPY_S : V_COPY_U;
+      putIA(cop, v(i), ra, i->imm, df);
+      break;
+    }
+    case ::Op::VInsertLane: {
+      u32 sz = i->size ? i->size : laneBytes(t), df = (u32)__builtin_ctz(sz);
+      u32 d = v(i), ra = reg(a), rb = reg(b);
+      putI(V_MV, d, ra, 0);
+      MInst& m = putRI(isFloatTy(b->ty) ? V_INSVE : V_INSERT, d, rb, d, i->imm);
+      m.aux = df;
+      break;
+    }
+    case ::Op::VZip: {
+      static constexpr u16 zops[4] = {V_ILVR, V_ILVL, V_PCKEV, V_PCKOD};
+      u32 ra = vcastOrder(reg(a), a->ty, t), rb = vcastOrder(reg(b), b->ty, t);
+      putRI(zops[i->imm & 3], v(i), rb, ra, vdf(t));
+      break;
+    }
+    case ::Op::VPerm: {
+      u32 ra = vcastOrder(reg(a), a->ty, IT_V8), rc = reg(b);
+      bool swapOut = be && laneBytes(t) > 1;
+      u32 d = (i->args.n > 2 || swapOut) ? newV(RC_VEC) : v(i);
+      putI(V_MV, d, rc, 0);
+      putR3(V_VSHF, d, ra, ra, d);
+      if (swapOut)
+        d = vcastOrder(d, IT_V8, t, i->args.n > 2 ? 0 : v(i));
+      if (i->args.n > 2)
+        putR(V_OR, v(i), d, reg(i->args[2]));
+      break;
+    }
+    case ::Op::VUnpack: vunpack(i); break;
+    case ::Op::VNarrow: {
+      u32 ra = reg(a), rb = reg(b);
+      putRI(V_PCKEV, v(i), rb, ra, vdf(t));
+      break;
+    }
+    case ::Op::VReverse: {
+      u32 df = vdf(t), ra = reg(a);
+      if (df == 3) {
+        putIA(V_SHF, v(i), ra, 0x4e, 2);
+      } else if (df == 2) {
+        putIA(V_SHF, v(i), ra, 0x1b, 2);
+      } else if (df == 1) {
+        u32 tmp = newV(RC_VEC);
+        putIA(V_SHF, tmp, ra, 0x1b, 1);
+        putIA(V_SHF, v(i), tmp, 0x4e, 2);
+      } else {
+        u32 tmp = newV(RC_VEC);
+        putIA(V_SHF, tmp, ra, 0x1b, 0);
+        putIA(V_SHF, v(i), tmp, 0x1b, 2);
+      }
+      break;
+    }
+    case ::Op::VShuffle: putIA(V_SHF, v(i), reg(a), i->imm & 0xff, 2); break;
+    case ::Op::VSwap: putIA(V_SHF, v(i), reg(a), 0x4e, 2); break;
+    case ::Op::Bswap: bswapLanes(reg(a), laneBytes(t), v(i)); break;
+    case ::Op::VPack: {
+      if (isVecFloat(t)) {
+        if (i->args.n == 2) {
+          u32 ra = reg(a), rb = reg(b);
+          putRI(V_ILVR, v(i), rb, ra, t == IT_VF64 ? 3 : 2);
+        } else {
+          u32 r0 = reg(i->args[0]), r1 = reg(i->args[1]), r2 = reg(i->args[2]), r3 = reg(i->args[3]);
+          u32 lo = newV(RC_VEC), hi = newV(RC_VEC);
+          putRI(V_ILVR, lo, r1, r0, 2);
+          putRI(V_ILVR, hi, r3, r2, 2);
+          putRI(V_ILVR, v(i), hi, lo, 3);
+        }
+      } else {
+        u32 df = vdf(t), d = v(i);
+        putI(V_FILL, d, reg(i->args[0]), df);
+        for (u32 k = 1; k < i->args.n; k++) {
+          MInst& m = putRI(V_INSERT, d, reg(i->args[k]), d, k);
+          m.aux = df;
+        }
+      }
+      break;
+    }
+    case ::Op::VAccW: {
+      u32 ra = reg(a), rb = reg(b), d = v(i);
+      if (b->ty == IT_V16) {
+        u32 rc = reg(i->args[2]);
+        putI(V_MV, d, ra, 0);
+        MInst& m = putR3(V_DPADD_S, d, rb, rc, d);
+        m.imm = 2;
+      } else {
+        u32 src = rb;
+        if (i->args.n > 2) {
+          src = newV(RC_VEC);
+          putRI(V_ASUB_U, src, rb, reg(i->args[2]), 0);
+        }
+        u32 ones = vldi(0, 1);
+        putI(V_MV, d, ra, 0);
+        MInst& m = putR3(V_DPADD_U, d, src, ones, d);
+        m.imm = 1;
+      }
+      break;
+    }
+    case ::Op::Abs: putRI(V_ASUB_S, v(i), reg(a), vecZero(), vdf(t)); break;
+    case ::Op::FNeg: putIA(V_BNEGI, v(i), reg(a), t == IT_VF64 ? 63 : 31, vdf(t)); break;
+    case ::Op::FAbs: putIA(V_BCLRI, v(i), reg(a), t == IT_VF64 ? 63 : 31, vdf(t)); break;
+    case ::Op::FMA: {
+      u32 neg = 0, ra = reg(fmaArg(i, 0, neg)), rb = reg(fmaArg(i, 1, neg)), rc = reg(fmaArg(i, 2, neg)), d = v(i);
+      putI(V_MV, d, rc, 0);
+      MInst& m = putR3((neg & 1) ? V_FMSUB : V_FMADD, d, ra, rb, d);
+      m.imm = fdf(t);
+      break;
+    }
+    case ::Op::Ne: {
+      u32 ra = reg(a), rb = reg(b), eq = newV(RC_VEC);
+      putRI(V_CEQ, eq, ra, rb, vdf(t));
+      putR(V_NOR, v(i), eq, eq);
+      break;
+    }
+    case ::Op::Select: {
+      u32 rm = isVecTy(a->ty) ? (u32)reg(a) : 0;
+      if (!rm) {
+        u32 nz = newV(), mk = newV();
+        putR(SLTU, nz, ZERO, reg(a));
+        putR(SUBU, mk, ZERO, nz);
+        rm = newV(RC_VEC);
+        putI(V_FILL, rm, mk, 2);
+      }
+      u32 rtv = reg(b), rev = reg(i->args[2]), d = v(i);
+      putI(V_MV, d, rm, 0);
+      putR3(V_BSEL, d, rev, rtv, d);
+      break;
+    }
+    case ::Op::Bitcast:
+    case ::Op::VMach:
+      vcastOrder(reg(a), isVecTy(a->ty) ? a->ty : t, t, v(i));
+      break;
+    default: fatal("internal: no MIPS MSA form of vector '%s'", opName(i->op));
+    }
+  }
+
   void inst(Inst* i) override {
+    if (isVecTy(i->ty) || i->op == ::Op::VStore || i->op == ::Op::VAll || i->op == ::Op::VFirst ||
+        i->op == ::Op::VRed || i->op == ::Op::VExtract) {
+      vinst(i);
+      return;
+    }
     Inst *a = i->args.n > 0 ? i->args[0] : nullptr, *x;
     Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
     u32 lsb, bw;
@@ -862,7 +1424,7 @@ struct Sel : ISel {
 void MIPS::isel(IRModule& m, IRFunc& f, MFunc& mf) {
   // pic long jumps keep ra in t8
   ri.scratchFree[RC_INT] = pic ? 2 : 3;
-  Sel s(m, f, mf, w64, bigEndian, ext & EXT_R1, ext & EXT_R2, pic);
+  Sel s(m, f, mf, w64, bigEndian, ext & EXT_R1, ext & EXT_R2, ext & EXT_MSA, pic);
   s.tgt = this;
   s.run();
   // pic: the function's address from t9, which calls set (the MIPS ABI's

@@ -463,9 +463,10 @@ struct Sel : ISel {
       putR(MUL, v(i), ra, rb);
       break;
     }
+    case ::Op::MulHS:
     case ::Op::MulHU: {
       u32 ra = reg(a), rb = reg(b);
-      putR(MULHU, v(i), ra, rb);
+      putR(i->op == ::Op::MulHS ? MULHS : MULHU, v(i), ra, rb);
       break;
     }
     case ::Op::And: {
@@ -489,6 +490,15 @@ struct Sel : ISel {
     }
     case ::Op::Or:
     case ::Op::Xor: {
+      if (i->op == ::Op::Or) {
+        Inst *hi, *lo;
+        u32 k;
+        bool w32;
+        if (matchFunnelShift(i, hi, lo, k, w32) && hi == lo && k == 16) {
+          putI(SWAPW, v(i), reg(hi), 0);
+          break;
+        }
+      }
       if (isC(a))
         std::swap(a, b);
       bool o = i->op == ::Op::Or;
@@ -558,6 +568,13 @@ struct Sel : ISel {
     }
     case ::Op::Load: stdLoad(i); break;
     case ::Op::Store: stdStore(i); break;
+    case ::Op::Prefetch: {
+      MInst m = mP(PREF);
+      m.nu = 1;
+      m.r[0] = reg(a);
+      put(m);
+      break;
+    }
     case ::Op::VLoad: {
       MInst m = mI(VLD, v(i), 0, 0);
       if (!updateForm(m, i, false))

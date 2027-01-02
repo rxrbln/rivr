@@ -656,20 +656,155 @@ struct Sel : ISel {
   // vectors of halfword lanes: words (hppa64 doublewords) in integer registers
   u8 cls(Inst* i) override { return isFloatTy(i->ty) ? RC_FP : RC_INT; }
   u32 vecZero() override { return R0; }
+  // unpack 4 bytes (hppa64) or 2 bytes (32-bit) from half part of src into
+  // halfword lanes in dst (big-endian: part 0 is high, part 1 is low)
+  RIVR_NOINLINE void unpackBytes(u32 dst, u32 src, u32 part, bool sign) {
+    if (w64) {
+      u32 p = newV(), hi = newV(), sh = newV(), lo = newV();
+      putI(PERMH, p, src, part ? 0xaf : 0x05);
+      putI(HSHR, hi, p, 8 | (sign ? 16 : 0));
+      putI(HSHL, sh, p, 8);
+      putI(HSHR, lo, sh, 8 | (sign ? 16 : 0));
+      putRI(MIXH, dst, hi, lo, 0);
+      return;
+    }
+    u32 hi = newV();
+    putI(sign ? EXTRS : EXTRU, hi, src, fieldImm(part ? 8 : 24, 8));
+    putI(sign ? EXTRS : EXTRU, dst, src, fieldImm(part ? 0 : 16, 8));
+    putR(DEP, dst, dst, hi);
+    cb->insts.back().imm = fieldImm(16, 16);
+  }
+  // pack halfword lanes of v to their low bytes (hppa64: in both 32-bit
+  // words; 32-bit: in the low 16 bits)
+  RIVR_NOINLINE u32 packBytes(u32 val) {
+    if (w64) {
+      u32 hi = newV(), lo = newV(), los = newV(), m = newV(), res = newV();
+      putI(HSHL, hi, val, 8);
+      putI(HSHR, lo, hi, 8);
+      putI(SHLI, los, lo, 16);
+      putR(OR, m, hi, los);
+      putI(PERMH, res, m, 0x22);
+      return res;
+    }
+    u32 t = newV(), d = newV();
+    putI(EXTRU, t, val, fieldImm(16, 8));
+    putI(P_MV, d, val);
+    putR(DEP, d, d, t);
+    cb->insts.back().imm = fieldImm(8, 8);
+    return d;
+  }
+  RIVR_NOINLINE bool matchHShAdd(Inst* i, Inst* sh, Inst* other) {
+    if (!(ext & EXT_MAX2) || i->ty != IT_V16 || sh->args.n < 2 || !isC(sh->args[1]))
+      return false;
+    bool left = sh->op == ::Op::Shl, right = sh->op == ::Op::ShrL || sh->op == ::Op::ShrA;
+    if ((!left && !right) || sh->args[1]->imm < 1 || sh->args[1]->imm > 3 || realUsers(sh) != 1 || sh->bb != i->bb)
+      return false;
+    u32 k = (u32)sh->args[1]->imm;
+    u64 mx = laneMax(sh->args[0]), my = laneMax(other);
+    if (mx > 0x7fff || my > 0x7fff)
+      return false;
+    u64 res = (left ? (mx << k) : (mx >> k)) + my;
+    if (res > 0x7fff)
+      return false;
+    u32 rx = reg(sh->args[0]), ry = reg(other);
+    putRI(left ? HSHLADD : HSHRADD, v(i), rx, ry, k);
+    return true;
+  }
   RIVR_NOINLINE void vinst(Inst* i) {
+    Inst* a = i->args.n > 0 ? i->args[0] : nullptr;
+    Inst* b = i->args.n > 1 ? i->args[1] : nullptr;
+    if (i->op == ::Op::Add && (matchHShAdd(i, a, b) || matchHShAdd(i, b, a)))
+      return;
     if (vecForm(i))
       return;
-    Inst* a = i->args.n > 0 ? i->args[0] : nullptr;
     u32 bytes = w64 ? 8 : 4;
     switch (i->op) {
+    // hadd,us r1, r2, t adds unsigned r1 and signed r2 with [0, 0xffff] clamp;
+    // when neither operand fits signed 15 bits, split r2 into (r2 & 0x7fff)
+    // plus two halves of (r2 & 0x8000) >> 1
+    case ::Op::UAddSat: {
+      if (i->ty != IT_V16)
+        fatal("internal: no PA-RISC form of vector UAddSat");
+      u32 ra = reg(a), rb = reg(b);
+      if (laneMax(b) <= 0x7fff) {
+        putR(HADDUS, v(i), ra, rb);
+        break;
+      }
+      if (laneMax(a) <= 0x7fff) {
+        putR(HADDUS, v(i), rb, ra);
+        break;
+      }
+      u32 mask = newV(), lo = newV(), hi = newV(), h = newV(), t1 = newV(), t2 = newV();
+      li(mask, w64 ? 0x7fff7fff7fff7fffll : 0x7fff7fffll);
+      putR(AND, lo, rb, mask);
+      putR(ANDCM, hi, rb, mask);
+      putI(SHRLI, h, hi, 1);
+      putR(HADDUS, t1, ra, lo);
+      putR(HADDUS, t2, t1, h);
+      putR(HADDUS, v(i), t2, h);
+      break;
+    }
+    case ::Op::VReverse: {
+      u32 ra = reg(a);
+      if (i->ty == IT_V8)
+        putI(w64 ? BSWAP64 : BSWAP32, v(i), ra, 0);
+      else if (i->ty == IT_V16)
+        putI(w64 ? PERMH : ROTRI, v(i), ra, w64 ? 0xe4 : 16);
+      else if (w64 && i->ty == IT_V32)
+        putI(ROTRI, v(i), ra, 32 | 64 << 8);
+      else
+        fatal("internal: no PA-RISC form of vector VReverse");
+      break;
+    }
+    case ::Op::VUnpack:
+      if (i->ty != IT_V16 || i->size != 1)
+        fatal("internal: no PA-RISC form of vector VUnpack");
+      unpackBytes(v(i), reg(a), (u32)i->imm & 1, i->sign);
+      break;
+    case ::Op::VNarrow: {
+      if (i->ty != IT_V8 || a->ty != IT_V16)
+        fatal("internal: no PA-RISC form of vector VNarrow");
+      u32 pa = packBytes(reg(a)), pb = packBytes(reg(b));
+      if (w64) {
+        putRI(MIXW, v(i), pa, pb, 0);
+      } else {
+        putI(P_MV, v(i), pb);
+        putR(DEP, v(i), v(i), pa);
+        cb->insts.back().imm = fieldImm(16, 16);
+      }
+      break;
+    }
     case ::Op::VLoad: {
+      u32 lb = laneBytes(i->ty);
+      if (i->size && i->size < lb) {
+        if (i->ty != IT_V16 || i->size != 1)
+          fatal("internal: no PA-RISC form of widening VLoad");
+        u32 t = newV();
+        MInst m = mI(w64 ? LDW : LDH, t, 0, 0);
+        addrMode(a, m, 1, bytes / 2);
+        put(m);
+        unpackBytes(v(i), t, 1, i->sign);
+        break;
+      }
       MInst m = mI(w64 ? LDD : LDW, v(i), 0, 0);
       addrMode(a, m, 1, bytes);
       put(m);
       break;
     }
     case ::Op::VStore: {
-      MInst m = mS(w64 ? STD : STW, 0, reg(i->args[1]), 0);
+      u32 lb = laneBytes(b->ty);
+      if (i->size && i->size < lb) {
+        if (b->ty != IT_V16 || i->size != 1)
+          fatal("internal: no PA-RISC form of narrowing VStore");
+        u32 p = packBytes(reg(b));
+        MInst m = mS(w64 ? STW : STH, 0, p, 0);
+        intStore = true;
+        addrMode(a, m, 0, bytes / 2);
+        intStore = false;
+        put(m);
+        break;
+      }
+      MInst m = mS(w64 ? STD : STW, 0, reg(b), 0);
       intStore = true;
       addrMode(a, m, 0, bytes);
       intStore = false;

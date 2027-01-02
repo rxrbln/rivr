@@ -44,7 +44,7 @@ enum EncFmt : u8 { EF_MUL = 1,
                    EF_BFX,
                    EF_MEMW,
                    EF_MEMH,
-                   EF_SS,
+                   EF_NFQ,
                    EF_NQ_N,
                    EF_CARRYR,
                    EF_CARRYI,
@@ -198,11 +198,12 @@ bool ARM32::enableExt(ExtQuery q) {
       {"vfpv4", EXT_VFPV4, FT_FMA | FT_F16CVT},
       {"neon", EXT_NEON, FT_VEC},
       {"fpv8", EXT_FPV8, FT_FROUND},
+      {"dotprod", EXT_DOTPROD, 0},
+      {"fp16", EXT_FP16, FT_F16 | FT_F16CVT | FT_FMA},
   };
   if (!enableExtTable(q, exts, countof(exts)))
     return false;
-  if (ext & EXT_VFPV4)
-    halfFromDouble = false;
+  halfFromDouble = !(ext & EXT_VFPV4) || (ext & (EXT_FPV8 | EXT_FP16));
   if ((ext & EXT_NEON) && !hadNeon) {
     vec.bytes = 16;
     vec.avg = vec.shiftBy = vec.reverse = vec.bswap = true;
@@ -218,7 +219,7 @@ bool ARM32::enableExt(ExtQuery q) {
     vec.splatLocal = true;
     for (u32 k = 0; k < 3; k++)
       vec.caps[k] = VC_INT | VC_MUL | VC_ROT | VC_CMP | VC_LT | VC_LTU | VC_USAT | VC_ABS | VC_SMIN | VC_UMIN | (k ? (u32)VC_WIDEN : 0u);
-    vec.caps[4] = VC_FADD | VC_FMUL | VC_LOGIC | VC_CMP | VC_LT | VC_FMIN | VC_CVT | VC_FTOI;
+    vec.caps[4] = VC_FADD | VC_FMUL | VC_LOGIC | VC_CMP | VC_LT | VC_FMIN | VC_RED | VC_CVT | VC_FTOI;
     vec.flushes = true;
     for (u32 r = Q8; r < Q0 + 16; r++) {
       ri.cls[r] = RC_VEC;
@@ -232,6 +233,14 @@ bool ARM32::enableExt(ExtQuery q) {
     ri.scratch[RC_VEC][1] = Q0 + 15;
     ri.scratchFree[RC_VEC] = 3;
     setRange(ri.localRegs, Q8, Q0 + 13);
+  }
+  if (ext & EXT_NEON) {
+    if (ext & EXT_DOTPROD)
+      vec.dot4 = VecUnit::U8U8;
+    if (ext & (EXT_VFPV4 | EXT_FP16))
+      vec.caps[4] |= VC_FMA | VC_HALF;
+    if (ext & EXT_FP16)
+      vec.caps[6] = VC_FADD | VC_FMUL | VC_FMA | VC_FMIN | VC_RED | VC_LOGIC | VC_CMP | VC_LT;
   }
   return true;
 }
@@ -436,6 +445,9 @@ static u32 predCost(const MInst& m) {
   case VSUB:
   case VMUL:
   case VFMA:
+  case VFMS:
+  case VFNMS:
+  case VFNMA:
   case VMLA:
   case VMLS:
   case VNMLS:
@@ -469,6 +481,9 @@ static bool purePredOp(const MInst& m) {
   case BFI:
   case BFC:
   case VFMA:
+  case VFMS:
+  case VFNMS:
+  case VFNMA:
   case VMLA:
   case VMLS:
   case VNMLS: return false;
@@ -1177,12 +1192,12 @@ struct A32Emitter : Emitter {
   }
   void movw(u32 d, u32 v, u32 cond = AL) { w(cond, 0x03000000 | (v >> 12 & 15) << 16 | d << 12 | (v & 0xfff)); }
   void movt(u32 d, u32 v, u32 cond = AL) { w(cond, 0x03400000 | (v >> 28) << 16 | d << 12 | (v >> 16 & 0xfff)); }
-  // VFP data processing of singles or doubles
-  RIVR_NOINLINE void vdp(u32 sbits, bool dbl, u32 d, u32 n, u32 m, u32 cond = AL) {
-    if (dbl)
+  // VFP data processing: prec 0 single (0xA00), 1 double (0xB00), 2 half (0x900)
+  RIVR_NOINLINE void vdp(u32 sbits, u32 prec, u32 d, u32 n, u32 m, u32 cond = AL) {
+    if (prec == 1)
       w(cond, sbits | 0x100 | dd(d) | dn(n) | dm(m));
     else
-      w(cond, sbits | sd(d) | sn(n) | sm(m));
+      w(cond, (prec == 2 ? sbits - 0x100 : sbits) | sd(d) | sn(n) | sm(m));
   }
   // NEON of q registers (Q set), unconditional (ARM DDI 0406C, A7.4)
   RIVR_NOINLINE void nq(u32 bits, u32 d, u32 n, u32 m) { b32(bits | 0x40 | dd(qLow(d)) | dn(qLow(n)) | dm(qLow(m))); }
@@ -1200,11 +1215,11 @@ struct A32Emitter : Emitter {
     // condition (ARM DDI 0487, F6.1: VRINTZ, VRINTA and the others)
     if (m.op == VRINT) {
       static const u32 dir[] = {0, 0x0EBB0A40, 0x0EBA0A40, 0x0EB80A40, 0x0EB90A40};
-      u32 mode = (u32)m.imm >> 1;
+      u32 mode = (u32)m.imm >> 2, prec = (u32)m.imm & 3;
       if (mode == FR_TRUNC)
-        vdp(0x0EB60AC0, m.imm & 1, d, D0, a, cc);
+        vdp(0x0EB60AC0, prec, d, D0, a, cc);
       else
-        vdp(dir[mode], m.imm & 1, d, D0, a, 15);
+        vdp(dir[mode], prec, d, D0, a, 15);
       return;
     }
     if (m.op < OP_COUNT && ops[m.op].fmt) {
@@ -1213,9 +1228,10 @@ struct A32Emitter : Emitter {
       case EF_MUL: w(cc, base | d << 16 | b << 8 | a); break;
       case EF_UN: w(cc, base | d << 12 | a); break;
       case EF_XA: w(cc, base | d << 12 | a << 16 | b); break;
-      case EF_VDP: vdp(base, m.imm, d, a, b, cc); break;
-      case EF_VDP1: vdp(base, m.imm, d, D0, a, cc); break;
+      case EF_VDP: vdp(base, (u32)m.imm, d, a, b, cc); break;
+      case EF_VDP1: vdp(base, (u32)m.imm, d, D0, a, cc); break;
       case EF_NQ: nq(base, d, a, b); break;
+      case EF_NFQ: nq(base | (u32)(m.imm == 1) << 20, d, a, b); break;
       case EF_NQ_SZ: nq(base | (u32)m.imm << 20, d, a, b); break;
       case EF_NQ1: nq(base, d, Q0, a); break;
       case EF_NQ1_SZ: nq(base | (u32)m.imm << 18, d, Q0, a); break;
@@ -1239,8 +1255,7 @@ struct A32Emitter : Emitter {
         memH(base, st ? a : d, st ? d : a, m, cc);
         break;
       }
-      case EF_SS: w(cc, base | sd(d) | sm(a)); break;
-      case EF_NQ_N: b32(base | (u32)m.imm << 18 | dd(qLow(d)) | dm(qLow(a))); break;
+      case EF_NQ_N: b32(base | (u32)m.imm << 18 | dd(qLow(d) + (m.aux & 1)) | dm(qLow(a))); break;
       case EF_CARRYR: dpr(base & 15, d, a, b, (u32)m.imm, AL, base >> 4); break;
       case EF_CARRYI: dpi(base & 15, d, a, (u32)armImm((u32)m.imm), AL, base >> 4); break;
       case EF_NSH:
@@ -1248,12 +1263,17 @@ struct A32Emitter : Emitter {
         break;
       case EF_CMPI: dpi(base, 0, d, (u32)armImm((u32)m.imm), AL, 1); break;
       case EF_VCVT: {
-        bool dstD = m.op == VCVTDS || (m.op == VCVTFI && (m.imm & 1));
-        bool srcD = m.op == VCVTSD || (m.op == VCVTIF && (m.imm & 1));
-        u32 extra = m.op == VCVTFI   ? ((m.imm & 1 ? 0x100u : 0u) | (m.imm & 2 ? 0u : 0x80u))
-                    : m.op == VCVTIF ? ((m.imm & 1 ? 0x100u : 0u) | (m.imm & 2 ? 0u : 0x10000u))
+        u32 prec = (u32)m.imm & 3;
+        bool dstD = m.op == VCVTDS || ((m.op == VCVTSH || m.op == VCVTFI) && prec == 1);
+        bool srcD = m.op == VCVTSD || ((m.op == VCVTHS || m.op == VCVTIF) && prec == 1);
+        u32 b2 = base;
+        if (m.op != VCVTDS && m.op != VCVTSD)
+          b2 = prec == 1 ? base | 0x100u : prec == 2 ? base - 0x100u
+                                                     : base;
+        u32 extra = m.op == VCVTFI   ? ((m.imm & 4) ? 0u : 0x80u)
+                    : m.op == VCVTIF ? ((m.imm & 4) ? 0u : 0x10000u)
                                      : 0u;
-        w(cc, base | extra | (dstD ? dd(d) : sd(d)) | (srcD ? dm(a) : sm(a)));
+        w(cc, b2 | extra | (dstD ? dd(d) : sd(d)) | (srcD ? dm(a) : sm(a)));
         break;
       }
       case EF_RAW: w(AL, base); break;
@@ -1293,18 +1313,18 @@ struct A32Emitter : Emitter {
       break;
     }
     case VCMP:
-      vdp(0x0EB40A40, m.imm, d, D0, a);
+      vdp(0x0EB40A40, (u32)m.imm, d, D0, a);
       w(AL, 0x0EF1FA10);  // vmrs APSR_nzcv, fpscr
       break;
     case VMOVSR: w(cc, 0x0E000A10 | sn(d) | a << 12); break;
     case VMOVRS: w(cc, 0x0E100A10 | sn(a) | d << 12); break;
     case VMOVDRR: w(cc, 0x0C400B10 | b << 16 | a << 12 | dm(d)); break;
     case VMOVI: {
-      u32 e = (u32)m.imm & 0xff;
-      if (m.imm & 0x100)
+      u32 e = (u32)m.imm & 0xff, prec = (u32)m.imm >> 8;
+      if (prec == 1)
         w(cc, 0x0EB00B00 | dd(d) | (e >> 4) << 16 | (e & 15));
       else
-        w(cc, 0x0EB00A00 | sd(d) | (e >> 4) << 16 | (e & 15));
+        w(cc, (prec == 2 ? 0x0EB00900 : 0x0EB00A00) | sd(d) | (e >> 4) << 16 | (e & 15));
       break;
     }
     // ldrex/strex loops between barriers: dmb ish, ARMv6's CP15 c7, c10, 5 of a zero
@@ -1350,8 +1370,11 @@ struct A32Emitter : Emitter {
       break;
     }
     // B:E 10 bytes, 01 halves, 00 words
+    case NMOVI0: b32(0xF2800050 | dd(qLow(d))); break;
     case NDUP: w(AL, 0x0EA00B10 | (m.imm == 0) << 22 | (m.imm == 1) << 5 | dn(qLow(d)) | a << 12); break;
-    case NDUPS: b32(0xF3B40C40 | dd(qLow(d)) | dm(a)); break;
+    case NDUPS: b32((m.imm == 1 ? 0xF3B20C40u : 0xF3B40C40u) | (isSOdd(a) ? 0x80000u : 0u) | dd(qLow(d)) | dm(dOf(a))); break;
+    case NFADDF: b32((0xF2000D00u | (u32)(m.imm == 1) << 20) | dd(d) | dn(qLow(a)) | dm(qLow(a) + 1)); break;
+    case NFPADD: b32((0xF3000D00u | (u32)(m.imm == 1) << 20) | dd(d) | dn(a) | dm(a)); break;
     // two d registers (type 1010), one (0111), or lane 0 of 32 bits
     case NLD1:
     case NST1: {

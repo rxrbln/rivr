@@ -80,6 +80,7 @@ inline MInst mC(u16 op, u32 a, u32 b) {
 
 struct SH4 : Target {
   SH4();
+  bool enableExt(ExtQuery q) override;
   void isel(IRModule& m, IRFunc& f, MFunc& mf) override;
   void operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber) override;
   void schedInfo(const MInst& m, SchedInfo& s) override;

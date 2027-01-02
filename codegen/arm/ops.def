@@ -39,6 +39,16 @@ OP(REVW,       "revw",       scOp(OC_ALU),        EF_RD_RN,       0x5AC00800)
 OP(REV16W,     "rev16w",     scOp(OC_ALU),        EF_RD_RN,       0x5AC00400)  // rd, rn: bytes of 64, 32 and each 16 bits reversed
 OP(RBIT,       "rbit",       scOp(OC_ALU),        EF_RD_RN_SF,    0xDAC00000)
 OP(CLZ,        "clz",        scOp(OC_ALU),        EF_RD_RN_SF,    0xDAC01000)  // rd, rn: bits reversed, leading zeros
+OP(CNT,        "cnt",        scOp(OC_ALU),        EF_RD_RN_SF,    0xDAC01C00)  // FEAT_CSSC: scalar popcount in GPR
+OP(ABS,        "abs",        scOp(OC_ALU),        EF_RD_RN_SF,    0xDAC02000)  // FEAT_CSSC: scalar integer abs
+OP(SMAX,       "smax",       scOp(OC_ALU),        EF_RD_RN_RM_SF, 0x9AC06000)
+OP(UMAX,       "umax",       scOp(OC_ALU),        EF_RD_RN_RM_SF, 0x9AC06400)
+OP(SMIN,       "smin",       scOp(OC_ALU),        EF_RD_RN_RM_SF, 0x9AC06800)
+OP(UMIN,       "umin",       scOp(OC_ALU),        EF_RD_RN_RM_SF, 0x9AC06C00)  // FEAT_CSSC: scalar integer min/max
+OP(SMAXI,      "smaxi",      scOp(OC_ALU),        EF_MMI,         0x91C00000)
+OP(UMAXI,      "umaxi",      scOp(OC_ALU),        EF_MMI,         0x91C40000)
+OP(SMINI,      "smini",      scOp(OC_ALU),        EF_MMI,         0x91C80000)
+OP(UMINI,      "umini",      scOp(OC_ALU),        EF_MMI,         0x91CC0000)  // FEAT_CSSC: immediate min/max (imm8)
 OP(CRC32,      "crc32",      scOp(OC_MUL))  // rd, rn, rm; aux: sz (0 B, 1 H, 2 W, 3 X) | (C << 2: 0 IEEE, 1 Castagnoli)
 OP(ADDLSL,     "addlsl",     0,                   EF_ALU,         0x8B000000)  // rd, rn, rm, imm: rd = rn + (rm << imm)
 OP(MADD,       "madd",       0,                   EF_MADD,        0x9B000000)
@@ -171,6 +181,7 @@ OP(VTRN2,      "trn2.v",     scOp(OC_VALU),       EF_RD_RN_RM_SZ, 0x4E006800)
 OP(VUZP1,      "uzp1.v",     scOp(OC_VALU),       EF_RD_RN_RM_SZ, 0x4E001800)
 OP(VUZP2,      "uzp2.v",     scOp(OC_VALU),       EF_RD_RN_RM_SZ, 0x4E005800)  // d, n, m: the odd elements of n:m (imm = log2 lane bytes)
 OP(VUDOT,      "udot.v",     scOp(OC_VMUL),       EF_R320,        0x6E809400)  // d, d, n, m: four unsigned byte products per word
+OP(VUSDOT,     "usdot.v",    scOp(OC_VMUL),       EF_R320,        0x4E809C00)  // FEAT_I8MM: d, d, n (u8), m (i8)
 OP(VUADALP,    "uadalp.v",   scOp(OC_VALU),       EF_R20,         0x6E206800)  // d, d, n: each halfword plus a pair of bytes
 OP(VUABAL,     "uabal.v",    scOp(OC_VALU),       EF_R320,        0x2E205000)  // d, d, n, m: halfwords plus the low bytes' absolute differences
 OP(VUABAL2,    "uabal2.v",   scOp(OC_VALU),       EF_R320,        0x6E205000)  // the high bytes'
@@ -243,8 +254,8 @@ OP(ZFCVTSD,    "fcvt.zsd",   scOp(OC_VFP, 2, 0),  EF_RD_RN_SZ,    0x65CBA000)
 OP(ZFCVTDS,    "fcvt.zds",   scOp(OC_VFP, 2, 0),  EF_RD_RN_SZ,    0x65CAA000)
 OP(ZFCVTHS,    "fcvt.zhs",   scOp(OC_VFP, 2, 0),  EF_RD_RN_SZ,    0x6589A000)
 OP(ZFCVTSH,    "fcvt.zsh",   scOp(OC_VFP, 2, 0),  EF_RD_RN_SZ,    0x6588A000)  // d, n under p0: f32 to f64 and back, f16 to f32 and back (the low part of the lanes)
-OP(ZFMIN,      "fmin.z",     0,                   EF_RD_R2_SZ,    0x65078000)
-OP(ZFMAX,      "fmax.z",     0,                   EF_RD_R2_SZ,    0x65068000)  // d, d, m under p0, after movprfx d, n
+OP(ZFMIN,      "fmin.z",     0,                   EF_RD_R2_SZ,    0x65058000)
+OP(ZFMAX,      "fmax.z",     0,                   EF_RD_R2_SZ,    0x65048000)  // d, d, m under p0 (fminnm/fmaxnm), after movprfx d, n
 OP(ZFCMEQ,     "fcmeq.z",    scOp(OC_VALU, 2, 5), EF_ZCMP,        0x65006001)
 OP(ZFCMGT,     "fcmgt.z",    scOp(OC_VALU, 2, 5), EF_ZCMP,        0x65004011)
 OP(ZFCMGE,     "fcmge.z",    scOp(OC_VALU, 2, 5), EF_ZCMP,        0x65004001)  // d, n, m: float lanes compared as masks (through p1, like ZCMPEQ)
@@ -253,6 +264,7 @@ OP(ZURHADD,    "urhadd.z",   0,                   EF_RD_R2_SZ,    0x44158000)
 OP(ZSMULH,     "smulh.z",    0,                   EF_RD_R2_SZ,    0x04120000)
 OP(ZUMULH,     "umulh.z",    0,                   EF_RD_R2_SZ,    0x04130000)  // d, d, m under p0, after movprfx d, n (urhadd: SVE2; umulh: the high halves)
 OP(ZUDOT,      "udot.z",     scOp(OC_VMUL),       EF_R320,        0x44800400)  // d, d, n, m: four unsigned byte products per word (udot)
+OP(ZUSDOT,     "usdot.z",    scOp(OC_VMUL),       EF_R320,        0x44807800)  // FEAT_I8MM: d, d, n (u8), m (i8)
 OP(VSSHL,      "sshl.v",     scOp(OC_VALU),       EF_RD_RN_RM_SZ, 0x4E204400)
 OP(VUSHL,      "ushl.v",     scOp(OC_VALU),       EF_RD_RN_RM_SZ, 0x6E204400)  // d, n, m: lanes shifted by signed counts, right by negative ones
 OP(ZLSLR,      "lsl.zr",     0,                   EF_RD_R2_SZ,    0x04138000)
@@ -265,6 +277,7 @@ OP(ZLSL,       "lsl.z",      scOp(OC_VALU),       EF_ZSH,         0x04209C00)
 OP(ZLSR,       "lsr.z",      scOp(OC_VALU),       EF_ZSH,         0x04209400)
 OP(ZASR,       "asr.z",      scOp(OC_VALU),       EF_ZSH,         0x04209000)  // d, n; imm = count, aux = lane bits
 OP(ZDUPR,      "dup.z",      scOp(OC_VALU),       EF_RD_RN_SZ,    0x05203800, OF_INV)
+OP(ZDUPZ,      "dup.z0",     scOp(OC_VALU),       EF_RD_SZ,       0x2538C000, OF_INV)  // d = 0 (dup zd.T, #0)
 OP(ZDUPE,      "dup.ze",     scOp(OC_VALU),       0,              0,          OF_INV)  // d from a general register / element 0 of n
 // lane masks and first-faulting loads, p1 a scratch predicate
 OP(ZCMPEQ,     "cmpeq.z",    scOp(OC_VALU, 2, 5), EF_ZCMP,        0x2400A001)  // d, n, m: cmpeq p1, then d = p1 lanes all ones
@@ -307,7 +320,7 @@ OP(VSTSEGL,    "stsegl.v",   0,                   0,              0,          OF
 OP(ZLDSEG,     "ldseg.z",    0,                   0,              0,          OF_IMP)
 OP(ZSTSEG,     "stseg.z",    0,                   0,              0,          OF_IMP)
 OP(ZUNPK,      "unpk.z",     scOp(OC_VALU),       EF_ZUNPK,       0x05323800)  // d, n: uunpklo/sunpklo (aux 1) to lanes of imm = log2 bytes
-OP(ZUZP1,      "uzp1.z",     scOp(OC_VALU),       EF_ZUNPK,       0x05206800)  // d, n: uzp1 d, n, n to lanes of imm = log2 bytes (the even halves)
+OP(ZUZP1,      "uzp1.z",     scOp(OC_VALU),       EF_RD_RN_RM_SZ, 0x05206800)  // d, n, m: uzp1 d, n, m to lanes of imm = log2 bytes (the even halves)
 OP(VFMLA,      "fmla.v",     scOp(OC_VFP))  // d, d, n, m: d += n * m, imm >> 4 = 1 negates the product (fmls)
 OP(VFMLAE,     "fmla.ve",    scOp(OC_VFP))  // m a scalar: element 0 of its register
 OP(VFMULE,     "fmul.ve",    scOp(OC_VFP))  // d, n, m

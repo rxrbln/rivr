@@ -53,8 +53,10 @@ SH4::SH4() {
   maxAlign = 4;  // gcc's sh4: doubles and long longs are 4-byte aligned
   // no division (div1 steps are the helpers' job), rotates by one bit only,
   // no misaligned accesses, single precision fmac only; word pairs carry in
-  // T (addc, subc)
-  features = FT_ATOMIC | FT_ATOMIC_NARROW | FT_MUL | FT_BSWAP | FT_SELECT | FT_FSQRT | FT_FMAF | FT_FMOVE | FT_INDEXED | FT_FDIV | FT_CARRY;
+  // T (addc, subc); 32-byte operand cache lines (SH-4 Hardware Manual, 4.2)
+  prefetchLine = 32;
+  prefetchAhead = 128;
+  features = FT_ATOMIC | FT_ATOMIC_NARROW | FT_MUL | FT_MULHS | FT_BSWAP | FT_SELECT | FT_FSQRT | FT_FMAF | FT_FMOVE | FT_INDEXED | FT_FDIV | FT_CARRY | FT_PREFETCH_OP;
   // @(r0, rn), @(disp4 * size, rn) (bytes: 0-15)
   addr.index(1);
   addr.dispLo = 0;
@@ -102,6 +104,13 @@ SH4::SH4() {
   }
   static constexpr ImpOpBits imp = ops;
   impOpBits = imp.w;
+}
+
+bool SH4::enableExt(ExtQuery q) {
+  static constexpr ExtEntry exts[] = {
+      {"prefetch", 1, FT_PREFETCH},
+  };
+  return enableExtTable(q, exts, countof(exts));
 }
 
 // an access without a displacement for r0: indexed, at @Rn or mov.l's
@@ -1016,6 +1025,10 @@ struct ShEmitter : Emitter {
       h(0x0007 | b << 8 | a << 4);
       h(0x001A | d << 8);
       break;
+    case MULHS:
+      h(0x300D | b << 8 | a << 4);
+      h(0x000A | d << 8);
+      break;
     case MULHU:
       h(0x3005 | b << 8 | a << 4);
       h(0x000A | d << 8);
@@ -1328,6 +1341,7 @@ struct ShEmitter : Emitter {
     case EXTUW:
     case SWAPB:
     case SWAPW:
+    case PREF:
     case PUSH:
     case POP:
     case FPUSH:

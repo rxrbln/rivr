@@ -21,7 +21,8 @@ OP(EXTUW,      "extu.w",     scOp(OC_ALU),         EF_UN,   0x600D)  // d, a
 OP(SWAPB,      "swap.b",     scOp(OC_ALU),         EF_UN,   0x6008)
 OP(SWAPW,      "swap.w",     scOp(OC_ALU),         EF_UN,   0x6009)  // d, a: the low bytes, the halves exchanged
 OP(MUL,        "mul.l",      scOp(OC_MUL))
-OP(MULHU,      "dmulu.l",    scOp(OC_MUL))  // d, a, b: mul.l and sts macl, dmulu.l and sts mach
+OP(MULHS,      "dmuls.l",    scOp(OC_MUL))
+OP(MULHU,      "dmulu.l",    scOp(OC_MUL))  // d, a, b: mul.l and sts macl, dmuls/dmulu.l and sts mach
 OP(SHLI,       "shll",       scOp(OC_SHIFT, 0, 1), 0,       0,                  OF_IMP)
 OP(SHRLI,      "shlr",       scOp(OC_SHIFT, 0, 1), 0,       0,                  OF_IMP)
 OP(SHRAI,      "shar",       scOp(OC_SHIFT, 0, 1), 0,       0,                  OF_IMP)  // d, d, imm 1..31
@@ -52,6 +53,7 @@ OP(LDUW,       "movu.w",     0,                    0,       0,                  
 OP(STB,        "mov.b",      0,                    0,       0,                  OF_IMP)
 OP(STW,        "mov.w",      0,                    0,       0,                  OF_IMP)
 OP(STL,        "mov.l",      0,                    0,       0,                  OF_IMP)  // base, value [, index]
+OP(PREF,       "pref",       scOp(OC_LOAD),        EF_D8,   0x0083)  // base: pref @rn
 OP(FLDS,       "fmov.s",     0,                    0,       0,                  OF_IMP)
 OP(FLDD,       "fmov.d",     0,                    0,       0,                  OF_IMP)
 OP(FSTS,       "fmov.s",     0,                    0,       0,                  OF_IMP)

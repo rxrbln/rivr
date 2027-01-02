@@ -24,7 +24,14 @@ enum EncFmt : u8 { EF_R = 1,
                    EF_F1,
                    EF_SPEC3,
                    EF_MTC,
-                   EF_MFC };
+                   EF_MFC,
+                   EF_V3R,
+                   EF_VVEC,
+                   EF_VBIT,
+                   EF_V3RF,
+                   EF_V2RF,
+                   EF_VELM,
+                   EF_V2R };
 static constexpr OpRow<u16> ops[OP_COUNT + 1] = {
 #define OP(op, name, ...) {__VA_ARGS__},
 #include "codegen/mips/ops.def"
@@ -157,12 +164,15 @@ MIPS::MIPS(bool be, bool n64, bool krnl) : w64(n64), krnl(krnl) {
 
 // MIPS32r1/r2 and MIPS64r1/r2: r1 adds 3-register mul, clz, conditional moves
 // and hardware FPU interlocks; r2 adds rotates, byte swaps, seb/seh, ext/ins,
-// FP madd and indexed FP loads; pref enables -O3 prefetching
+// FP madd and indexed FP loads; msa adds the 128-bit SIMD module (w0-w31
+// aliased onto f0-f31); pref enables -O3 prefetching
 bool MIPS::enableExt(ExtQuery q) {
+  bool hadMsa = ext & EXT_MSA;
   static constexpr ExtEntry exts[] = {
       {"pref", 0, FT_PREFETCH},
       {"r1", EXT_R1, FT_SELECT | FT_FSELECT | FT_FMINMAX | FT_CLZ | FT_COUNT32},
       {"r2", EXT_R1 | EXT_R2, FT_ROT32 | FT_BSWAP | FT_SELECT | FT_FSELECT | FT_FMINMAX | FT_CLZ | FT_COUNT32 | FT_MADD | FT_INDEXED},
+      {"msa", EXT_MSA, FT_VEC},
   };
   if (!enableExtTable(q, exts, countof(exts)))
     return false;
@@ -176,6 +186,52 @@ bool MIPS::enableExt(ExtQuery q) {
   } else if (ext & EXT_R1) {
     mulDigits = 2;
     elfFlags = (elfFlags & 0x0fffffff) | (w64 ? 0x60000000u : 0x50000000u);  // EF_MIPS_ARCH_64, 32
+  }
+  if ((ext & EXT_MSA) && !hadMsa) {
+    if (!(ext & EXT_R2))
+      elfFlags = (elfFlags & 0x0fffffff) | (w64 ? 0x80000000u : 0x70000000u);  // EF_MIPS_ARCH_64R2, 32R2
+    if (!w64)
+      elfFlags |= 0x400u;  // EF_MIPS_NAN2008: MIPS32 MSA (P5600, r5+) requires IEEE 754-2008 NaN
+    vec.bytes = 16;
+    vec.regs = 30;
+    vec.splatLocal = vec.splatLane = true;
+    vec.avg = vec.reverse = vec.bswap = vec.shiftBy = vec.unpack = vec.sad = vec.dotw = vec.slp = true;
+    vec.abd = 1 | 2 | 4;
+    vec.accw = 2;
+    vec.perm = 16;
+    vec.zip[0] = vec.zip[1] = 1 | 2 | 4 | 8;
+    vec.lanes = 16;
+    vec.ownLanes = bigEndian;
+    vec.casts = !bigEndian;
+    vec.shiftVar[0] = vec.shiftVar[1] = (u8)(1 | 2 | 4 | (w64 ? 8 : 0));
+    vec.own16 = O16_ZIP | O16_PERM | O16_SHUFFLE | O16_SELECT | (w64 && !bigEndian ? (u16)O16_LANES : 0u);
+    u32 nInt = w64 ? 4u : 3u;
+    for (u32 k = 0; k < nInt; k++)
+      vec.caps[k] = VC_INT | VC_MUL | VC_CMP | VC_LT | VC_LTU | VC_SMIN | VC_UMIN | VC_USAT | VC_ABS | VC_RED | VC_EXTRACT |
+                    (k + 1 < nInt ? (u32)VC_NARROW : 0u);
+    vec.caps[4] = VC_FLOAT | VC_FSQRT | VC_FMA | VC_FMIN | VC_RED | VC_LOGIC | VC_CMP | VC_LT | VC_CVT | VC_FTOI;
+    vec.caps[5] = VC_FLOAT | VC_FSQRT | VC_FMA | VC_FMIN | VC_RED | VC_LOGIC | VC_CMP | VC_LT | (w64 ? (u32)(VC_CVT | VC_FTOI) : 0u);
+    // w0-w31 alias f0-f31 (FR=1): callee-saved FPRs preserve only their low 64 bits
+    if (w64) {
+      static constexpr u8 n64v[] = {1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 20, 21, 0, 2, 19, 18, 17, 16, 15, 14, 13, 12,
+                                    24, 25, 26, 27, 28, 29, 30, 31};
+      for (u8 r : n64v)
+        ri.order[RC_VEC].push(F0 + r);
+      setRange(ri.vecClobbered, F0 + 24, F0 + 31);
+      setScratch(RC_VEC, F0 + 22, F0 + 23, 3);
+    } else {
+      static constexpr u8 o32v[] = {1, 3, 5, 7, 9, 11, 13, 15, 17, 19, 21, 23, 25, 27, 29, 31,
+                                    2, 4, 6, 8, 10, 14, 12, 0, 20, 22, 24, 26, 28, 30};
+      for (u8 r : o32v) {
+        ri.allocatable.set(F0 + r);
+        ri.order[RC_VEC].push(F0 + r);
+      }
+      for (u32 r = 21; r < 32; r += 2)
+        ri.callerSaved.set(F0 + r);
+      for (u32 r = 20; r < 32; r += 2)
+        ri.vecClobbered.set(F0 + r);
+      setScratch(RC_VEC, F0 + 16, F0 + 18, 3);
+    }
   }
   return true;
 }
@@ -236,11 +292,20 @@ bool MIPS::invariant(const MInst& m) {
 }
 
 SpillForm MIPS::spillForm(u32, u8 cls) {
+  if (cls == RC_VEC)
+    return {V_LD, V_ST, SP, 3};
   if (cls == RC_FP)
     return {LDC1, SDC1, SP};
   return w64 ? SpillForm{LD, SD, SP} : SpillForm{LW, SW, SP};
 }
-bool MIPS::isCopy(const MInst& m, u32& d, u32& s) { return isCopyOp(m, d, s, P_MV, P_FMV); }
+bool MIPS::reloadCopy(u32 d, u32 s, MInst& m) {
+  if (m.op == V_LD && ri.cls[d] == RC_FP && ri.cls[s] == RC_FP) {
+    setI(m, V_MV, d, s, 0);
+    return true;
+  }
+  return false;
+}
+bool MIPS::isCopy(const MInst& m, u32& d, u32& s) { return isCopyOp(m, d, s, P_MV, P_FMV, V_MV); }
 
 // r0..r31 are 0..31, f0..f31 32..63, hi and lo 64 and 65 (as GCC)
 u32 MIPS::dwarfReg(u32 r) { return r >= F0 ? 32 + r - F0 : r == HI || r == LO ? 64 + r - HI
@@ -264,10 +329,10 @@ void MIPS::finalize(MFunc& f) {
     emitStandardFrame(f, fr, StdFrameOps{ADDIU, SW, LW, SDC1, LDC1, SW, LW, P_RET, P_TAIL, SP, RA, true, P_J});
 }
 
-// an o32 double register is a pair: the even one holds the low word (the
-// second on big endian), the odd one the high word
+// an o32 double register is a pair (FR=0; FR=1 with MSA): the even one holds
+// the low word (the second on big endian), the odd one the high word
 void MIPS::savedCfi(Vec<MInst>& out, u32 r, u32 dw, i64 off, bool save) {
-  bool pair = !w64 && ri.cls[r] == RC_FP;
+  bool pair = !w64 && !(ext & EXT_MSA) && ri.cls[r] == RC_FP;
   Target::savedCfi(out, r, dw, off + (pair && bigEndian ? 4 : 0), save);
   if (pair) {
     pushCfi(out, P_NOP, dw + 1, off + (bigEndian ? 0 : 4), save);
@@ -290,7 +355,7 @@ u32 MIPS::hazard(const MInst* a, const MInst* b) { return hazardIn(nullptr, a, b
 u32 MIPS::hazardIn(const MFunc* f, const MInst* a, const MInst* b) {
   if ((!a || a->op == MFHI || a->op == MFLO) && (!b || hiloW(*b)))
     return 2;
-  if (w64 || (ext & EXT_R1))
+  if (w64 || (ext & (EXT_R1 | EXT_MSA)))
     return 0;
   if (!b)
     return a->op == MFC1 || a->op == MTC1 || a->op == FCMP ? 1 : 0;
@@ -362,6 +427,7 @@ static u32 cop1(u32 fmt, u32 ft, u32 fs, u32 fd, u32 fn) { return 0x11u << 26 | 
 // + fr; the indexed accesses have the base in fr, the index in ft
 static u32 cop1x(u32 fr, u32 ft, u32 fs, u32 fd, u32 fn) { return 0x13u << 26 | fr << 21 | ft << 16 | fs << 11 | fd << 6 | fn; }
 static bool fitsBranch(i64 d) { return d - 4 >= -131072 && d - 4 <= 131068; }
+static bool fitsVDisp(i64 off, u32 df) { return !(off & ((1 << df) - 1)) && fits10(off >> df); }
 
 namespace {
 struct MipsEmitter : Emitter {
@@ -375,18 +441,19 @@ struct MipsEmitter : Emitter {
   }
 
   bool isJump(const MInst& m) override { return m.op == P_J; }
-  bool isCondBr(const MInst& m) override { return m.op >= BEQ && m.op <= BC1F; }
-  // beq/bne, blez/bgtz, bltz/bgez, bc1t/bc1f are pairs
+  bool isCondBr(const MInst& m) override { return m.op >= BEQ && m.op <= VBNZ; }
+  // beq/bne, blez/bgtz, bltz/bgez, bc1t/bc1f, bz.df/bnz.df are pairs
   void invert(MInst& m) override { m.op = (u16)(BEQ + ((m.op - BEQ) ^ 1)); }
   u8 relax(const MInst& m, i64 d) override { return fitsBranch(d) ? 0 : 1; }
 
   // Delay slots: every transfer's, branches predicted taken from their
   // target by branch likely (the R10000 predicts it taken, a not taken one
-  // costs ~7 cycles; MIPS32/MIPS64 deprecate it, so not with r2, as GCC)
+  // costs ~7 cycles; MIPS32/MIPS64 deprecate it, so not with r2, as GCC;
+  // MSA branches have no likely form)
   bool xfer(const MInst& m) { return isJump(m) || isCondBr(m) || (m.op >= P_JR && m.op <= P_RET); }
   u8 delaySlot(const MInst& m) override {
     if (isCondBr(m))
-      return FILL_BEFORE | FILL_FALL | FILL_TARGET | (T.ext & EXT_R1 ? FILL_ALWAYS : FILL_TAKEN);
+      return FILL_BEFORE | FILL_FALL | FILL_TARGET | ((T.ext & (EXT_R1 | EXT_MSA)) || m.op >= VBZ ? FILL_ALWAYS : FILL_TAKEN);
     if (isJump(m))
       return FILL_BEFORE | FILL_TARGET;
     return xfer(m) ? FILL_BEFORE : 0;
@@ -408,10 +475,11 @@ struct MipsEmitter : Emitter {
     d.call = clob;
     d.load = row(m.op).sched & SC_LOAD;
     d.store = row(m.op).sched & SC_STORE;
-    d.slot = !d.barrier && m.op != P_NOP && !(m.flags & MF_DATA);
+    bool vmemBad = (m.op == V_LD || m.op == V_ST) && !fitsVDisp(m.imm, m.aux & 3);
+    d.slot = !d.barrier && m.op != P_NOP && m.op != VALL_SET && !vmemBad && !(m.flags & MF_DATA);
     // FPU arithmetic may trap; non-indexed, non-volatile loads from the frame cannot
     d.spec = d.slot && !d.store && !(m.flags & MF_VOL) && !(m.op >= FADD && m.op <= TRUNC) &&
-             (!d.load || (!m.index && m.r[1] == SP));
+             !(m.op >= V_FADD && m.op <= V_FTRUNC_U) && (!d.load || (!m.index && m.r[1] == SP));
   }
   void dsEarly(const MInst& m, Vec<u32>& uses, Vec<u32>& defs) override {
     if (isCondBr(m)) {
@@ -444,6 +512,13 @@ struct MipsEmitter : Emitter {
   bool dsAdjMem(MInst& m, u32 r, i64 d) override {
     if ((m.flags & MF_DATA) || m.index)
       return false;
+    if (m.op == V_LD || m.op == V_ST) {
+      u32 base = m.op == V_ST ? m.r[0] : m.r[1];
+      if (base != r || !fitsVDisp(m.imm + d, m.aux & 3) || (r == SP && m.imm + d < 0))
+        return false;
+      m.imm += d;
+      return true;
+    }
     u8 fmt = row(m.op).fmt;
     bool ld = fmt == EF_LD || fmt == EF_FLD, st = fmt == EF_ST || fmt == EF_FST;
     if (!ld && !st)
@@ -528,6 +603,23 @@ struct MipsEmitter : Emitter {
     addu(AT, AT, base);
     b32(itype(op, AT, rt, off));
   }
+  // MSA MI10 load/store: s10 scaled by 1 << df; out-of-range or unaligned offsets through AT
+  RIVR_NOINLINE void memV(bool st, u32 df, u32 wd, u32 base, const MInst& m) {
+    u32 op = (st ? 0x24u : 0x20u) | df;
+    i64 off = m.imm;
+    if (fitsVDisp(off, df)) {
+      b32(0x1eu << 26 | ((u32)(off >> df) & 0x3ffu) << 16 | base << 11 | wd << 6 | op);
+      return;
+    }
+    if (fits16(off)) {
+      b32(itype(w64 ? 25 : 9, base, AT, off));
+    } else {
+      b32(itype(15, 0, AT, (off + 0x8000) >> 16));
+      addu(AT, AT, base);
+      b32(itype(w64 ? 25 : 9, AT, AT, off));
+    }
+    b32(0x1eu << 26 | AT << 11 | wd << 6 | op);
+  }
   // c.cond.fmt a, b on FCC0
   void fcmp(const MInst& m, u32 a, u32 b) { b32(cop1(m.imm & 0x10 ? FMT_S : FMT_D, fpr(b), fpr(a), 0, 0x30 | (m.imm & 15))); }
   // a conditional branch by offset in words from its delay slot; likely:
@@ -543,6 +635,8 @@ struct MipsEmitter : Emitter {
     case BGEZ: b32(1u << 26 | a << 21 | (1 + 2 * l) << 16 | o); break;
     case BC1T: b32(0x11u << 26 | 8u << 21 | (1 + 2 * l) << 16 | o); break;
     case BC1F: b32(0x11u << 26 | 8u << 21 | (2 * l) << 16 | o); break;
+    case VBZ: b32(0x11u << 26 | (m.imm == 4 ? 0x0bu : 0x18u | (u32)(m.imm & 3)) << 21 | fpr(m.r[0]) << 16 | o); break;
+    case VBNZ: b32(0x11u << 26 | (m.imm == 4 ? 0x0fu : 0x1cu | (u32)(m.imm & 3)) << 21 | fpr(m.r[0]) << 16 | o); break;
     }
   }
 
@@ -569,6 +663,28 @@ struct MipsEmitter : Emitter {
       case EF_SPEC3: b32(31u << 26 | a << 16 | d << 11 | v); break;
       case EF_MTC: b32(0x11u << 26 | v << 21 | a << 16 | fpr(m.r[0]) << 11); break;
       case EF_MFC: b32(0x11u << 26 | v << 21 | d << 16 | fpr(m.r[1]) << 11); break;
+      case EF_V3R: b32(0x1eu << 26 | (v >> 8) << 23 | ((u32)im & 3) << 21 | fpr(m.r[2]) << 16 | fpr(m.r[1]) << 11 | fpr(m.r[0]) << 6 | (v & 0x3f)); break;
+      case EF_VVEC: b32(0x1eu << 26 | v << 21 | fpr(m.r[2]) << 16 | fpr(m.r[1]) << 11 | fpr(m.r[0]) << 6 | 0x1eu); break;
+      case EF_VBIT: {
+        static constexpr u32 bitDf[4] = {0x70, 0x60, 0x40, 0x00};
+        u32 df = m.aux & 3, amt = (u32)im & ((8u << df) - 1);
+        b32(0x1eu << 26 | v << 23 | (bitDf[df] | amt) << 16 | fpr(m.r[1]) << 11 | fpr(m.r[0]) << 6 | 0x09u);
+        break;
+      }
+      case EF_V3RF: b32(0x1eu << 26 | (v >> 8) << 22 | ((u32)im & 1) << 21 | fpr(m.r[2]) << 16 | fpr(m.r[1]) << 11 | fpr(m.r[0]) << 6 | (v & 0x3f)); break;
+      case EF_V2RF: b32(0x1eu << 26 | 0x19u << 21 | v << 17 | ((u32)im & 1) << 16 | fpr(m.r[1]) << 11 | fpr(m.r[0]) << 6 | 0x1eu); break;
+      case EF_VELM: {
+        static constexpr u32 elmDf[4] = {0x00, 0x20, 0x30, 0x38};
+        u32 df = m.aux & 3, idx = (u32)im & ((16u >> df) - 1);
+        u32 rd = (v & 16) ? d : fpr(m.r[0]), rs = (v & 32) ? a : fpr(m.r[1]);
+        b32(0x1eu << 26 | (v & 15) << 22 | (elmDf[df] | idx) << 16 | rs << 11 | rd << 6 | 0x19u);
+        break;
+      }
+      case EF_V2R: {
+        u32 rs = (v & 16) ? a : fpr(m.r[1]);
+        b32(0x1eu << 26 | 0x18u << 21 | (v & 7) << 18 | ((u32)im & 3) << 16 | rs << 11 | fpr(m.r[0]) << 6 | 0x1eu);
+        break;
+      }
       }
       return;
     }
@@ -617,7 +733,9 @@ struct MipsEmitter : Emitter {
     case BLTZ:
     case BGEZ:
     case BC1T:
-    case BC1F: {
+    case BC1F:
+    case VBZ:
+    case VBNZ: {
       i64 dd = dest(m) - here;
       if (reach == 0) {
         branch(m.op, m, (dd - 4) >> 2, m.ds & DS_ANNUL);
@@ -765,6 +883,18 @@ struct MipsEmitter : Emitter {
         b32(31u << 26 | a << 21 | d << 16 | (msb - 32) << 11 | (pos - 32) << 6 | 6);
       else
         b32(31u << 26 | a << 21 | d << 16 | (msb >= 32 ? (msb - 32) << 11 | pos << 6 | 5 : msb << 11 | pos << 6 | 7));
+      break;
+    }
+    case V_LD: memV(false, m.aux & 3, fpr(m.r[0]), a, m); break;
+    case V_ST: memV(true, m.aux & 3, fpr(m.r[1]), d, m); break;
+    case V_MV: b32(0x1eu << 26 | 2u << 22 | 0x3eu << 16 | fpr(m.r[1]) << 11 | fpr(m.r[0]) << 6 | 0x19u); break;
+    case V_LDI: b32(0x1eu << 26 | 6u << 23 | (m.aux & 3) << 21 | ((u32)im & 0x3ffu) << 11 | fpr(m.r[0]) << 6 | 0x07u); break;
+    case V_SHF: b32(0x1eu << 26 | (m.aux & 3) << 24 | ((u32)im & 0xffu) << 16 | fpr(m.r[1]) << 11 | fpr(m.r[0]) << 6 | 0x02u); break;
+    case VALL_SET: {
+      u32 df = m.aux & 3;
+      b32(0x11u << 26 | (0x1cu | df) << 21 | fpr(m.r[1]) << 16 | 2u);
+      b32(itype(9, 0, d, 1));
+      b32(itype(9, 0, d, 0));
       break;
     }
     case P_MV: b32(rtype(a, 0, d, 0, 0x25)); break;
@@ -952,7 +1082,7 @@ const char* MIPS::regName(u32 r, char* buf) {
 }
 
 u8 MIPS::symKind(u16 op) {
-  return stdSymKind(op, op == P_J || op == P_LAB || (op >= BEQ && op <= BC1F), P_CALL, P_TAIL, P_LAF, P_LA, op == P_TLS);
+  return stdSymKind(op, op == P_J || op == P_LAB || (op >= BEQ && op <= VBNZ), P_CALL, P_TAIL, P_LAF, P_LA, op == P_TLS);
 }
 
 }  // namespace mips

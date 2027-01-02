@@ -83,6 +83,10 @@ static const VecForm vecForms[] = {
     {::Op::Mul, VL_INT, VS_BIN, VMUL_VV},
     {::Op::MulHU, VL_INT, VS_BIN, VMULHU_VV},
     {::Op::MulHS, VL_INT, VS_BIN, VMULH_VV},
+    {::Op::MulHRS, VL_16, VS_BIN, VSMUL_VV},
+    {::Op::UAvg, VL_8 | VL_16, VS_BIN, VAADDU_VV},
+    {::Op::Clmul, VL_64, VS_BIN, VCLMUL_VV},
+    {::Op::ClmulH, VL_64, VS_BIN, VCLMULH_VV},
     {::Op::Not, VL_INT | VL_FLOAT | VL_F16, VS_IMM, VXOR_VI, -1},
     {::Op::Neg, VL_INT, VS_IMM, VRSUB_VI, 0},
     {::Op::Shl, VL_INT, VS_SHIFT, VSLL_VI},
@@ -91,6 +95,11 @@ static const VecForm vecForms[] = {
     {::Op::RotL, VL_INT, VS_ROTR, VROR_VI},
     {::Op::RotR, VL_INT, VS_ROTR, VROR_VI},
     {::Op::Bswap, VL_16 | VL_32 | VL_64, VS_UN, VREV8_V},
+    {::Op::BitRev, VL_8, VS_UN, VBREV8_V},
+    {::Op::BitRev, VL_16 | VL_32 | VL_64, VS_UN, VBREV_V},
+    {::Op::Clz, VL_INT, VS_UN, VCLZ_V},
+    {::Op::Ctz, VL_INT, VS_UN, VCTZ_V},
+    {::Op::Popcnt, VL_INT, VS_UN, VCPOP_V},
     {::Op::FAdd, VL_FLOAT | VL_F16, VS_BIN, VFADD_VV},
     {::Op::FSub, VL_FLOAT | VL_F16, VS_BIN, VFSUB_VV},
     {::Op::FMul, VL_FLOAT | VL_F16, VS_BIN, VFMUL_VV},
@@ -119,6 +128,12 @@ static const VxForm vxForms[] = {
     {::Op::Or, VOR_VX, 0, VOR_VI, true, false},
     {::Op::Xor, VXOR_VX, 0, VXOR_VI, true, false},
     {::Op::Mul, VMUL_VX, 0, 0, true, false},
+    {::Op::MulHU, VMULHU_VX, 0, 0, true, false},
+    {::Op::MulHS, VMULH_VX, 0, 0, true, false},
+    {::Op::MulHRS, VSMUL_VX, 0, 0, true, false},
+    {::Op::UAvg, VAADDU_VX, 0, 0, true, false},
+    {::Op::Clmul, VCLMUL_VX, 0, 0, true, false},
+    {::Op::ClmulH, VCLMULH_VX, 0, 0, true, false},
     {::Op::Shl, VSLL_VX, 0, 0, false, false},
     {::Op::ShrL, VSRL_VX, 0, 0, false, false},
     {::Op::ShrA, VSRA_VX, 0, 0, false, false},
@@ -129,6 +144,15 @@ static const VxForm vxForms[] = {
     {::Op::FMin, VFMIN_VF, 0, 0, true, true},
     {::Op::FMax, VFMAX_VF, 0, 0, true, true},
 };
+
+static bool vecNotFused(Inst* n, u32 exts) {
+  if (!(exts & EXT_ZVBB) || n->op != ::Op::Not || !isVecTy(n->ty) || irRealUsers(n) != 1)
+    return false;
+  Inst* u = irSoleUser(n);
+  if (!u || u->op != ::Op::And || u->bb != n->bb)
+    return false;
+  return u->args[1] == n || u->args[0]->op != ::Op::Not;
+}
 
 RIVR_NOINLINE static bool splatFolded(Inst* s) {
   auto isSplat = [](Inst* x) { return x->op == ::Op::VSplat; };
@@ -358,8 +382,7 @@ struct Sel : ISel {
           }
         }
       }
-      // RVV 1.0 widening add/sub when both operands are narrow loads whose real
-      // users are all widening adds/subs in the same block
+      // RVV 1.0 widening add/sub: 1/2 (.vv, both narrow), 3/4 (.wv, args[1] narrow), 5/6 (.wv, args[0] narrow)
       if (!xthead()) {
         Vec<Inst*> cands;
         for (Block* b : f.blocks) {
@@ -369,9 +392,18 @@ struct Sel : ISel {
               continue;
             u32 hb = laneBytes(i->ty) / 2;
             Inst *la = i->args[0], *lb = i->args[1];
-            if (narrowLoad(la, hb) && narrowLoad(lb, hb) && la->bb == b && lb->bb == b && la->sign == lb->sign &&
-                !vloadNarrow[la->id] && !vloadNarrow[lb->id]) {
-              vwidenAdd[i->id] = la->sign ? 2 : 1;
+            bool na = narrowLoad(la, hb) && la->bb == b && !vloadNarrow[la->id];
+            bool nb = narrowLoad(lb, hb) && lb->bb == b && !vloadNarrow[lb->id];
+            if (na && nb) {
+              if (la->sign == lb->sign) {
+                vwidenAdd[i->id] = la->sign ? 2 : 1;
+                cands.push(i);
+              }
+            } else if (nb && !na && !splat(la)) {
+              vwidenAdd[i->id] = lb->sign ? 4 : 3;
+              cands.push(i);
+            } else if (na && !nb && i->op == ::Op::Add && !splat(lb)) {
+              vwidenAdd[i->id] = la->sign ? 6 : 5;
               cands.push(i);
             }
           }
@@ -385,17 +417,24 @@ struct Sel : ISel {
         for (bool ch = true; ch;) {
           ch = false;
           for (Inst* i : cands) {
-            if (vwidenAdd[i->id] && (!allWiden(i->args[0]) || !allWiden(i->args[1]))) {
+            u8 k = vwidenAdd[i->id];
+            if (!k)
+              continue;
+            bool ok = k <= 2 ? allWiden(i->args[0]) && allWiden(i->args[1]) : allWiden(i->args[k <= 4 ? 1 : 0]);
+            if (!ok) {
               vwidenAdd[i->id] = 0;
               ch = true;
             }
           }
         }
         for (Inst* i : cands) {
-          if (vwidenAdd[i->id]) {
+          u8 k = vwidenAdd[i->id];
+          if (!k)
+            continue;
+          if (k <= 2 || k >= 5)
             vloadNarrow[i->args[0]->id] = 1;
+          if (k <= 4)
             vloadNarrow[i->args[1]->id] = 1;
-          }
         }
       }
     }
@@ -1722,10 +1761,14 @@ struct Sel : ISel {
       return;
     }
     if ((i->op == ::Op::Add || i->op == ::Op::Sub) && vwidenAdd.n && vwidenAdd[i->id]) {
-      bool sgn = vwidenAdd[i->id] == 2, sub = i->op == ::Op::Sub;
-      u32 L = lg(laneBytes(i->ty)), ra = reg(a), rb = reg(b);
+      u8 k = vwidenAdd[i->id];
+      bool sgn = (k & 1) == 0, wv = k >= 3, sub = i->op == ::Op::Sub;
+      Inst *lhs = k >= 5 ? b : a, *rhs = k >= 5 ? a : b;
+      u32 L = lg(laneBytes(i->ty)), ra = reg(lhs), rb = reg(rhs);
       putI(VSETVLI, ZERO, ZERO, vtype(L - 1, (i32)lmul - 1));
-      putR(sub ? (sgn ? VWSUB_VV : VWSUBU_VV) : (sgn ? VWADD_VV : VWADDU_VV), v(i), ra, rb);
+      u16 op = wv ? (sub ? (sgn ? VWSUB_WV : VWSUBU_WV) : (sgn ? VWADD_WV : VWADDU_WV))
+                  : (sub ? (sgn ? VWSUB_VV : VWSUBU_VV) : (sgn ? VWADD_VV : VWADDU_VV));
+      putR(op, v(i), ra, rb);
       putI(VSETVLI, ZERO, ZERO, vtype(L, (i32)lmul));
       return;
     }
@@ -1756,10 +1799,19 @@ struct Sel : ISel {
         return;
       }
     }
+    // Zvbb: a & ~b -> vandn.vv
+    if (i->op == ::Op::And && (vecNotFused(b, exts) || vecNotFused(a, exts))) {
+      Inst *n = vecNotFused(b, exts) ? b : a, *x = n == b ? a : b;
+      u32 rx = reg(x), ry = reg(n->args[0]);
+      putR(VANDN_VV, v(i), rx, ry);
+      return;
+    }
+    if (i->op == ::Op::UAvg || i->op == ::Op::MulHRS)
+      usesVxrm = true;
     // a not tested by VAll or compared again by VAll and VFirst, or a shift/clip fused into narrowing VStore
     Inst* clipDummy = nullptr;
-    if ((i->op == ::Op::Not && (notTested(i) || fusedEq(a))) || fusedNarrowShr(i) || fusedNarrowClip(i, clipDummy) ||
-        fusedNarrowRoundAdd(i) || vxForm(i) || vecForm(i))
+    if ((i->op == ::Op::Not && (notTested(i) || fusedEq(a) || vecNotFused(i, exts))) || fusedNarrowShr(i) ||
+        fusedNarrowClip(i, clipDummy) || fusedNarrowRoundAdd(i) || vxForm(i) || vecForm(i))
       return;
     u8 vt = i->op == ::Op::VStore ? b->ty : i->op == ::Op::VAll || i->op == ::Op::VFirst || i->op == ::Op::VRed || i->op == ::Op::VExtract ? a->ty
                                                                                                                                            : i->ty;
@@ -2171,8 +2223,8 @@ struct Sel : ISel {
     }
     case ::Op::StackSave: putMov(v(i), SP); break;
     case ::Op::StackRestore: putMov(SP, reg(a)).flags |= MF_SIDE; break;
-    case ::Op::AtomicRmw:
-    case ::Op::AtomicCmpXchg: stdAtomic(i, {ATOMIC_RMW, ATOMIC_CAS, A0, A0 + 1, A0 + 1, A0 + 2, A0}); break;
+    case ::Op::AtomicRmw: stdAtomic(i, {ATOMIC_RMW, ATOMIC_CAS, A0, A0 + 1, A0 + 1, A0 + 2, A0}); break;
+    case ::Op::AtomicCmpXchg: stdAtomic(i, {ATOMIC_RMW, ATOMIC_CAS, A0, A0 + 1, A0 + 1, A0 + 2, (exts & EXT_ZACAS) ? (u32)(A0 + 1) : (u32)A0}); break;
     case ::Op::Fp: putMov(v(i), S0); break;
     case ::Op::Arg: stdArg(i); break;
     // fmv.x.w sign extends on RV64: zero extended unless only the low word is read
@@ -2650,7 +2702,7 @@ RIVR_NOINLINE static void collectVecUses(Inst* i, const Sel& sel, const Vec<i32>
     return;
   if (i->op == ::Op::VSplat && splatFolded(i))
     return;
-  if (i->op == ::Op::Not && (Sel::notTested(i) || Sel::fusedEq(i->args[0])))
+  if (i->op == ::Op::Not && (Sel::notTested(i) || Sel::fusedEq(i->args[0]) || vecNotFused(i, sel.exts)))
     return;
   if ((i->op == ::Op::Eq || i->op == ::Op::LtS || i->op == ::Op::LtU) && (Sel::fusedEq(i) || sel.fusedMaskAcc(i)))
     return;
@@ -2689,6 +2741,10 @@ RIVR_NOINLINE static void collectVecUses(Inst* i, const Sel& sel, const Vec<i32>
       addArg(c->args[1]);
     }
   }
+  if (i->op == ::Op::And)
+    for (Inst* a : i->args)
+      if (vecNotFused(a, sel.exts))
+        addArg(a->args[0]);
   // A fused multiply has no result register. Its inputs live until
   // the multiply-accumulate, across the copy of the accumulator.
   if (Inst* mul = sel.vmacMul[i->id])
@@ -2708,7 +2764,7 @@ RIVR_NOINLINE static u32 vecMaxLive(IRFunc& f, const Sel& sel) {
       return false;
     if (i->op == ::Op::VSplat && splatFolded(i))
       return false;
-    if (i->op == ::Op::Not && (Sel::notTested(i) || Sel::fusedEq(i->args[0])))
+    if (i->op == ::Op::Not && (Sel::notTested(i) || Sel::fusedEq(i->args[0]) || vecNotFused(i, sel.exts)))
       return false;
     if ((i->op == ::Op::Eq || i->op == ::Op::LtS || i->op == ::Op::LtU) && (Sel::fusedEq(i) || sel.fusedMaskAcc(i)))
       return false;

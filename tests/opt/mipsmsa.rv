@@ -1,0 +1,279 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 0
+// MIPS MSA (128-bit SIMD, --cpu +msa): integer and float vector arithmetic,
+// saturating add, average, SAD (asub_u + dpadd_u), halfword dot product
+// (dpadd_s), FMA, sqrt, min/max, compares, conversions, horizontal reductions,
+// search loops (bz.v/bnz.v + nlzc), permutes, interleaves and blends (bsel.v)
+// ir-target: mips64el
+// ir-flags: --cpu +msa
+// ir: vload
+// ir: vstore
+// ir: vsplat
+// ir: vred
+// ir: vall
+// ir: vfirst
+// asm: ld.df
+// asm: st.df
+// asm: addv.df
+// asm: subv.df
+// asm: mulv.df
+// asm: maddv.df
+// asm: and.v
+// asm: or.v
+// asm: xor.v
+// asm: bsel.v
+// asm: slli.df
+// asm: srli.df
+// asm: srai.df
+// asm: ceq.df
+// asm: clt_s.df
+// asm: clt_u.df
+// asm: min_s.df
+// asm: max_s.df
+// asm: min_u.df
+// asm: max_u.df
+// asm: adds_u.df
+// asm: aver_u.df
+// asm: asub_u.df
+// asm: dpadd_u.df
+// asm: dpadd_s.df
+// asm: fadd.df
+// asm: fsub.df
+// asm: fmul.df
+// asm: fdiv.df
+// asm: fmadd.df
+// asm: fmsub.df
+// asm: fsqrt.df
+// asm: fmin.df
+// asm: fmax.df
+// asm: fclt.df
+// asm: fcle.df
+// asm: fceq.df
+// asm: ffint_s.df
+// asm: ftrunc_s.df
+// asm: vshf.df
+// asm: ilvr.df
+// asm: ilvl.df
+// asm: pckev.df
+// asm: pckod.df
+// asm: shf.df
+// asm: bz.df
+// asm: nlzc.df
+// modes: ext
+
+pub fn satAdd8(*u8 c, *u8 a, *u8 b, isize n) {
+    for (isize i = 0; i < n; i += 1) {
+        u32 s = a[i] as u32 + b[i] as u32;
+        c[i] = if (s > 255) 255 as u8 else s as u8;
+    }
+}
+
+pub fn avg8(*u8 c, *u8 a, *u8 b, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        c[i] = ((a[i] as u32 + b[i] as u32 + 1) >> 1) as u8;
+}
+
+pub fn mac32(*i32 c, *i32 a, *i32 b, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        c[i] = c[i] + a[i] * b[i];
+}
+
+pub fn bitOps32(*i32 c, *i32 a, *i32 b, isize n) {
+    for (isize i = 0; i < n; i += 1) {
+        i32 p = a[i] * b[i];
+        i32 s = (a[i] << 3) ^ (b[i] >> 2);
+        c[i] = (p & s) - (a[i] + b[i]);
+    }
+}
+
+pub fn minmaxS32(*i32 c, *i32 a, *i32 b, isize n) {
+    for (isize i = 0; i < n; i += 1) {
+        i32 lo = if (a[i] < b[i]) a[i] else b[i];
+        i32 hi = if (a[i] > b[i]) a[i] else b[i];
+        c[i] = hi - lo;
+    }
+}
+
+pub fn minmaxU32(*u32 c, *u32 a, *u32 b, isize n) {
+    for (isize i = 0; i < n; i += 1) {
+        u32 lo = if (a[i] < b[i]) a[i] else b[i];
+        u32 hi = if (a[i] > b[i]) a[i] else b[i];
+        c[i] = (hi - lo) | (a[i] >> 3);
+    }
+}
+
+pub fn selectCmp32(*i32 c, *i32 a, *i32 b, *u32 ua, *u32 ub, isize n) {
+    for (isize i = 0; i < n; i += 1) {
+        i32 x = if (a[i] < b[i]) a[i] + 1 else b[i] - 1;
+        i32 y = if (ua[i] < ub[i]) x else 0;
+        c[i] = y;
+    }
+}
+
+pub fn u32 sad8(*u8 a, *u8 b, isize n) {
+    u32 total = 0;
+    for (isize i = 0; i < n; i += 1) {
+        i32 d = a[i] as i32 - b[i] as i32;
+        total += (if (d < 0) -d else d) as u32;
+    }
+    total
+}
+
+pub fn i32 dot16(*i16 a, *i16 b, isize n) {
+    i32 sum = 0;
+    for (isize i = 0; i < n; i += 1)
+        sum += a[i] as i32 * b[i] as i32;
+    sum
+}
+
+pub fn f32Ops(*f32 c, *f32 a, *f32 b, f32 k, isize n) {
+    for (isize i = 0; i < n; i += 1) {
+        f32 v = a[i] * k + b[i];
+        f32 r = sqrt(max(v, 0.0));
+        c[i] = min(r, 100.0) / (b[i] + 1.0);
+    }
+}
+
+pub fn f32Cmp(*f32 c, *f32 a, *f32 b, isize n) {
+    for (isize i = 0; i < n; i += 1) {
+        f32 x = if (a[i] < b[i]) a[i] - b[i] else a[i] * b[i];
+        f32 y = if (a[i] <= b[i]) x else -b[i];
+        c[i] = if (a[i] == b[i]) 0.0 else y;
+    }
+}
+
+pub fn f64Ops(*f64 c, *f64 a, *f64 b, f64 k, isize n) {
+    for (isize i = 0; i < n; i += 1) {
+        f64 v = b[i] - a[i] * k;
+        c[i] = sqrt(max(v, 1.0)) + min(a[i], b[i]);
+    }
+}
+
+pub fn cvtF32(*f32 dst, *i32 src, *i32 out, isize n) {
+    for (isize i = 0; i < n; i += 1) {
+        f32 f = src[i] as f32 * 0.5 + 1.0;
+        dst[i] = f;
+        out[i] = f as i32;
+    }
+}
+
+pub fn f32 sumF32(*f32 a, isize n) {
+    f32 s = 0.0;
+    for (isize i = 0; i < n; i += 1)
+        s += a[i];
+    s
+}
+
+pub fn f64 sumF64(*f64 a, isize n) {
+    f64 s = 0.0;
+    for (isize i = 0; i < n; i += 1)
+        s += a[i];
+    s
+}
+
+pub fn isize find8(*u8 p, isize n, u8 x) {
+    isize i = 0;
+    while (i < n && p[i] != x)
+        i += 1;
+    i
+}
+
+pub fn isize find16(*u16 p, isize n, u16 x) {
+    isize i = 0;
+    while (i < n && p[i] != x)
+        i += 1;
+    i
+}
+
+pub fn isize find32(*u32 p, isize n, u32 x) {
+    isize i = 0;
+    while (i < n && p[i] != x)
+        i += 1;
+    i
+}
+
+pub fn reverse32(*u32 dst, *u32 src, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        dst[i] = src[n - 1 - i];
+}
+
+pub fn deinterleave32(*u32 x, *u32 y, *u32 xy, isize n) {
+    for (isize i = 0; i < n; i += 1) {
+        x[i] = xy[2 * i];
+        y[i] = xy[2 * i + 1];
+    }
+}
+
+pub fn interleave32(*u32 xy, *u32 x, *u32 y, isize n) {
+    for (isize i = 0; i < n; i += 1) {
+        xy[2 * i] = x[i];
+        xy[2 * i + 1] = y[i];
+    }
+}
+
+pub fn rgbExtract(*u8 r, *u8 g, *u8 b, *u8 rgb, isize n) {
+    for (isize i = 0; i < n; i += 1) {
+        r[i] = rgb[3 * i];
+        g[i] = rgb[3 * i + 1];
+        b[i] = rgb[3 * i + 2];
+    }
+}
+
+fn isize main() {
+    const isize N = 64;
+    [N]u8 a8, b8, c8;
+    [N * 3]u8 rgb;
+    [N]i16 a16, b16;
+    [N]u16 u16a;
+    [N]i32 a32, b32, c32;
+    [N]u32 ua32, ub32, uc32;
+    [N * 2]u32 xy;
+    [N]f32 af, bf, cf;
+    [N]f64 ad, bd, cd;
+    for (isize i = 0; i < N; i += 1) {
+        a8[i] = ((i * 7 + 3) & 255) as u8;
+        b8[i] = ((i * 11 + 5) & 255) as u8;
+        rgb[3 * i] = a8[i];
+        rgb[3 * i + 1] = b8[i];
+        rgb[3 * i + 2] = (i & 255) as u8;
+        a16[i] = (i * 3 - 50) as i16;
+        b16[i] = (i * 5 + 1) as i16;
+        u16a[i] = (i * 13 + 7) as u16;
+        a32[i] = (i * 7 - 20) as i32;
+        b32[i] = (i * 3 + 2) as i32;
+        c32[i] = i as i32;
+        ua32[i] = (i * 17 + 1) as u32;
+        ub32[i] = (i * 5 + 10) as u32;
+        xy[2 * i] = (i * 2) as u32;
+        xy[2 * i + 1] = (i * 2 + 1) as u32;
+        af[i] = (i + 1) as f32 * 0.5;
+        bf[i] = (i + 2) as f32 * 0.25;
+        ad[i] = (i + 1) as f64 * 0.5;
+        bd[i] = (i + 20) as f64;
+    }
+    satAdd8(&c8[0], &a8[0], &b8[0], N);
+    avg8(&c8[0], &a8[0], &b8[0], N);
+    mac32(&c32[0], &a32[0], &b32[0], N);
+    bitOps32(&c32[0], &a32[0], &b32[0], N);
+    minmaxS32(&c32[0], &a32[0], &b32[0], N);
+    minmaxU32(&uc32[0], &ua32[0], &ub32[0], N);
+    selectCmp32(&c32[0], &a32[0], &b32[0], &ua32[0], &ub32[0], N);
+    f32Ops(&cf[0], &af[0], &bf[0], 2.0, N);
+    f32Cmp(&cf[0], &af[0], &bf[0], N);
+    f64Ops(&cd[0], &ad[0], &bd[0], 0.5, N);
+    cvtF32(&cf[0], &a32[0], &c32[0], N);
+    reverse32(&uc32[0], &ua32[0], N);
+    deinterleave32(&ua32[0], &ub32[0], &xy[0], N);
+    interleave32(&xy[0], &ua32[0], &ub32[0], N);
+    rgbExtract(&a8[0], &b8[0], &c8[0], &rgb[0], N);
+    isize bad = 0;
+    bad += (find8(&a8[0], N, a8[37]) != 37) as isize;
+    bad += (find16(&u16a[0], N, u16a[41]) != 41) as isize;
+    bad += (find32(&ua32[0], N, ua32[29]) != 29) as isize;
+    bad += (sad8(&a8[0], &b8[0], N) == 0) as isize;
+    bad += (dot16(&a16[0], &b16[0], N) == 0) as isize;
+    bad += (sumF32(&af[0], N) < 1.0) as isize;
+    bad += (sumF64(&ad[0], N) < 1.0) as isize;
+    bad
+}

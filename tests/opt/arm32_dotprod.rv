@@ -1,0 +1,51 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 0
+// modes: ext
+// ir-target: arm
+// ir-flags: --cpu +neon+dotprod
+// ir: vdotb.4.u
+// asm: vudot.u8
+// asm: vmovn
+// asm: vaba.u
+
+pub fn weighted(*u8 d, *u8 p, isize n) {
+    for (isize i = 0; i < n; i += 1) {
+        u32 r = p[4 * i] as u32, g = p[4 * i + 1] as u32;
+        u32 b = p[4 * i + 2] as u32, a = p[4 * i + 3] as u32;
+        d[i] = ((130 * r + 90 * g + 15 * b + 21 * a + 128) >> 8) as u8;
+    }
+}
+
+pub fn aba_u8(*u8 d, *u8 a, *u8 b, *u8 c, isize n) {
+    for (isize i = 0; i < n; i += 1) {
+        u8 diff = if (a[i] > b[i]) a[i] - b[i] else b[i] - a[i];
+        d[i] = c[i] + diff;
+    }
+}
+
+fn isize main() {
+    const isize N = 49;
+    [4 * N]u8 p;
+    [N]u8 d, a, b, c;
+    for (isize i = 0; i < countof(p); i += 1)
+        p[i] = (255 - i * 89) as u8;
+    weighted(&d[0], &p[0], N);
+    for (isize i = 0; i < N; i += 1) {
+        isize j = 4 * i;
+        u32 sum = 130 * p[j] as u32 + 90 * p[j + 1] as u32 + 15 * p[j + 2] as u32 +
+            21 * p[j + 3] as u32;
+        if (d[i] as u32 != (sum + 128) >> 8)
+            return 1;
+        a[i] = (i * 17) as u8;
+        b[i] = (200 - i * 3) as u8;
+        c[i] = (i * 5) as u8;
+    }
+    aba_u8(&d[0], &a[0], &b[0], &c[0], N);
+    for (isize i = 0; i < N; i += 1) {
+        u8 diff = if (a[i] > b[i]) a[i] - b[i] else b[i] - a[i];
+        if (d[i] != (c[i] + diff) as u8)
+            return 2;
+    }
+    0
+}

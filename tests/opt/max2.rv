@@ -1,0 +1,87 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 0
+// PA-RISC 2.0 MAX-2 (hppa64): hadd,us (both fast path and split general u16
+// saturating add), hshladd/hshradd on bounded halfword lanes, mixh byte
+// unpacking, and mixw + permh halfword-to-byte narrowing
+// ir-target: hppa64
+// asm: hadd,us
+// asm: hshladd
+// asm: hshradd
+// asm: mixh
+// asm: mixw
+// asm: permh
+
+pub fn usat16_fast(*u16 a, *u16 c, isize n) {
+    for (isize i = 0; i < n; i += 1) {
+        u32 s = a[i] as u32 + 1000;
+        c[i] = (if (s > 65535) 65535 else s) as u16;
+    }
+}
+
+pub fn usat16_gen(*u16 a, *u16 b, *u16 c, isize n) {
+    for (isize i = 0; i < n; i += 1) {
+        u32 s = a[i] as u32 + b[i] as u32;
+        c[i] = (if (s > 65535) 65535 else s) as u16;
+    }
+}
+
+pub fn shladd_u8(*u8 a, *u8 b, *u16 c, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        c[i] = ((a[i] as u16) << 2) + b[i] as u16;
+}
+
+pub fn shradd_u8(*u8 a, *u8 b, *u16 c, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        c[i] = ((a[i] as u16) >> 1) + b[i] as u16;
+}
+
+pub fn widen_narrow(*u8 a, *u8 b, *u8 c, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        c[i] = ((a[i] as u16 + b[i] as u16) >> 1) as u8;
+}
+
+fn isize main() {
+    const isize N = 32;
+    [N]u16 ha, hb, hc;
+    [N]u8 ba, bb, bc;
+    for (isize i = 0; i < N; i += 1) {
+        ha[i] = (i * 2100 + 32000) as u16;
+        hb[i] = (i * 1900 + 32760) as u16;
+        ba[i] = (i * 9 + 5) as u8;
+        bb[i] = (250 - i * 7) as u8;
+    }
+    ha[0] = 0;
+    hb[0] = 32768;
+    ha[1] = 32768;
+    hb[1] = 0;
+    ha[2] = 32768;
+    hb[2] = 32767;
+    ha[3] = 50000;
+    hb[3] = 40000;
+    usat16_fast(&ha[0], &hc[0], N);
+    for (isize i = 0; i < N; i += 1) {
+        u32 e = ha[i] as u32 + 1000;
+        if (hc[i] != (if (e > 65535) 65535 else e) as u16)
+            return 1;
+    }
+    usat16_gen(&ha[0], &hb[0], &hc[0], N);
+    for (isize i = 0; i < N; i += 1) {
+        u32 e = ha[i] as u32 + hb[i] as u32;
+        if (hc[i] != (if (e > 65535) 65535 else e) as u16)
+            return 2;
+    }
+    shladd_u8(&ba[0], &bb[0], &hc[0], N);
+    for (isize i = 0; i < N; i += 1)
+        if (hc[i] != (((ba[i] as u16) << 2) + bb[i] as u16))
+            return 3;
+    shradd_u8(&ba[0], &bb[0], &hc[0], N);
+    for (isize i = 0; i < N; i += 1)
+        if (hc[i] != (((ba[i] as u16) >> 1) + bb[i] as u16))
+            return 4;
+    widen_narrow(&ba[0], &bb[0], &bc[0], N);
+    for (isize i = 0; i < N; i += 1)
+        if (bc[i] != ((ba[i] as u16 + bb[i] as u16) >> 1) as u8)
+            return 5;
+    0
+}

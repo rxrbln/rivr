@@ -1,0 +1,197 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 0
+// modes: cpu ext
+// flags: -ffp-contract=off -fno-associative-math
+// ir-target: ppc64
+// ir-flags: --cpu power10 -ffp-contract=off -fno-associative-math
+// asm: xscvhpdp
+// asm: xscvdphp
+// asm: lxsihzx
+// asm: stxsihx
+// asm: xvcvhpsp
+// asm: xvcvsphp
+// asm: xxbrh
+// asm: xxbrw
+// asm: xxbrd
+// asm: xxspltiw
+// asm: xxspltidp
+// asm: vnegw
+// asm: vnegd
+// asm: setbc
+
+pub fn f64 h_to_d(*f16 p) {
+    p[0] as f64
+}
+
+pub fn d_to_h(*f16 p, f64 x) {
+    p[0] = x as f16;
+}
+
+pub fn f32 h_to_s(f16 x) {
+    x as f32
+}
+
+pub fn f16 s_to_h(f32 x) {
+    x as f16
+}
+
+pub fn u16 h_bits(f16 x) {
+    bitcast(x)
+}
+
+pub fn f16 bits_h(u16 x) {
+    bitcast(x)
+}
+
+pub fn vec_f16_scale(*f16 d, *f16 s, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        d[i] = (s[i] as f32 * 1.375 + 0.25) as f16;
+}
+
+pub fn vec_f64_bias(*f64 d, *f64 s, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        d[i] = s[i] * 1.25 + 2.5;
+}
+
+pub fn vec_bswap16(*u16 d, *u16 s, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        d[i] = bswap(s[i]);
+}
+
+pub fn vec_bswap32(*u32 d, *u32 s, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        d[i] = bswap(s[i]);
+}
+
+pub fn vec_bswap64(*u64 d, *u64 s, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        d[i] = bswap(s[i]);
+}
+
+pub fn vec_neg32(*i32 d, *i32 s, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        d[i] = -s[i];
+}
+
+pub fn vec_add_const32(*i32 d, *i32 s, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        d[i] = s[i] + 0x123456;
+}
+
+pub fn vec_neg64(*i64 d, *i64 s, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        d[i] = -s[i];
+}
+
+pub fn i64 neg_cmp(i64 a, i64 b) {
+    -(if (a < b) 1 as i64 else 0) + -(if (a == b) 1 as i64 else 0) * 2
+}
+
+// Many scalar float constants to exercise 64-byte prefix alignment padding.
+pub fn f64 prefix_pad(f64 x) {
+    f64 a = x + 1.5;
+    f64 b = a * 2.25;
+    f64 c = b - 3.75;
+    f64 d = c + 4.125;
+    f64 e = d * 0.625;
+    f64 f = e - 7.5;
+    f64 g = f + 8.75;
+    f64 h = g * 1.125;
+    f64 i = h - 9.25;
+    f64 j = i + 10.5;
+    f64 k = j * 0.875;
+    k - 11.25
+}
+
+fn isize main() {
+    fn f64(*f16) fhd = h_to_d;
+    fn (*f16, f64) fdh = d_to_h;
+    fn f32(f16) fhs = h_to_s;
+    fn f16(f32) fsh = s_to_h;
+    fn u16(f16) fhb = h_bits;
+    fn f16(u16) fbh = bits_h;
+    fn i64(i64, i64) fnc = neg_cmp;
+    fn f64(f64) fpp = prefix_pad;
+
+    // Scalar f16 load/store/convert/bitcast
+    f16 h = fbh(0x3e00);
+    if (fhb(h) != 0x3e00 || fhs(h) != 1.5 || fhd(&h) != 1.5)
+        return 1;
+    // Double-to-half single rounding check: 1.0 + 2^-11 + 2^-30 rounds up to 1.0 + 2^-10 (0x3c01),
+    // whereas double-rounding through f32 would also round up; 1.0 + 2^-11 - 2^-30 rounds down to 0x3c00.
+    f16 h_lo = 0, h_hi = 0;
+    fdh(&h_lo, 1.0 + 0.00048828125 - 0.000000000931322574615478515625);
+    fdh(&h_hi, 1.0 + 0.00048828125 + 0.000000000931322574615478515625);
+    if (fhb(h_lo) != 0x3c00 || fhb(h_hi) != 0x3c01)
+        return 2;
+    if (fhb(fsh(-3.0)) != 0xc200)
+        return 3;
+
+    // Vector f16 <-> f32 and f64 constant splat
+    const isize N = 35;
+    [N]f16 hs, hd;
+    [N]f64 ds, dd;
+    for (isize i = 0; i < N; i += 1) {
+        hs[i] = fsh((i - 17) as f32 * 0.25);
+        ds[i] = (i - 10) as f64 * 0.5;
+    }
+    vec_f16_scale(&hd[0], &hs[0], N);
+    vec_f64_bias(&dd[0], &ds[0], N);
+    for (isize i = 0; i < N; i += 1) {
+        if (fhb(hd[i]) != fhb(fsh(fhs(hs[i]) * 1.375 + 0.25)))
+            return 4;
+        if (dd[i] != ds[i] * 1.25 + 2.5)
+            return 5;
+    }
+
+    // Vector byte swaps (16, 32, 64)
+    [N]u16 s16, d16;
+    [N]u32 s32, d32;
+    [N]u64 s64, d64;
+    for (isize i = 0; i < N; i += 1) {
+        s16[i] = (0x1234 + i * 0x107) as u16;
+        s32[i] = (0x12345678 + i * 0x01020305) as u32;
+        s64[i] = 0x0123456789abcdef + (i as u64) * 0x0101010101010101;
+    }
+    vec_bswap16(&d16[0], &s16[0], N);
+    vec_bswap32(&d32[0], &s32[0], N);
+    vec_bswap64(&d64[0], &s64[0], N);
+    for (isize i = 0; i < N; i += 1) {
+        u16 e16 = ((s16[i] >> 8) | (s16[i] << 8)) as u16;
+        u32 v32 = s32[i];
+        u32 e32 = (v32 >> 24) | ((v32 >> 8) & 0xff00) | ((v32 & 0xff00) << 8) | (v32 << 24);
+        u64 v64 = s64[i];
+        u64 e64 = ((v64 & 0xff) << 56) | (((v64 >> 8) & 0xff) << 48) |
+            (((v64 >> 16) & 0xff) << 40) | (((v64 >> 24) & 0xff) << 32) |
+            (((v64 >> 32) & 0xff) << 24) | (((v64 >> 40) & 0xff) << 16) |
+            (((v64 >> 48) & 0xff) << 8) | (v64 >> 56);
+        if (d16[i] != e16 || d32[i] != e32 || d64[i] != e64)
+            return 6;
+    }
+
+    // Vector neg32/neg64 and xxspltiw
+    [N]i32 ns32, nd32, na32;
+    [N]i64 ns64, nd64;
+    for (isize i = 0; i < N; i += 1) {
+        ns32[i] = (i * 19 - 200) as i32;
+        ns64[i] = i as i64 * 1000000007 - 5000000000;
+    }
+    vec_neg32(&nd32[0], &ns32[0], N);
+    vec_add_const32(&na32[0], &ns32[0], N);
+    vec_neg64(&nd64[0], &ns64[0], N);
+    for (isize i = 0; i < N; i += 1)
+        if (nd32[i] != -ns32[i] || na32[i] != ns32[i] + 0x123456 || nd64[i] != -ns64[i])
+            return 7;
+
+    // setnbc / setnbcr
+    if (fnc(3, 5) != -1 || fnc(5, 5) != -2 || fnc(7, 5) != 0)
+        return 8;
+
+    // Prefixed scalar xxspltidp chain
+    f64 want = (((((((((((2.0 + 1.5) * 2.25) - 3.75) + 4.125) * 0.625) - 7.5) + 8.75) * 1.125) -
+        9.25) + 10.5) * 0.875) - 11.25;
+    if (fpp(2.0) != want)
+        return 9;
+    0
+}

@@ -34,8 +34,13 @@ OP(FMAX,       "fmax",           swp(SU_F, 4, T_ANY),              EF_F3,     0x
 // bytes log2), f32 pairs in float registers
 OP(PADD,       "padd",           swp(SU_A, 4, T_CALC))
 OP(PADDUS,     "padd.uuu",       swp(SU_A, 4, T_CALC))  // d, a, b: unsigned saturating add (padd{1,2}.uuu)
+OP(PAVG,       "pavg.raz",       swp(SU_A, 4, T_CALC))  // d, a, b: unsigned rounding average (pavg{1,2}.raz)
 OP(PSUB,       "psub",           swp(SU_A, 4, T_CALC))  // d, a, b
 OP(PCMPEQ,     "pcmp.eq",        swp(SU_A, 4, T_CALC))  // d, a, b: lanes all ones where equal, else zero (pcmp{1,2,4}.eq)
+OP(PMIN1U,     "pmin1.u",        swp(SU_I, 4, T_CALC),             EF_I3MM,   2u << 7 | 1u << 1)
+OP(PMAX1U,     "pmax1.u",        swp(SU_I, 4, T_CALC),             EF_I3MM,   2u << 7 | 1u << 3 | 1u << 1)
+OP(PMIN2,      "pmin2",          swp(SU_I, 4, T_CALC),             EF_I3MM,   2u << 7 | 1u << 6 | 3u << 1)
+OP(PMAX2,      "pmax2",          swp(SU_I, 4, T_CALC),             EF_I3MM,   2u << 7 | 1u << 6 | 1u << 3 | 3u << 1)
 OP(PMPY2,      "pmpyshr2",       swp(SU_I0, 4, T_CALC),            EF_I3MM,   1u << 6 | 3u << 1 | 0x400)  // d, a, b: 16-bit lanes' low products
 OP(PMPYU16,    "pmpyshr2.u",     swp(SU_I0, 4, T_CALC),            EF_I3MM,   1u << 6 | 3u << 3 | 1u << 1 | 0x400)  // d, a, b: their high halves, unsigned
 OP(PMPY2R,     "pmpy2.r",        swp(SU_I0, 4, T_CALC),            EF_I3MM,   5u << 6 | 0x1au | 0x400)  // d, a, b: signed 16-bit lanes' 32-bit products (pmpy2.r)
@@ -50,10 +55,12 @@ OP(PSHRUI,     "pshr.u",         swp(SU_I0, 4, T_CALC))  // d, a, imm = count | 
 OP(PSPLAT,     "psplat",         swp(SU_I0, 4, T_CALC))  // d, a: the low lane in every lane
 OP(LDF8,       "ldf8",           swp(SU_LOAD, 6, T_PIPE))
 OP(STF8,       "stf8",           swp(SU_STORE, 1, T_PIPE))  // f32 pairs: d, address / address, val
-OP(FPMA,       "fpma",           swp(SU_F, 4, T_CALC))
-OP(FPMS,       "fpms",           swp(SU_F, 4, T_CALC))  // d, a, b, c: a * b + c, a * b - c
+OP(FPMA,       "fpma",           swp(SU_F, 4, T_ANY))
+OP(FPMS,       "fpms",           swp(SU_F, 4, T_ANY))
+OP(FPNMA,      "fpnma",          swp(SU_F, 4, T_ANY))  // d, a, b, c: a * b + c, a * b - c, c - a * b
 OP(FPNEG,      "fpneg",          swp(SU_F, 4, T_CALC))
 OP(FPACK,      "fpack",          swp(SU_F, 4, T_CALC),             EF_F3,     0x28)  // d, a / d, a, b
+OP(FSWAP,      "fswap",          swp(SU_F, 4, T_ANY),              EF_F3,     0x34)  // d, a, b: swap f32 pair halves
 OP(SETP,       "setp",           swp(SU_A, 1, T_NOPRED))  // d = p6 ? 1 : 0
 OP(SEL,        "sel",            swp(SU_A, 1, T_NOPRED))  // d, x, y: p6 ? x : y
 OP(ADDP,       "addp",           swp(SU_A, 1, T_NOPRED))  // d, a, imm: p6 ? a + imm : a
