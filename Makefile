@@ -248,12 +248,13 @@ VM_PROGS := $(BUILD)/luajit $(BUILD)/jsjit $(BUILD)/jvm $(BUILD)/wasmjit
 $(BUILD)/examples/vm/%.o: examples/vm/%.cc $(BUILD)/.compile-host
 	@mkdir -p $(dir $@)
 	$(CXX) $(VM_CXXFLAGS) $(HOST_BACKEND_DEFS) -MMD -MP -c -o $@ $<
-$(BUILD)/examples/vm/jsjit.o: examples/vm/jsjit.cc $(BUILD)/.compile-host
-	@mkdir -p $(dir $@)
-	$(CXX) $(VM_CXXFLAGS) $(HOST_BACKEND_DEFS) -fasynchronous-unwind-tables -DRIVR_JS_WASM -MMD -MP -c -o $@ $<
+# The JavaScript engine; jsjit.cc has its program and tests
+JS_SRCS := $(sort $(wildcard examples/vm/js_*.cc))
+JS_OBJS := $(JS_SRCS:%.cc=$(BUILD)/%.o)
+$(JS_OBJS) $(BUILD)/examples/vm/jsjit.o: VM_CXXFLAGS += -fasynchronous-unwind-tables -DRIVR_JS_WASM
 $(BUILD)/luajit $(BUILD)/jvm: $(BUILD)/%: $(BUILD)/examples/vm/%.o $(BUILD)/librivr-host.a
 	$(CXX) -o $@ $< $(BUILD)/librivr-host.a $(LDFLAGS)
-$(BUILD)/jsjit: $(BUILD)/examples/vm/jsjit.o $(BUILD)/libwasmjit.a $(BUILD)/librivr-host.a
+$(BUILD)/jsjit: $(BUILD)/examples/vm/jsjit.o $(JS_OBJS) $(BUILD)/libwasmjit.a $(BUILD)/librivr-host.a
 	$(CXX) -o $@ $^ $(LDFLAGS)
 $(BUILD)/wasmjit: $(BUILD)/examples/vm/wasm/wasm_main.o $(BUILD)/examples/vm/wasm/wasm_spec.o $(BUILD)/libwasmjit.a $(BUILD)/librivr-host.a
 	$(CXX) -o $@ $^ $(LDFLAGS)

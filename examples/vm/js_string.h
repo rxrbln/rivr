@@ -2,7 +2,7 @@
 // Copyright (C) 2026 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only
 //
-// Part of jsjit.cc, included there.
+// Part of jsjit.h, included there.
 #pragma once
 
 // `this` as a string, and the arguments converted in the order the methods ask for them
@@ -66,7 +66,7 @@ struct StrCall {
   }
 };
 
-static JSVal natStrAt(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
+inline JSVal natStrAt(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   StrCall c(rt, th, a, n, "at");
   int64_t i = c.integer(0);
   if (i < 0)
@@ -74,57 +74,38 @@ static JSVal natStrAt(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   const int32_t cu = rt->strU16CharCodeAt(c.self(), i);
   return c.done(cu < 0 ? JS_UNDEF : c.unit(cu));
 }
-static JSVal natStrCharCodeAt(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
+inline JSVal natStrCharCodeAt(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   StrCall c(rt, th, a, n, "charCodeAt");
   const int64_t i = c.integer(0);
   const int32_t cu = rt->strU16CharCodeAt(c.self(), i);
   return c.done(fromNum(cu < 0 ? std::nan("") : (double)cu));
 }
-static JSVal natStrCharAt(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
+inline JSVal natStrCharAt(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   StrCall c(rt, th, a, n, "charAt");
   const int64_t i = c.integer(0);
   const int32_t cu = rt->strU16CharCodeAt(c.self(), i);
   return c.done(cu < 0 ? fromPtr(TAG_STR, rt->emptyStr) : c.unit(cu));
 }
-static JSVal natStrCodePointAt(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  StrCall c(rt, th, a, n, "codePointAt");
-  const int64_t i = c.integer(0);
-  if (const JSString* str = c.self(); i >= 0 && str->len <= 64 && !(str->flags & STR_ASCII)) {
-    const std::string_view sv = strView(str);
-    const VmUtf16Pos at = vmUtf16ToByte(sv, (size_t)i);
-    if (at.byte >= sv.size())
-      return c.done(JS_UNDEF);
-    size_t k = at.byte;
-    const uint32_t cp = vmTakeChar(sv, k);
-    return c.done(fromNum(at.low ? 0xdc00 + (cp & 0x3ff) : cp));
-  }
-  const int32_t cu = rt->strU16CharCodeAt(c.self(), i);
-  if (cu < 0)
-    return c.done(JS_UNDEF);
-  if (cu >= 0xd800 && cu < 0xdc00)
-    if (const int32_t lo = rt->strU16CharCodeAt(c.self(), i + 1); lo >= 0xdc00 && lo < 0xe000)
-      return c.done(fromNum((double)(0x10000 + ((cu - 0xd800) << 10) + (lo - 0xdc00))));
-  return c.done(fromNum((double)cu));
-}
+JSVal natStrCodePointAt(JSRuntime* rt, JSVal th, const JSVal* a, u32 n);
 
-static JSVal natStrSlice(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
+inline JSVal natStrSlice(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   StrCall c(rt, th, a, n, "slice");
   const int64_t len = c.len(), from = clampIdx(c.integer(0), len);
   return c.done(c.part(from, c.arg(1) == JS_UNDEF ? len : clampIdx(c.integer(1), len)));
 }
-static JSVal natStrSubstring(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
+inline JSVal natStrSubstring(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   StrCall c(rt, th, a, n, "substring");
   const int64_t len = c.len(), from = std::clamp<int64_t>(c.integer(0), 0, len);
   const int64_t to = c.arg(1) == JS_UNDEF ? len : std::clamp<int64_t>(c.integer(1), 0, len);
   return c.done(c.part(std::min(from, to), std::max(from, to)));
 }
-static JSVal natStrSubstr(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
+inline JSVal natStrSubstr(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   StrCall c(rt, th, a, n, "substr");
   const int64_t len = c.len(), from = clampIdx(c.integer(0), len);
   return c.done(c.part(from, c.arg(1) == JS_UNDEF ? len : std::min(len, from + std::clamp<int64_t>(c.integer(1), 0, len))));
 }
 
-static JSVal natStrIndexOf(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
+inline JSVal natStrIndexOf(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   StrCall c(rt, th, a, n, "indexOf");
   const std::string_view sub = strView(c.string(0));
   const int64_t len = c.len(), from = std::clamp<int64_t>(c.integer(1), 0, len);
@@ -135,7 +116,7 @@ static JSVal natStrIndexOf(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
     return c.done(fromNum(-1.0));
   return c.done(fromNum((double)rt->strByteToU16(c.self(), at)));
 }
-static JSVal natStrLastIndexOf(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
+inline JSVal natStrLastIndexOf(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   StrCall c(rt, th, a, n, "lastIndexOf");
   const std::string_view sub = strView(c.string(0));
   const double d = c.arg(1) == JS_UNDEF ? HUGE_VAL : rt->toNumberVal(c.arg(1));
@@ -149,25 +130,25 @@ static JSVal natStrLastIndexOf(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
 }
 
 // The text to look for, which must not be a regular expression
-static std::string_view searchText(StrCall& c, const char* name) {
+inline std::string_view searchText(StrCall& c, const char* name) {
   if (isRegExpArg(c.rt, c.arg(0)))
     c.rt->throwTypeError("First argument to String.prototype." + std::string(name) + " must not be a regular expression");
   return strView(c.string(0));
 }
-static JSVal natStrIncludes(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
+inline JSVal natStrIncludes(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   StrCall c(rt, th, a, n, "includes");
   const std::string_view sub = searchText(c, "includes");
   const int64_t from = std::clamp<int64_t>(c.integer(1), 0, c.len());
   VmUtf16Pos at;
   return c.done(sub.empty() || utf16Find(c.text(), sub, rt->strU16ToByte(c.self(), (size_t)from), false, at) ? JS_TRUE : JS_FALSE);
 }
-static JSVal natStrStartsWith(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
+inline JSVal natStrStartsWith(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   StrCall c(rt, th, a, n, "startsWith");
   const std::string_view sub = searchText(c, "startsWith");
   const int64_t from = std::clamp<int64_t>(c.integer(1), 0, c.len());
   return c.done(utf16HasAt(c.text(), rt->strU16ToByte(c.self(), (size_t)from), sub) ? JS_TRUE : JS_FALSE);
 }
-static JSVal natStrEndsWith(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
+inline JSVal natStrEndsWith(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   StrCall c(rt, th, a, n, "endsWith");
   const std::string_view sub = searchText(c, "endsWith");
   const int64_t len = c.len(), to = c.arg(1) == JS_UNDEF ? len : std::clamp<int64_t>(c.integer(1), 0, len);
@@ -175,7 +156,7 @@ static JSVal natStrEndsWith(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   return c.done(from >= 0 && utf16HasAt(c.text(), rt->strU16ToByte(c.self(), (size_t)from), sub) ? JS_TRUE : JS_FALSE);
 }
 
-static JSVal natStrConcat(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
+inline JSVal natStrConcat(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   StrCall c(rt, th, a, n, "concat");
   for (u32 i = 0; i < n; i++) {
     c.string(i);
@@ -183,24 +164,9 @@ static JSVal natStrConcat(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   }
   return c.done(c.roots[0]);
 }
-static JSVal natStrRepeat(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
-  StrCall c(rt, th, a, n, "repeat");
-  const double d = c.arg(0) == JS_UNDEF ? 0 : std::trunc(rt->toNumberVal(c.arg(0)));
-  if (d < 0 || std::isinf(d))
-    rt->throwRangeError("Invalid count value: " + rt->toString(fromNum(d)));
-  const std::string_view s = c.text();
-  if (!(d > 0) || s.empty())
-    return c.done(fromPtr(TAG_STR, rt->emptyStr));
-  if (d * (double)s.size() > (double)kMaxStrLen)
-    rt->throwRangeError("Invalid string length");
-  std::string out;
-  out.reserve(s.size() * (size_t)d);
-  for (size_t i = (size_t)d; i > 0; i--)
-    out += s;
-  return c.done(fromPtr(TAG_STR, rt->newString(out)));
-}
+JSVal natStrRepeat(JSRuntime* rt, JSVal th, const JSVal* a, u32 n);
 template <bool Start>
-static JSVal natStrPad(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
+JSVal natStrPad(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   StrCall c(rt, th, a, n, Start ? "padStart" : "padEnd");
   const int64_t need = (c.arg(0) == JS_UNDEF ? 0 : c.integer(0)) - c.len();
   if (need <= 0)
@@ -225,7 +191,7 @@ static JSVal natStrPad(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   return c.done(fromPtr(TAG_STR, rt->newString(out)));
 }
 template <bool Head, bool Tail>
-static JSVal natStrTrimEnds(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
+JSVal natStrTrimEnds(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   StrCall c(rt, th, a, n, !Tail ? "trimStart" : !Head ? "trimEnd" : "trim");
   const std::string_view s = c.text(), t = trimWs(s, Head, Tail);
   if (t.size() == s.size())
@@ -235,7 +201,7 @@ static JSVal natStrTrimEnds(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
 
 // Locale: the methods that take a language, whose rules differ for a few
 template <bool Upper, bool Locale>
-static JSVal natStrCase(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
+JSVal natStrCase(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   StrCall c(rt, th, a, n, Upper ? (Locale ? "toLocaleUpperCase" : "toUpperCase") : (Locale ? "toLocaleLowerCase" : "toLowerCase"));
   utf8::Language lang = utf8::Language::Other;
   if (Locale && c.arg(0) != JS_UNDEF)
@@ -255,15 +221,15 @@ static JSVal natStrCase(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   return c.done(fromPtr(TAG_STR, rt->newStringRaw(out.data(), (u32)out.size())));
 }
 
-static bool strHasLoneHalf(const StrCall& c) {
+inline bool strHasLoneHalf(const StrCall& c) {
   const std::string_view s = c.text();
   return !c.ascii() && utf8::find_half(s.data(), s.size()) < s.size();
 }
-static JSVal natStrIsWellFormed(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
+inline JSVal natStrIsWellFormed(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   StrCall c(rt, th, a, n, "isWellFormed");
   return c.done(strHasLoneHalf(c) ? JS_FALSE : JS_TRUE);
 }
-static JSVal natStrToWellFormed(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
+inline JSVal natStrToWellFormed(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   StrCall c(rt, th, a, n, "toWellFormed");
   if (!strHasLoneHalf(c))
     return c.done(c.roots[0]);
@@ -271,12 +237,12 @@ static JSVal natStrToWellFormed(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) 
   vmReplaceHalves(out);
   return c.done(fromPtr(TAG_STR, rt->newString(out)));
 }
-static JSVal natStrLocaleCompare(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
+inline JSVal natStrLocaleCompare(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   StrCall c(rt, th, a, n, "localeCompare");
   JSString* other = c.string(0);
   return c.done(fromNum(intlCompareTexts(rt, c.text(), strView(other), c.arg(1), c.arg(2))));
 }
-static JSVal natStrNormalize(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
+inline JSVal natStrNormalize(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   StrCall c(rt, th, a, n, "normalize");
   const std::string_view form = c.arg(0) == JS_UNDEF ? std::string_view("NFC") : strView(c.string(0));
   using utf8::Form;
