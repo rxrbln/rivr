@@ -16,14 +16,24 @@ namespace intl {
 enum class Plural : uint8_t { Zero, One, Two, Few, Many, Other };
 inline constexpr const char* kPluralNames[] = {"zero", "one", "two", "few", "many", "other"};
 
-// A number as it is written: "1.50" has i = 1, f = 50, t = 5 and v = 2; "1.2M" is that of 1200000 and has e = 6
+// A number as it is written: "1.50" has i = 1, f = 50, t = 5 and v = 2. "1.2M" and "1.2E6" are 1200000, and e, the
+// exponent of compact forms alone, is 6 and 0; "1.5E-2" is 0.015
 struct Operands {
     uint64_t i = 0, f = 0, t = 0;
     size_t   v = 0, e = 0;
 
-    constexpr Operands(std::string_view integer, std::string_view fraction, size_t exponent = 0) : e(exponent) {
-        const size_t moved = exponent < fraction.size() ? exponent : fraction.size();
-        i = tail(integer, fraction.substr(0, moved), exponent - moved);
+    constexpr Operands(std::string_view integer, std::string_view fraction, int64_t exponent = 0, bool compact = true) {
+        if (exponent < 0) {
+            const size_t down = static_cast<size_t>(-exponent), kept = down < integer.size() ? integer.size() - down : 0;
+            i = tail(integer.substr(0, kept), {}, 0);
+            f = t = tail(integer.substr(kept), fraction, 0);
+            v = down + fraction.size();
+            while (t && t % 10 == 0) t /= 10;
+            return;
+        }
+        const size_t up = static_cast<size_t>(exponent), moved = up < fraction.size() ? up : fraction.size();
+        e = compact ? up : 0;
+        i = tail(integer, fraction.substr(0, moved), up - moved);
         f = t = tail(fraction.substr(moved), {}, 0);
         v = fraction.size() - moved;
         while (t && t % 10 == 0) t /= 10;
@@ -42,6 +52,7 @@ private:
         };
         for (const char c : a) add(c);
         for (const char c : b) add(c);
+        if (zeros > 19) zeros = 19; // more change nothing
         for (; zeros > 0; --zeros) add('0');
         return more ? out + kMore : out;
     }

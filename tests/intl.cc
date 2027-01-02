@@ -604,6 +604,15 @@ int main() {
     o.style = Style::Unit;
     o.unit = find_unit("kilometer-per-hour");
     same("unit", number("en", o, 50), "50 km/h");
+    o.unit_width = Width::Long;
+    o.unit = find_unit("bit");
+    o.notation = Notation::Scientific;
+    same("unit, 1E4", number("en", o, 1e4), "1E4 bits");
+    same("unit, 1E0", number("en", o, 1), "1E0 bit");
+    same("unit, pl, 1E4", number("pl", o, 1e4), "1E4 bitów");
+    o.notation = Notation::Engineering;
+    same("unit, 1E3", number("en", o, 1000), "1E3 bits");
+    o.notation = Notation::Standard;
     o.unit = find_unit("liter-per-day");
     o.unit_width = Width::Long;
     same("unit of two", number("en", o, 2), "2 liters per day");
@@ -637,8 +646,8 @@ int main() {
     same("many digits", big.text, "12,345,678,901,234,567,890.125");
 
     // Plural forms
-    const auto form = [](std::string_view name, const char* integer, const char* fraction, size_t exponent = 0) {
-        return kPluralNames[static_cast<size_t>(plural(cardinal_rules(name), Operands(integer, fraction, exponent)))];
+    const auto form = [](std::string_view name, const char* integer, const char* fraction, int64_t exponent = 0, bool compact = true) {
+        return kPluralNames[static_cast<size_t>(plural(cardinal_rules(name), Operands(integer, fraction, exponent, compact)))];
     };
     same("plural, en 1", form("en", "1", ""), "one");
     same("plural, en 1.0", form("en", "1", "0"), "other");
@@ -647,6 +656,13 @@ int main() {
     same("plural, ar 0", form("ar", "0", ""), "zero");
     same("plural, fr 1.5", form("fr", "1", "5"), "one");
     same("plural, fr 1.5 million", form("fr", "1", "5", 6), "many");
+    same("plural, fr 1.5E6", form("fr", "1", "5", 6, false), "other");
+    same("plural, fr 1E6", form("fr", "1", "", 6, false), "many");
+    same("plural, fr 1E1000000000", form("fr", "1", "", 1000000000, false), "many");
+    same("plural, fr 1.23E-4", form("fr", "1", "23", -4, false), "one");
+    same("plural, hr 1.21E-1", form("hr", "1", "21", -1, false), "one");   // i = 0, f = 121
+    same("plural, hr 11.1E-1", form("hr", "11", "1", -1, false), "other"); // i = 1, f = 11
+    same("plural, hr 2.1E1", form("hr", "2", "1", 1, false), "one");       // 21
     same("plural, pt-PT 0", form("pt-PT", "0", ""), "other");
     same("plural, pt 0", form("pt", "0", ""), "one");
     same("no rule for ordinals", kPluralNames[static_cast<size_t>(made("de", {}).plural_of(Decimal(1.0), ordinal_rules("de")))], "other");

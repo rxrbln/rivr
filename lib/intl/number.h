@@ -499,8 +499,7 @@ private:
             zero = shown.is_zero();
             out.integer = shown.integer();
             out.fraction = shown.fraction(least);
-            const size_t exponent = notation == Notation::Compact ? static_cast<size_t>(out.exponent) : 0;
-            out.plural = plural(rules.data() ? rules : _rules, Operands(out.integer, out.fraction, exponent));
+            out.plural = plural(rules.data() ? rules : _rules, Operands(out.integer, out.fraction, out.exponent, notation == Notation::Compact));
             if (out.compact.data()) {
                 std::string_view own;
                 const bool one = out.integer == "1" && out.fraction.empty() && data::form(out.compact, '=', own);
