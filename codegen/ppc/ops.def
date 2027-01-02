@@ -28,6 +28,7 @@ OP(EXTSB,      "extsb",      scOp(OC_ALU),         EF_X,     px(954, 7))
 OP(EXTSH,      "extsh",      scOp(OC_ALU),         EF_X,     px(922, 7))
 OP(EXTSW,      "extsw",      scOp(OC_ALU),         EF_X,     px(986, 7))  // d, a
 OP(ADDI,       "addi",       scOp(OC_ALU))
+OP(PADDI,      "paddi",      scOp(OC_ALU))
 OP(ADDIS,      "addis",      scOp(OC_ALU),         EF_D,     15)
 OP(ANDI,       "andi.",      scOp(OC_ALU, 0, 1),   EF_DSWAP, 28)  // d, a, imm
 OP(ORI,        "ori",        scOp(OC_ALU),         EF_DSWAP, 24,  OF_INV)
@@ -51,10 +52,12 @@ OP(LHA,        "lha",        scLd(OC_LOAD, 2),     EF_MEM,   pm(343, 42, 0, 0, 0
 OP(LWZ,        "lwz",        scLd(OC_LOAD, 3),     EF_MEM,   pm(23, 32, 0, 0, 0))
 OP(LWA,        "lwa",        scLd(OC_LOAD, 3),     EF_MEM,   pm(341, 58, 1, 2, 0))
 OP(LD,         "ld",         scLd(OC_LOAD, 4),     EF_MEM,   pm(21, 58, 1, 0, 0))  // d, base, imm
+OP(PLD,        "pld",        scLd(OC_LOAD, 4))
 OP(STB,        "stb",        scSt(OC_STORE, 1),    EF_MEM,   pm(215, 38, 0, 0, 1))
 OP(STH,        "sth",        scSt(OC_STORE, 2),    EF_MEM,   pm(407, 44, 0, 0, 1))
 OP(STW,        "stw",        scSt(OC_STORE, 3),    EF_MEM,   pm(151, 36, 0, 0, 1))
 OP(STD,        "std",        scSt(OC_STORE, 4),    EF_MEM,   pm(149, 62, 1, 0, 1))  // base, val, imm
+OP(PSTD,       "pstd",       scSt(OC_STORE, 4))
 OP(BC,         "bc")  // imm = cr0 bit | if-true << 4, sym = block; 0x40: bdnz (if-true) / bdz on ctr
 OP(SC,         "sc",         scOp(OC_NONE, 0, 1),  0,        0,   OF_IMP)
 OP(MFLR,       "mflr",       0,                    EF_SPR,   0x7C0802A6)
@@ -93,6 +96,7 @@ OP(XXBRW,      "xxbrw",      scOp(OC_VALU),        EF_XX2,   475 | 15 << 10)
 OP(XXBRD,      "xxbrd",      scOp(OC_VALU),        EF_XX2,   475 | 23 << 10)  // ISA 3.0 vector byte reverse
 OP(XXSPLTIW,   "xxspltiw",   scOp(OC_VALU),        0,        0,   OF_INV)
 OP(XXSPLTIDP,  "xxspltidp",  scOp(OC_VALU),        0,        0,   OF_INV)  // ISA 3.1 prefixed 32-bit constant splats
+OP(XXEVAL,     "xxeval",     scOp(OC_VALU))  // ISA 3.1 prefixed 3-input bitwise evaluate
 // 32-bit words (classic 32-bit PowerPC)
 OP(MULLW,      "mullw",      scOp(OC_MUL),         EF_X,     px(235, 1))
 OP(MULLI,      "mulli",      scOp(OC_MULI),        EF_D,     7)  // d, a, imm: the low product with a 16-bit immediate (also 64-bit)
@@ -145,6 +149,7 @@ OP(VSUBUHM,    "vsubuhm",    scOp(OC_VALU),        EF_VX,    1088)
 OP(VSUBUWM,    "vsubuwm",    scOp(OC_VALU),        EF_VX,    1152)
 OP(VSUBUDM,    "vsubudm",    scOp(OC_VALU),        EF_VX,    1216)
 OP(VAND,       "vand",       scOp(OC_VALU),        EF_VX,    1028)
+OP(VANDC,      "vandc",      scOp(OC_VALU),        EF_VX,    1092)
 OP(VOR,        "vor",        scOp(OC_VALU),        EF_VX,    1156)
 OP(VXOR,       "vxor",       scOp(OC_VALU),        EF_VX,    1220)
 OP(VNOR,       "vnor",       scOp(OC_VALU),        EF_VX,    1284)
@@ -153,6 +158,18 @@ OP(VPMSUMW,    "vpmsumw",    scOp(OC_VMUL),        EF_VX,    1160)
 OP(VPMSUMD,    "vpmsumd",    scOp(OC_VMUL),        EF_VX,    1224)
 OP(VNEGW,      "vnegw",      scOp(OC_VALU),        EF_VX1,   1538 | 6 << 16)
 OP(VNEGD,      "vnegd",      scOp(OC_VALU),        EF_VX1,   1538 | 7 << 16)
+OP(VPOPCNTB,   "vpopcntb",   scOp(OC_VALU),        EF_VX1,   1795)
+OP(VPOPCNTH,   "vpopcnth",   scOp(OC_VALU),        EF_VX1,   1859)
+OP(VPOPCNTW,   "vpopcntw",   scOp(OC_VALU),        EF_VX1,   1923)
+OP(VPOPCNTD,   "vpopcntd",   scOp(OC_VALU),        EF_VX1,   1987)
+OP(VCLZB,      "vclzb",      scOp(OC_VALU),        EF_VX1,   1794)
+OP(VCLZH,      "vclzh",      scOp(OC_VALU),        EF_VX1,   1858)
+OP(VCLZW,      "vclzw",      scOp(OC_VALU),        EF_VX1,   1922)
+OP(VCLZD,      "vclzd",      scOp(OC_VALU),        EF_VX1,   1986)
+OP(VCTZB,      "vctzb",      scOp(OC_VALU),        EF_VX1,   1538 | 28 << 16)
+OP(VCTZH,      "vctzh",      scOp(OC_VALU),        EF_VX1,   1538 | 29 << 16)
+OP(VCTZW,      "vctzw",      scOp(OC_VALU),        EF_VX1,   1538 | 30 << 16)
+OP(VCTZD,      "vctzd",      scOp(OC_VALU),        EF_VX1,   1538 | 31 << 16)
 OP(VMULESW,    "vmulesw",    scOp(OC_VMUL),        EF_VX,    904)
 OP(VMULOSW,    "vmulosw",    scOp(OC_VMUL),        EF_VX,    392)
 OP(VMULESH,    "vmulesh",    scOp(OC_VMUL),        EF_VX,    840)
@@ -309,7 +326,7 @@ OP(VMSUMUHM,   "vmsumuhm",   scOp(OC_VMUL),        EF_VA,    38)  // d, a, b, c:
 OP(VMSUMSHM,   "vmsumshm",   scOp(OC_VMUL),        EF_VA,    40)  // signed
 OP(VPERM,      "vperm",      scOp(OC_VALU),        EF_VA,    43)  // d, a, b, c: the bytes of a:b that c's bytes select
 OP(VSEL,       "vsel",       scOp(OC_VALU),        EF_VA,    42)  // d, a, b, c: b where c is set, else a
-OP(LVSL,       "lvsl",       scOp(OC_VALU))
+OP(LVSL,       "lvsl",       scOp(OC_VALU),        0,        0,   OF_INV)
 OP(LVSR,       "lvsr",       scOp(OC_VALU))  // d, b: the permute controls of address b
 // 0/1 values without mfcr: leading zeros d, a; the carry (CA) forms
 // subfc d = b - a, subfe d = ~a + b + CA and adde d = a + b + CA (d, a, b),

@@ -37,7 +37,8 @@ enum Ext : u32 { EXT_SVE = 1u << 0,
                  EXT_DOTPROD = 1u << 5,
                  EXT_LSE = 1u << 6,
                  EXT_I8MM = 1u << 7,
-                 EXT_CSSC = 1u << 8 };
+                 EXT_CSSC = 1u << 8,
+                 EXT_SHA3 = 1u << 9 };
 
 enum Cond : u8 { EQ = 0,
                  NE = 1,

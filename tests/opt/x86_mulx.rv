@@ -1,0 +1,39 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 0
+// modes: cpu ext
+// ir-target: x86-64
+// ir-flags: --cpu +bmi2
+// asm-count: 3 mulx
+// asm-not: imul
+
+pub fn u64 div10(u64 x) {
+    x / 10
+}
+
+pub fn u64 mulhi(u64 a, u64 b) {
+    umulh(a, b)
+}
+
+pub fn u64 mulwide(u64 a, u64 b, *u64 hi) {
+    *hi = umulh(a, b);
+    a * b
+}
+
+fn isize main() {
+    fn u64(u64) fdiv = div10;
+    fn u64(u64, u64) fhi = mulhi;
+    fn u64(u64, u64, *u64) fwide = mulwide;
+    if (fdiv(12345678901234567890) != 1234567890123456789)
+        return 1;
+    u64 a = 0xfedc_ba98_7654_3210, b = 0x0123_4567_89ab_cdef;
+    if (fhi(a, b) != 0x0121_fa00_ad77_d742)
+        return 2;
+    u64 hi = 0;
+    u64 lo = fwide(a, b, &hi);
+    if (lo != 0x2236_d88f_e561_8cf0 || hi != 0x0121_fa00_ad77_d742)
+        return 3;
+    if (fhi(0xffff_ffff_ffff_ffff, 0xffff_ffff_ffff_ffff) != 0xffff_ffff_ffff_fffe)
+        return 4;
+    0
+}

@@ -1,0 +1,110 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 0
+// SVE2 3-input bitwise fusion: eor3, bcax, bsl, bsl1n, bsl2n, nbsl, xar
+// modes: ext
+// ir-target: arm64
+// ir-flags: --cpu +sve2
+// asm: eor3.z
+// asm: bcax.z
+// asm: bsl.z
+// asm: bsl1n.z
+// asm: bsl2n.z
+// asm: nbsl.z
+// asm: xar.z
+
+pub fn zeor3_64(*u64 d, *u64 a, *u64 b, *u64 c, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        d[i] = a[i] ^ b[i] ^ c[i];
+}
+
+pub fn zbcax_64(*u64 d, *u64 a, *u64 b, *u64 c, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        d[i] = a[i] ^ (b[i] & ~c[i]);
+}
+
+pub fn zbsl_64(*u64 d, *u64 a, *u64 b, *u64 m, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        d[i] = (a[i] & m[i]) | (b[i] & ~m[i]);
+}
+
+pub fn zbsl_sel(*u32 d, *u32 a, *u32 b, *u32 c, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        d[i] = if (c[i] < 100) a[i] else b[i];
+}
+
+pub fn zbsl1n_64(*u64 d, *u64 a, *u64 b, *u64 m, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        d[i] = (~a[i] & m[i]) | (b[i] & ~m[i]);
+}
+
+pub fn zbsl2n_64(*u64 d, *u64 a, *u64 b, *u64 m, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        d[i] = (a[i] & m[i]) | (~b[i] & ~m[i]);
+}
+
+pub fn znbsl_64(*u64 d, *u64 a, *u64 b, *u64 m, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        d[i] = ~((a[i] & m[i]) | (b[i] & ~m[i]));
+}
+
+pub fn zxar_64(*u64 d, *u64 a, *u64 b, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        d[i] = (a[i] ^ b[i]) >>> 19;
+}
+
+fn isize main() {
+    const isize N = 37;
+    [N]u64 a, b, c, m, d;
+    [N]u32 a32, b32, c32, d32;
+    for (isize i = 0; i < N; i += 1) {
+        a[i] = (i as u64) * 0x1111_2222_3333_4445 + 0x0f0f_00ff_1234_5678;
+        b[i] = (i as u64) * 0x5555_6666_7777_8889 + 0xaa55_33cc_9abc_def0;
+        c[i] = (i as u64) * 0x9999_aaaa_bbbb_cccd + 0xf00f_55aa_0fed_cba9;
+        m[i] = (i as u64) * 0x0f0f_f0f0_5555_aaab + 0x3333_cccc_1357_9bdf;
+        a32[i] = (i as u32) * 17 + 1;
+        b32[i] = (i as u32) * 29 + 5;
+        c32[i] = ((i * 37) % 200) as u32;
+    }
+
+    zeor3_64(&d[0], &a[0], &b[0], &c[0], N);
+    for (isize i = 0; i < N; i += 1)
+        if (d[i] != (a[i] ^ b[i] ^ c[i]))
+            return 1;
+
+    zbcax_64(&d[0], &a[0], &b[0], &c[0], N);
+    for (isize i = 0; i < N; i += 1)
+        if (d[i] != (a[i] ^ (b[i] & ~c[i])))
+            return 2;
+
+    zbsl_64(&d[0], &a[0], &b[0], &m[0], N);
+    for (isize i = 0; i < N; i += 1)
+        if (d[i] != ((a[i] & m[i]) | (b[i] & ~m[i])))
+            return 3;
+
+    zbsl_sel(&d32[0], &a32[0], &b32[0], &c32[0], N);
+    for (isize i = 0; i < N; i += 1)
+        if (d32[i] != (if (c32[i] < 100) a32[i] else b32[i]))
+            return 4;
+
+    zbsl1n_64(&d[0], &a[0], &b[0], &m[0], N);
+    for (isize i = 0; i < N; i += 1)
+        if (d[i] != ((~a[i] & m[i]) | (b[i] & ~m[i])))
+            return 5;
+
+    zbsl2n_64(&d[0], &a[0], &b[0], &m[0], N);
+    for (isize i = 0; i < N; i += 1)
+        if (d[i] != ((a[i] & m[i]) | (~b[i] & ~m[i])))
+            return 6;
+
+    znbsl_64(&d[0], &a[0], &b[0], &m[0], N);
+    for (isize i = 0; i < N; i += 1)
+        if (d[i] != ~((a[i] & m[i]) | (b[i] & ~m[i])))
+            return 7;
+
+    zxar_64(&d[0], &a[0], &b[0], N);
+    for (isize i = 0; i < N; i += 1)
+        if (d[i] != ((a[i] ^ b[i]) >>> 19))
+            return 8;
+    0
+}

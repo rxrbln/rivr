@@ -46,6 +46,7 @@ bool RISCV::enableExt(ExtQuery q) {
       {"zba", EXT_ZBA, 0},
       {"zbb", EXT_ZBB, FT_ROT32 | FT_ROT64 | FT_BSWAP | FT_CLZ | FT_CTZ | FT_POPCNT | FT_COUNT32 | FT_MINMAX | FT_ABS | FT_ANDN},
       {"zbc", EXT_ZBC, FT_CLMUL},
+      {"zbkb", EXT_ZBKB, FT_ROT32 | FT_ROT64 | FT_BSWAP | FT_BITREV | FT_ANDN},
       {"zbs", EXT_ZBS, 0},
       {"zabha", EXT_ZABHA, FT_ATOMIC_NARROW},
       {"zacas", EXT_ZACAS, 0},
@@ -170,6 +171,8 @@ bool RISCV::enableExt(ExtQuery q) {
     vec.caps[3] = 0;
   if (ext & EXT_ZVE32F || !(ext & EXT_D))
     vec.caps[5] = 0;
+  else if ((ext & EXT_V) && !(ext & EXT_XTHEADVECTOR))
+    vec.caps[5] |= VC_HALF;
   if (!(ext & EXT_F))
     vec.caps[4] = 0;
   if ((ext & EXT_V) && (ext & EXT_ZVFHMIN)) {
@@ -179,7 +182,7 @@ bool RISCV::enableExt(ExtQuery q) {
       vec.halfRegs = 15;
   }
   if ((ext & EXT_V) && (ext & EXT_ZVFH))
-    vec.caps[6] = VC_FLOAT | VC_FSQRT | VC_FMA | VC_RED | VC_FMIN | VC_LOGIC | VC_CMP | VC_LT;
+    vec.caps[6] = VC_FLOAT | VC_FSQRT | VC_FMA | VC_RED | VC_FMIN | VC_LOGIC | VC_CMP | VC_LT | VC_OREDF;
   // compressed instructions: the emitter shortens what has a 16-bit form
   if (ext & EXT_ZCB)
     ext |= EXT_ZCA;
@@ -227,6 +230,7 @@ void RISCV::archNames() {
       {!!(ext & EXT_ZBA), "zba1p0"},
       {!!(ext & EXT_ZBB), "zbb1p0"},
       {!!(ext & EXT_ZBC), "zbc1p0"},
+      {!!(ext & EXT_ZBKB), "zbkb1p0"},
       {!!(ext & EXT_ZBS), "zbs1p0"},
       {!!(ext & EXT_ZVBB), "zvbb1p0"},
       {!!(ext & EXT_ZVBC), "zvbc1p0"},
@@ -1305,6 +1309,7 @@ struct RvEmitter : Emitter {
       case FCVT_IF: rs2 = (w64 ? 2u : 0u) | ((u32)(m.imm >> 4) & 1); break;  // the integer side: a word
       case FMV_FX:
       case FMV_XF: break;
+      case FMVH_X_D: rs2 = 1; break;
       case FLI: rs2 = 1; break;
       case FROUND: rs2 = 4; break;
       default: rs2 = m.r[2];

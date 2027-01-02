@@ -1073,7 +1073,7 @@ struct M68kEmitter : Emitter {
                                    : m.imm == AO_AND  ? 0xC481
                                    : m.imm == AO_XOR  ? 0xB382
                                                       : 0x2401);  // add/or/and/eor.l d1, d2; move.l d1, d2
-        b16(cas);                                                // cas d0, d2, (a0)
+        b16(cas);                                                 // cas d0, d2, (a0)
         b16(0x0080);
       }
       b16(0x66F6);  // bne.s the move to d2
@@ -1234,7 +1234,7 @@ bool M68K::enableExt(ExtQuery q) {
   // misaligned accesses, scaled indexes, 32-bit displacements and branches;
   // cas of a misaligned word traps on a 68060
   static const ExtEntry exts[] = {
-      {"020", EXT_020, FT_ATOMIC | FT_ATOMIC_NARROW | FT_DIV | FT_REM | FT_MISALIGNED | FT_CLZ},
+      {"020", EXT_020, FT_ATOMIC | FT_ATOMIC_NARROW | FT_DIV | FT_REM | FT_MISALIGNED | FT_CLZ | FT_FIELD},
       {"fpu", EXT_FPU, FT_FSQRT | FT_FDIV},
       {"040", EXT_040, 0},
       {"060", EXT_040 | EXT_060, 0},

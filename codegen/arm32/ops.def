@@ -99,12 +99,17 @@ OP(NABDU,      "vabd.u",        scOp(OC_VALU),       EF_NQ_SZ,  0xF3000700)
 OP(NABAU,      "vaba.u",        scOp(OC_VALU),       EF_NQ_SZ,  0xF3000710)  // d, a, b, d: d + |a - b|
 OP(NUDOT,      "vudot.u8",      scOp(OC_VMUL),       EF_NQ,     0xFC200D10)
 OP(NSDOT,      "vsdot.s8",      scOp(OC_VMUL),       EF_NQ,     0xFC200D00)  // d, a, b, d: ARMv8.2 dotprod (4 byte products per 32-bit lane)
+OP(NUSDOT,     "vusdot.s8",     scOp(OC_VMUL),       EF_NQ,     0xFCA00D00)  // d, a (u8), b (s8), d: ARMv8.2 I8MM
 OP(NMOVI0,     "vmov.i32",      scOp(OC_VALU),       0,         0,          OF_INV)  // d: zero q register
+OP(NMOVI8,     "vmov.i8",       scOp(OC_VALU),       0,         0,          OF_INV)  // d, imm8: splat byte immediate
+OP(NMVNI0,     "vmvn.i32",      scOp(OC_VALU),       0,         0,          OF_INV)  // d: all-ones q register
 OP(NSUB,       "vsub.i",        scOp(OC_VALU),       EF_NQ_SZ,  0xF3000800)
 OP(NMUL,       "vmul.i",        scOp(OC_VMUL),       EF_NQ_SZ,  0xF2000910)
 OP(NAND,       "vand",          scOp(OC_VALU),       EF_NQ,     0xF2000110)
+OP(NBIC,       "vbic",          scOp(OC_VALU),       EF_NQ,     0xF2100110)
 OP(NORR,       "vorr",          scOp(OC_VALU),       EF_NQ,     0xF2200110)
 OP(NEOR,       "veor",          scOp(OC_VALU),       EF_NQ,     0xF3000110)
+OP(NBSL,       "vbsl",          scOp(OC_VALU),       EF_NQ,     0xF3100110)  // d, a, b, d: (d & a) | (~d & b)
 OP(NCEQ,       "vceq.i",        scOp(OC_VALU),       EF_NQ_SZ,  0xF3000810)
 OP(NCGT,       "vcgt.s",        scOp(OC_VALU),       EF_NQ_SZ,  0xF2000300)
 OP(NCGTU,      "vcgt.u",        scOp(OC_VALU),       EF_NQ_SZ,  0xF3000300)  // d, a, b: signed, unsigned a > b
@@ -128,6 +133,11 @@ OP(NMLAL,      "vmlal",         scOp(OC_VMUL),       EF_NWIDE,  0xF2800800)
 OP(NMLSL,      "vmlsl",         scOp(OC_VMUL),       EF_NWIDE,  0xF2800A00)  // d, a, b [, d]: widening mul/mla/mls of low d halves; imm = size | unsigned << 2
 OP(NABAL,      "vabal",         scOp(OC_VALU),       EF_NWIDE,  0xF2800500)  // d, a, b, d: d + |a - b| widened, of the low (imm bit 3: high) d halves
 OP(NPADAL,     "vpadal.u",      scOp(OC_VALU),       EF_NQ1_SZ, 0xF3B00680)  // d, a, d: d + the sums of a's pairs of lanes, widened (imm = size; unsigned)
+OP(NPADDLU,    "vpaddl.u",      scOp(OC_VALU),       EF_NQ1_SZ, 0xF3B00280)  // d, a: pairwise unsigned widening add (imm = size)
+OP(NCNT,       "vcnt.8",        scOp(OC_VALU),       EF_NQ1,    0xF3B00500)  // d, a: population count of each byte lane
+OP(NCLZ,       "vclz.i",        scOp(OC_VALU),       EF_NQ1_SZ, 0xF3B00480)  // d, a: leading zero count of 8/16/32-bit lanes
+OP(NPMULL,     "vmull.p64",     scOp(OC_VMUL))  // d, a, b: 64x64->128 polynomial multiply of low (imm 0) or high (imm 1) d halves
+OP(NMOVD,      "vmov.d",        scOp(OC_VALU))  // d, a [, d]: copy d half (imm bit 0) of a to d half (imm bit 1) of d
 OP(NADDL,      "vaddl",         scOp(OC_VALU),       EF_NWIDE,  0xF2800000)
 OP(NADDW,      "vaddw",         scOp(OC_VALU),       EF_NWIDE,  0xF2800100)
 OP(NSUBL,      "vsubl",         scOp(OC_VALU),       EF_NWIDE,  0xF2800200)
@@ -165,6 +175,10 @@ OP(NDUPS,      "vdup.f",        scOp(OC_VALU),       0,         0,          OF_I
 OP(NLD1,       "vld1.8",        scLd(OC_FLOAD, 5))
 OP(NST1,       "vst1.8",        scSt(OC_STORE, 5))  // d, address / address, val: vld1.8 and vst1.8 of the two d registers, of aux 8
 // bytes one d register, of 4 its first word (vld1.32/vst1.32 lane 0)
+OP(NLDSEG,     "vldseg",        0,                   0,         0,          OF_IMP)  // [rn] (or [rn]! for 16B n>=3) into q10..q(10+imm-1); aux = size | (16B << 2)
+OP(NSTSEG,     "vstseg",        0,                   0,         0,          OF_IMP)  // q10..q(10+imm-1) to [rn]
+OP(NLDSEGL,    "vldsegl",       0,                   0,         0,          OF_IMP)  // [rn]! single-structure lane load into d20..d(20+imm-1); aux = size | lane << 2
+OP(NSTSEGL,    "vstsegl",       0,                   0,         0,          OF_IMP)  // d20..d(20+imm-1) single-structure lane store to [rn]!
 OP(NMOVL,      "vmovl",         scOp(OC_VALU))  // d, a: vmovl of a's low d register, imm = log2 source lane bytes, aux 1 signed
 OP(NMOVN,      "vmovn",         scOp(OC_VALU),       EF_NQ_N,   0xF3B20200)  // d, a: d's low d register = vmovn of a, imm = log2 narrowed lane bytes
 OP(NQMOVUN,    "vqmovun",       scOp(OC_VALU),       EF_NQ_N,   0xF3B20240)  // d, a: d's low d register = vqmovun.s of a, imm = log2 narrowed lane bytes
@@ -173,6 +187,8 @@ OP(NSHRN,      "vshrn.i16",     scOp(OC_VALU))  // d, a: d's low d register (aux
 OP(VMOVRRD,    "vmov.rrd",      scOp(OC_FADD))  // lo, hi, a: the core registers of q a's low d register
 OP(CLZ,        "clz",           scOp(OC_ALU),        EF_UN,     0x016F0F10)
 OP(RBIT,       "rbit",          scOp(OC_ALU),        EF_UN,     0x06FF0F30)  // d, a
+OP(CRC32,      "crc32",         scOp(OC_MUL))  // d, rn, rm; aux: sz (0 B, 1 H, 2 W) | (C << 2: 0 IEEE, 1 Castagnoli)
+OP(PMULL32,    "vmull.p64",     scOp(OC_VMUL),       0,         0,          OF_IMP)  // d, a, b; imm 0 lo / 1 hi of 32x32->64 carry-less product (clobbers q15)
 OP(SEL,        "sel",           scOp(OC_ALU, 1, 0))
 OP(FSEL,       "fsel",          scOp(OC_FADD, 1, 0), 0,         0,          OF_IMP)  // d, x, y, imm = condition (| double << 4): d = cond ? x : y
 OP(SETCC,      "setcc",         scOp(OC_ALU, 1, 0))  // d, imm = condition

@@ -28,7 +28,11 @@ float ldf(float* p) { return p[3]; }
 void stf(float* p, float v) { p[3] = v; }
 double cvt(int x) { return x; }
 u64 bits(double x) { Bits v = {x}; return v.u; }
+double from_bits(u64 u) { Bits v; v.u = u; return v.d; }
 double one(void) { return 1; }
+u32 pk32(u32 a, u32 b) { return (a & 0xffffu) | (b << 16); }
+u32 pkh(u32 a, u32 b) { return (a & 0xffu) | ((b & 0xffu) << 8); }
+u32 sel_or(int c, u32 x, u32 m) { return c ? (x | m) : x; }
 #ifdef __GCC_HAVE_SYNC_COMPARE_AND_SWAP_4
 int add1(int* p) { return __atomic_fetch_add(p, 1, __ATOMIC_SEQ_CST); }
 unsigned char addb(unsigned char* p, unsigned char v) { return __atomic_fetch_add(p, v, __ATOMIC_SEQ_CST); }
@@ -78,7 +82,15 @@ code sh2 "sh2add c.jr"
 code bset "bset c.jr"
 code clz "clz c.jr"
 code sel "czero.eqz c.jr"
+code sel_or "czero.eqz or c.jr"
+code bits "fmv.x.w fmvh.x.d c.jr"
+code from_bits "fmvp.d.x c.jr"
 code one "fli.d c.jr"
+object "--cpu +zbkb" "0x5" rv32i2p1_m2p0_a2p1_f2p2_d2p2_c2p0_zicsr2p0_zbkb1p0
+code swap "rev8 c.jr"
+code half "zext.h c.jr"
+code pk32 "pack c.jr"
+code pkh "packh c.jr"
 object "--cpu +zbb+zcb" "0x5" rv32i2p1_m2p0_a2p1_f2p2_d2p2_c2p0_zicsr2p0_zca1p0_zcb1p0_zbb1p0
 code half "c.zext.h c.jr"
 object "--cpu +zacas+zabha" "0x5" rv32i2p1_m2p0_a2p1_f2p2_d2p2_c2p0_zicsr2p0_zabha1p0_zacas1p0

@@ -124,26 +124,32 @@ bool X86::enableExt32(ExtQuery q) {
   }
   // the levels beyond SSE2, which another unit replaces
   const u32 units = EXT_MMX | EXT_3DNOW | EXT_3DNOWEXT | EXT_SSSE3 | EXT_SSE41 | EXT_SSE42;
-  if (q.match("ssse3") || q.match("sse4.1") || q.match("sse4.2")) {
-    if (!(ext & EXT_SSE2))
-      enableExt32({"sse2"});
-    ext |= EXT_SSE3 | EXT_SSSE3 | (q.name != "ssse3" ? (u32)EXT_SSE41 : 0u) | (q.name == "sse4.2" ? EXT_SSE42 : 0u);
+  auto applySseLevel = [&] {
     if (ext & EXT_SSE42)
       features |= FT_CRC32C;
+    vec.bswap = true;
     vec.mulhrs = VecUnit::WRAPS;
     vec.perm = 16;
     vec.permPart = true;
     vec.permMem = true;
     for (u32 k = 0; k < 3; k++)
       vec.caps[k] |= VC_ABS;
+    vec.caps[1] |= VC_DOTB;
     if (ext & EXT_SSE41) {
       vec.widen = false;
       vec.mulhs = 2 | 4;
       features |= FT_FROUND | FT_FSELECT;
+      vec.fround[0] = vec.fround[1] = 0x17;
       vec.caps[0] |= VC_SMIN;
       vec.caps[1] |= VC_UMIN;
       vec.caps[2] |= VC_SMIN | VC_UMIN;
     }
+  };
+  if (q.match("ssse3") || q.match("sse4.1") || q.match("sse4.2")) {
+    if (!(ext & EXT_SSE2))
+      enableExt32({"sse2"});
+    ext |= EXT_SSE3 | EXT_SSSE3 | (q.name != "ssse3" ? (u32)EXT_SSE41 : 0u) | (q.name == "sse4.2" ? EXT_SSE42 : 0u);
+    applySseLevel();
     return true;
   }
   bool mm = q.match("mmx") || q.match("3dnow") || q.match("3dnowext"), sse = q.match("sse"), sse2 = q.match("sse2");
@@ -152,11 +158,12 @@ bool X86::enableExt32(ExtQuery q) {
   for (u32& c : vec.caps)
     c = 0;
   vec.partial = false;
-  vec.avg = vec.dotw = vec.widen = false;
+  vec.avg = vec.dotw = vec.widen = vec.bswap = false;
   vec.mulhi = vec.mulhs = vec.zip[0] = vec.zip[1] = vec.own16 = 0;
   vec.mulhrs = VecUnit::NO_ROUND;
   vec.perm = 0;
   vec.permPart = vec.permMem = false;
+  vec.fround[0] = vec.fround[1] = 0;
   vec.cvtBits = 0;
   vec.packSat = vec.casts = vec.halves = sse2 || all;
   vec.splatLocal = false;
@@ -201,18 +208,7 @@ bool X86::enableExt32(ExtQuery q) {
     vec.splatLocal = true;
     if (all) {
       ext |= EXT_SSE3 | EXT_SSSE3 | EXT_SSE41 | EXT_SSE42;
-      vec.mulhs = 2 | 4;
-      vec.mulhrs = VecUnit::WRAPS;
-      vec.widen = false;
-      vec.perm = 16;
-      vec.permPart = true;
-      vec.permMem = true;
-      for (u32 k = 0; k < 3; k++)
-        vec.caps[k] |= VC_ABS;
-      features |= FT_FROUND | FT_FSELECT | FT_CRC32C;
-      vec.caps[0] |= VC_SMIN;
-      vec.caps[1] |= VC_UMIN;
-      vec.caps[2] |= VC_SMIN | VC_UMIN;
+      applySseLevel();
     }
   }
   if (!(ext & EXT_SSE2)) {

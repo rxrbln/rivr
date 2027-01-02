@@ -1,0 +1,142 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 0
+// modes: cpu ext
+// SPARC64 VIS 3 carry-less multiply (xmulx/xmulxhi) and 64-bit add with
+// carry (addxc, FT_CARRY / FT_CARRY_SIGN)
+// ir-target: sparc64
+// ir-flags: --cpu +vis3
+// asm: xmulx
+// asm: xmulxhi
+// asm: addxc
+
+pub fn u32 clmul32(u32 a, u32 b) {
+    clmul(a, b)
+}
+
+pub fn u32 clmulh32(u32 a, u32 b) {
+    clmulh(a, b)
+}
+
+pub fn u64 clmul64(u64 a, u64 b) {
+    clmul(a, b)
+}
+
+pub fn u64 clmulh64(u64 a, u64 b) {
+    clmulh(a, b)
+}
+
+pub fn add128(*u64 out, u64 al, u64 ah, u64 bl, u64 bh) {
+    u64 sl = al + bl;
+    u64 c = if (sl < bl) 1 else 0;
+    out[0] = sl;
+    out[1] = ah + bh + c;
+}
+
+pub fn sub128(*u64 out, u64 al, u64 ah, u64 bl, u64 bh) {
+    u64 dl = al - bl;
+    u64 b = if (al < bl) 1 else 0;
+    out[0] = dl;
+    out[1] = ah - bh - b;
+}
+
+pub fn u64 ltu128(u64 al, u64 ah, u64 bl, u64 bh) {
+    ((ah < bh) as u64) | (((ah == bh) as u64) & ((al < bl) as u64))
+}
+
+pub fn u64 geu128(u64 al, u64 ah, u64 bl, u64 bh) {
+    1 - (((ah < bh) as u64) | (((ah == bh) as u64) & ((al < bl) as u64)))
+}
+
+pub fn u64 lts128(u64 al, i64 ah, u64 bl, i64 bh) {
+    ((ah < bh) as u64) | (((ah == bh) as u64) & ((al < bl) as u64))
+}
+
+pub fn u64 sel128(u64 al, u64 ah, u64 bl, u64 bh, u64 x, u64 y) {
+    u64 c = ((ah < bh) as u64) | (((ah == bh) as u64) & ((al < bl) as u64));
+    if (c != 0) x else y
+}
+
+fn u64 ref_lo(u64 a, u64 b, u32 bits) {
+    u64 r = 0;
+    for (u32 i = 0; i < bits; i += 1)
+        if (((b >> i) & 1) != 0)
+            r ^= a << i;
+    if (bits == 32) r & 0xffffffff else r
+}
+
+fn u64 ref_hi(u64 a, u64 b, u32 bits) {
+    u64 r = 0;
+    for (u32 i = 1; i < bits; i += 1)
+        if (((b >> i) & 1) != 0)
+            r ^= a >> (bits - i);
+    if (bits == 32) r & 0xffffffff else r
+}
+
+fn isize main() {
+    fn u32(u32, u32) m32 = clmul32, mh32 = clmulh32;
+    fn u64(u64, u64) m64 = clmul64, mh64 = clmulh64;
+    [6]u64 vals = [
+        0,
+        1,
+        0x53ca91ef,
+        0x80000000,
+        0xffffffffffffffff,
+        0x0123456789abcdef,
+    ];
+    for (isize i = 0; i < countof(vals); i += 1) {
+        for (isize j = 0; j < countof(vals); j += 1) {
+            u64 a = vals[i], b = vals[j];
+            if (m32(a as u32, b as u32) as u64 != ref_lo(a & 0xffffffff, b & 0xffffffff, 32))
+                return 1;
+            if (mh32(a as u32, b as u32) as u64 != ref_hi(a & 0xffffffff, b & 0xffffffff, 32))
+                return 2;
+            if (m64(a, b) != ref_lo(a, b, 64))
+                return 3;
+            if (mh64(a, b) != ref_hi(a, b, 64))
+                return 4;
+        }
+    }
+
+    fn (*u64, u64, u64, u64, u64) fadd = add128, fsub = sub128;
+    fn u64(u64, u64, u64, u64) fltu = ltu128, fgeu = geu128;
+    fn u64(u64, i64, u64, i64) flts = lts128;
+    fn u64(u64, u64, u64, u64, u64, u64) fsel = sel128;
+    [2]u64 r;
+
+    fadd(&r[0], 0xffffffffffffffff, 0, 1, 0);
+    if (r[0] != 0 || r[1] != 1)
+        return 5;
+    fadd(&r[0], 0xffffffffffffffff, 0xffffffffffffffff, 1, 0);
+    if (r[0] != 0 || r[1] != 0)
+        return 6;
+    fadd(&r[0], 10, 20, 30, 40);
+    if (r[0] != 40 || r[1] != 60)
+        return 7;
+
+    fsub(&r[0], 0, 1, 1, 0);
+    if (r[0] != 0xffffffffffffffff || r[1] != 0)
+        return 8;
+    fsub(&r[0], 0, 0, 1, 0xffffffffffffffff);
+    if (r[0] != 0xffffffffffffffff || r[1] != 0)
+        return 9;
+    fsub(&r[0], 5, 10, 5, 10);
+    if (r[0] != 0 || r[1] != 0)
+        return 10;
+
+    if (fltu(1, 0, 2, 0) != 1 || fltu(2, 0, 1, 0) != 0 || fltu(5, 3, 5, 3) != 0)
+        return 11;
+    if (fltu(0xffffffffffffffff, 0, 0, 1) != 1 || fltu(0, 1, 0xffffffffffffffff, 0) != 0)
+        return 12;
+    if (fgeu(5, 3, 5, 3) != 1 || fgeu(4, 3, 5, 3) != 0 || fgeu(0, 1, 0xffffffffffffffff, 0) != 1)
+        return 13;
+    if (flts(0, -1, 0, 0) != 1 || flts(0, 0, 0, -1) != 0)
+        return 14;
+    if (flts(0, -1, 1, -1) != 1 || flts(1, -1, 0, -1) != 0)
+        return 15;
+    if (flts(0xffffffffffffffff, -1, 0, 0) != 1)
+        return 16;
+    if (fsel(1, 2, 2, 2, 77, 88) != 77 || fsel(2, 2, 1, 2, 77, 88) != 88)
+        return 17;
+    0
+}

@@ -1,0 +1,84 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 0
+// NEON FEAT_SHA3 (+sha3) fusion: eor3, bcax, xar, rax1
+// modes: ext
+// ir-target: arm64
+// ir-flags: --cpu +sha3
+// asm: eor3.v
+// asm: bcax.v
+// asm: xar.v
+// asm: rax1.v
+
+pub fn veor3_64(*u64 d, *u64 a, *u64 b, *u64 c, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        d[i] = a[i] ^ b[i] ^ c[i];
+}
+
+pub fn veor5_64(*u64 d, *u64 a, *u64 b, *u64 c, *u64 e, *u64 f, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        d[i] = a[i] ^ b[i] ^ c[i] ^ e[i] ^ f[i];
+}
+
+pub fn vbcax_64(*u64 d, *u64 a, *u64 b, *u64 c, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        d[i] = a[i] ^ (b[i] & ~c[i]);
+}
+
+pub fn vxar_64(*u64 d, *u64 a, *u64 b, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        d[i] = (a[i] ^ b[i]) >>> 17;
+}
+
+pub fn vxarl_64(*u64 d, *u64 a, *u64 b, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        d[i] = (a[i] ^ b[i]) <<< 23;
+}
+
+pub fn vrax1_64(*u64 d, *u64 a, *u64 b, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        d[i] = a[i] ^ (b[i] <<< 1);
+}
+
+fn isize main() {
+    const isize N = 19;
+    [N]u64 a, b, c, e, f, d;
+    for (isize i = 0; i < N; i += 1) {
+        a[i] = (i as u64) * 0x1111_2222_3333_4445 + 0x0f0f_00ff_1234_5678;
+        b[i] = (i as u64) * 0x5555_6666_7777_8889 + 0xaa55_33cc_9abc_def0;
+        c[i] = (i as u64) * 0x9999_aaaa_bbbb_cccd + 0xf00f_55aa_0fed_cba9;
+        e[i] = (i as u64) * 0xdead_beef_cafe_bab1 + 7;
+        f[i] = (i as u64) * 0x0123_4567_89ab_cdef + 13;
+    }
+
+    veor3_64(&d[0], &a[0], &b[0], &c[0], N);
+    for (isize i = 0; i < N; i += 1)
+        if (d[i] != (a[i] ^ b[i] ^ c[i]))
+            return 1;
+
+    veor5_64(&d[0], &a[0], &b[0], &c[0], &e[0], &f[0], N);
+    for (isize i = 0; i < N; i += 1)
+        if (d[i] != (a[i] ^ b[i] ^ c[i] ^ e[i] ^ f[i]))
+            return 2;
+
+    vbcax_64(&d[0], &a[0], &b[0], &c[0], N);
+    for (isize i = 0; i < N; i += 1)
+        if (d[i] != (a[i] ^ (b[i] & ~c[i])))
+            return 3;
+
+    vxar_64(&d[0], &a[0], &b[0], N);
+    for (isize i = 0; i < N; i += 1)
+        if (d[i] != ((a[i] ^ b[i]) >>> 17))
+            return 4;
+
+    vxarl_64(&d[0], &a[0], &b[0], N);
+    for (isize i = 0; i < N; i += 1)
+        if (d[i] != ((a[i] ^ b[i]) <<< 23))
+            return 5;
+
+    vrax1_64(&d[0], &a[0], &b[0], N);
+    for (isize i = 0; i < N; i += 1)
+        if (d[i] != (a[i] ^ (b[i] <<< 1)))
+            return 6;
+    0
+}

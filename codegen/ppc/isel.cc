@@ -6,7 +6,7 @@
 
 namespace ppc {
 
-RIVR_NOINLINE void li(Vec<MInst>& out, u32 rd, i64 v) {
+RIVR_NOINLINE void li(Vec<MInst>& out, u32 rd, i64 v, bool isa31) {
   auto orImm = [&](u16 op, u32 imm) {
     pushI(out, op, rd, rd, imm);
   };
@@ -15,11 +15,20 @@ RIVR_NOINLINE void li(Vec<MInst>& out, u32 rd, i64 v) {
     m.nu = 0;
     return;
   }
+  if (v >= INT32_MIN && v <= INT32_MAX && !(v & 0xffff)) {
+    MInst& m = pushI(out, LIS, rd, 0, (i16)(v >> 16));
+    m.nu = 0;
+    return;
+  }
+  if (isa31 && fits34(v)) {
+    MInst& m = pushI(out, PADDI, rd, 0, v);
+    m.nu = 0;
+    return;
+  }
   if (v >= INT32_MIN && v <= INT32_MAX) {
     MInst& m = pushI(out, LIS, rd, 0, (i16)(v >> 16));
     m.nu = 0;
-    if (v & 0xffff)
-      orImm(ORI, (u32)(v & 0xffff));
+    orImm(ORI, (u32)(v & 0xffff));
     return;
   }
   if ((u64)v >= 0xffff8000ull && (u64)v <= 0xffffffffull) {
@@ -28,7 +37,7 @@ RIVR_NOINLINE void li(Vec<MInst>& out, u32 rd, i64 v) {
     pushI(out, CLRLDI, rd, rd, 32);
     return;
   }
-  li(out, rd, (i32)(v >> 32));
+  li(out, rd, (i32)(v >> 32), isa31);
   if (v >> 32)
     pushI(out, SLDI, rd, rd, 32);
   if ((v >> 16) & 0xffff)
@@ -150,7 +159,8 @@ struct Sel : ISel {
           for (Inst* i : b->insts) {
             if (i->dead)
               continue;
-            if (i->op == ::Op::VPerm || i->op == ::Op::VDotB || (i->op == ::Op::VStore && i->aux == 4 && i->size < 16))
+            if (i->op == ::Op::VPerm || i->op == ::Op::VDotB || i->op == ::Op::VZip ||
+                (i->op == ::Op::VStore && i->aux == 4 && i->size < 16))
               swapLE = true;
             if (i->op == ::Op::Arg || i->op == ::Op::CallRes || i->op == ::Op::Ret || isCall(i)) {
               swapLE |= isVecTy(i->ty);
@@ -241,8 +251,104 @@ struct Sel : ISel {
   // conversion of a block, so the scheduler may overlap them
   Vec<u32> cvtSlots;
   u32 cvtNext = 0;
+  struct XxevalTree {
+    Inst* leaf[3];
+    u8 nl, imm;
+  };
+  Vec<u8> xxevalMark;
+  Vec<u32> xxevalIdx;
+  Vec<XxevalTree> xxevalTrees;
+  RIVR_NOINLINE bool canXxevalOp(Inst* x, Block* b) {
+    if (x->dead || x->bb != b || !isVecTy(x->ty))
+      return false;
+    if (x->op != ::Op::And && x->op != ::Op::Or && x->op != ::Op::Xor && x->op != ::Op::Not)
+      return false;
+    if (flipOnly(x) || allFused(x) || inBlend(x))
+      return false;
+    BitMux bl;
+    return !blendOf(x, bl);
+  }
+  RIVR_NOINLINE void matchXxeval(Block* b) {
+    if (!xxevalMark.n) {
+      xxevalMark.assign(f.nextId, 0);
+      xxevalIdx.assign(f.nextId, 0);
+    }
+    auto addLeaf = [](Vec<Inst*>& ls, Inst* x) {
+      for (Inst* y : ls)
+        if (y == x)
+          return;
+      ls.push(x);
+    };
+    for (u32 idx = b->insts.n; idx-- > 0;) {
+      Inst* root = b->insts[idx];
+      if (xxevalMark[root->id] || !canXxevalOp(root, b))
+        continue;
+      Vec<Inst*> nodes, leaves;
+      nodes.push(root);
+      for (Inst* x : root->args)
+        addLeaf(leaves, x);
+      bool progress = true;
+      while (progress) {
+        progress = false;
+        for (u32 k = 0; k < leaves.n; k++) {
+          Inst* c = leaves[k];
+          if (!canXxevalOp(c, b) || realUsers(c) != 1 || xxevalMark[c->id])
+            continue;
+          Vec<Inst*> trial, extra;
+          for (u32 j = 0; j < leaves.n; j++)
+            if (j != k)
+              trial.push(leaves[j]);
+          extra.push(c);
+          for (Inst* a : c->args) {
+            if (a->op == ::Op::Not && canXxevalOp(a, b) && realUsers(a) == 1 && !xxevalMark[a->id]) {
+              bool dup = false;
+              for (Inst* e : extra)
+                if (e == a)
+                  dup = true;
+              if (!dup)
+                extra.push(a);
+              addLeaf(trial, a->args[0]);
+            } else {
+              addLeaf(trial, a);
+            }
+          }
+          if (trial.n <= 3) {
+            leaves = std::move(trial);
+            for (Inst* e : extra)
+              nodes.push(e);
+            progress = true;
+            break;
+          }
+        }
+      }
+      if (nodes.n < 2 || !leaves.n || leaves.n > 3)
+        continue;
+      // Power ISA 3.1 xxeval truth table: index = 4*A + 2*B + C selects IMM.bit[index] (MSB = bit 0)
+      static const u8 ttVar[3] = {0x0F, 0x33, 0x55};
+      auto evalTT = [&](auto& self, Inst* x) -> u8 {
+        for (u32 k = 0; k < leaves.n; k++)
+          if (leaves[k] == x)
+            return ttVar[k];
+        u8 a = self(self, x->args[0]);
+        if (x->op == ::Op::Not)
+          return (u8)~a;
+        u8 bv = self(self, x->args[1]);
+        return x->op == ::Op::And ? (u8)(a & bv) : x->op == ::Op::Or ? (u8)(a | bv)
+                                                                     : (u8)(a ^ bv);
+      };
+      u8 imm = evalTT(evalTT, root);
+      xxevalMark[root->id] = 2;
+      for (u32 j = 1; j < nodes.n; j++)
+        xxevalMark[nodes[j]->id] = 1;
+      XxevalTree t = {{leaves[0], leaves.n > 1 ? leaves[1] : leaves[0], leaves.n > 2 ? leaves[2] : leaves[0]}, (u8)leaves.n, imm};
+      xxevalIdx[root->id] = xxevalTrees.n;
+      xxevalTrees.push(t);
+    }
+  }
   void prepare(Block* b) override {
     cvtNext = 0;
+    if (isa31() && vsx() && hasVecOps())
+      matchXxeval(b);
     // fold condbr of two integer compares (c1 & c2, c1 | c2) into two branches
     Inst* t = b->term();
     if (t && t->op == ::Op::CondBr) {
@@ -411,7 +517,7 @@ struct Sel : ISel {
         return;
       }
       u32 t = newV();
-      li(cb->insts, t, (i64)(u16)c->imm);
+      li(cb->insts, t, (i64)(u16)c->imm, isa31());
       putI(MTVSRD, d, t, 0);
       return;
     }
@@ -441,11 +547,11 @@ struct Sel : ISel {
       memcpy(&bits, &db, 8);
     }
     u32 t = newV();
-    li(cb->insts, t, (i64)bits);
+    li(cb->insts, t, (i64)bits, isa31());
     putI(MTVSRD, d, t, 0);
   }
 
-  void selImm(u32 d, i64 v) override { li(cb->insts, d, v); }
+  void selImm(u32 d, i64 v) override { li(cb->insts, d, v, isa31()); }
   void selFConst(u32 d, Inst* i) override { fconst(d, i); }
   void selLa(u32 d, Inst* i) override { la(d, (u32)i->imm, i->op == ::Op::Func); }
   void selMov(u32 d, u32 s, u8 ty) override {
@@ -499,7 +605,7 @@ struct Sel : ISel {
   }
   RIVR_NOINLINE u32 kreg(i64 k) {
     u32 t = newV();
-    li(cb->insts, t, k);
+    li(cb->insts, t, k, isa31());
     return t;
   }
 
@@ -717,7 +823,7 @@ struct Sel : ISel {
   RIVR_NOINLINE void insert(Inst* i, const Insert& r) {
     u32 s = r.y ? reg(r.y) : newV();
     if (!r.y)
-      li(cb->insts, s, r.k);
+      li(cb->insts, s, r.k, isa31());
     if (r.bits == 32 && !w32 && !r.upx)
       putI(CLRLDI, v(i), reg(r.x), 32);
     else
@@ -806,7 +912,8 @@ struct Sel : ISel {
   }
 
   // X-form: base + index, without shift or displacement
-  bool dispOk(i64 d) override { return fits16(d); }
+  bool dispOk(i64 d) override { return isa31() ? fits34(d) : fits16(d); }
+  bool dataNear(i64 d, u32) override { return fits16(d); }
   // 64-bit: addis of r2 and the access at the low part, DS-form (ld, std,
   // lwa) where it is a multiple of 4
   bool dataFold(Inst* g, i64 d, u32 size) override { return !w32 && (size <= 4 || (M.globals[(u32)g->imm].align >= 4 && !(d & 3))); }
@@ -817,6 +924,12 @@ struct Sel : ISel {
     bool ok = foldsData && m.op != LXSIHZX && m.op != STXSIHX &&
               (!ds || (r.base && r.base->op == ::Op::Global && M.globals[(u32)r.base->imm].align >= 4 && !(r.disp & 3)));
     placeAddr(r, m, baseIdx, size, R2, ok);
+    if (isa31() && !m.index && !(m.flags & (MF_DATA | MF_FRAME)) && fits34(m.imm) && (!fits16(m.imm) || (m.imm & 3))) {
+      if (m.op == LD)
+        m.op = PLD;
+      else if (m.op == STD)
+        m.op = PSTD;
+    }
   }
 
   // update forms (pre: lwzu, stfdu): not lwa (no D form), not byte-reversed
@@ -1589,7 +1702,7 @@ struct Sel : ISel {
         m.imm = r.disp;
         return;
       }
-      if (r.base && !(r.disp & 15)) {
+      if (r.base && !(r.disp & 15) && fits16(r.disp)) {
         m.r[baseIdx] = reg(r.base);
         m.imm = r.disp;
         return;
@@ -2257,6 +2370,15 @@ struct Sel : ISel {
     if (((i->op == ::Op::Xor || i->op == ::Op::VSplat) && flipOnly(i)) || allFused(i) || inMla(i) ||
         ((i->op == ::Op::And || i->op == ::Op::Xor) && inBlend(i)))
       return;
+    if (xxevalMark.n && xxevalMark[i->id] == 1)
+      return;
+    if (xxevalMark.n && xxevalMark[i->id] == 2) {
+      const XxevalTree& xt = xxevalTrees[xxevalIdx[i->id]];
+      u32 ra = reg(xt.leaf[0]), rb = xt.nl > 1 ? reg(xt.leaf[1]) : ra, rc = xt.nl > 2 ? reg(xt.leaf[2]) : rb;
+      MInst& m = putR3(XXEVAL, v(i), ra, rb, rc);
+      m.imm = xt.imm;
+      return;
+    }
     if (Inst* p = mulOf(i)) {
       u32 ra = reg(p->args[0]), rb = reg(p->args[1]);
       putR3(VMLADDUHM, v(i), ra, rb, reg(i->args[i->args[0] == p]));
@@ -2500,6 +2622,113 @@ struct Sel : ISel {
                                    : XXBRD,
            v(i), reg(a), 0);
       break;
+    case ::Op::Clz:
+      putI((u16)(VCLZB + k), v(i), reg(a), 0);
+      break;
+    case ::Op::Popcnt:
+      putI((u16)(VPOPCNTB + k), v(i), reg(a), 0);
+      break;
+    case ::Op::Ctz:
+      if (isa3()) {
+        putI((u16)(VCTZB + k), v(i), reg(a), 0);
+      } else {
+        u32 ra = reg(a), t1 = newV(RC_VEC), t2 = newV(RC_VEC);
+        putR((u16)(VADDUBM + k), t1, ra, vsplti(2, -1));
+        putR(VANDC, t2, t1, ra);
+        putI((u16)(VPOPCNTB + k), v(i), t2, 0);
+      }
+      break;
+    // 4-bit nibble lookup via vperm (lut || lut ignores bits 4..7), then byte reverse for lanes > 1B
+    case ::Op::BitRev: {
+      u32 ra = reg(a), c4 = vsplti(0, 4);
+      u32 rh = kreg(0x0008040C020A060Ell), rl = kreg(0x0109050D030B070Fll), lut = newV(RC_VEC);
+      if (isa3()) {
+        putR(MTVSRDD, lut, rh, rl);
+      } else {
+        u32 vh = newV(RC_VEC), vl = newV(RC_VEC);
+        putI(MTVSRD, vh, rh, 0);
+        putI(MTVSRD, vl, rl, 0);
+        putR(XXPERMDI, lut, vh, vl);
+      }
+      u32 hi = newV(RC_VEC), rlo = newV(RC_VEC), rhi = newV(RC_VEC), rlo4 = newV(RC_VEC);
+      u32 res = k ? newV(RC_VEC) : v(i);
+      putR(VSRB, hi, ra, c4);
+      putR3(VPERM, rlo, lut, lut, ra);
+      putR3(VPERM, rhi, lut, lut, hi);
+      putR(VSLB, rlo4, rlo, c4);
+      putR(VOR, res, rlo4, rhi);
+      if (k) {
+        if (isa3()) {
+          putI(k == 1 ? XXBRH : k == 2 ? XXBRW
+                                       : XXBRD,
+               v(i), res, 0);
+        } else {
+          u32 z = kreg(0), c = newV(RC_VEC), p = newV(RC_VEC);
+          putI(LVSL, c, z, 0);
+          putR(VXOR, p, c, vsplti(0, (1u << k) - 1)).aux = 1;
+          putR3(VPERM, v(i), res, res, p);
+        }
+      }
+      break;
+    }
+    // 2x64-bit carry-less multiply: isolate each lane against zero so vpmsumd produces its 128-bit product
+    case ::Op::Clmul:
+    case ::Op::ClmulH: {
+      u32 ra = reg(a), rb = reg(b), z = vsplti(2, 0);
+      u32 va0 = newV(RC_VEC), va1 = newV(RC_VEC), p0 = newV(RC_VEC), p1 = newV(RC_VEC);
+      putRI(XXPERMDI, va0, ra, z, 0);
+      putRI(XXPERMDI, va1, z, ra, 1);
+      putR(VPMSUMD, p0, va0, rb);
+      putR(VPMSUMD, p1, va1, rb);
+      putRI(XXPERMDI, v(i), p0, p1, i->op == ::Op::Clmul ? 3 : 0);
+      break;
+    }
+    // XOR with (16 - laneBytes) reverses lanes identically in BE, LE and unswapped POWER8 LE
+    case ::Op::VReverse: {
+      u32 ra = reg(a);
+      if (k == 3 && vsx()) {
+        putRI(XXPERMDI, v(i), ra, ra, 2);
+      } else {
+        u32 z = kreg(0), c = newV(RC_VEC), p = newV(RC_VEC);
+        putI(LVSL, c, z, 0);
+        putR(VXOR, p, c, vsplti(0, 16 - (1 << k))).aux = 1;
+        putR3(VPERM, v(i), ra, ra, p);
+      }
+      break;
+    }
+    case ::Op::VZip: {
+      u32 ra = reg(a), rb = reg(b);
+      u32 first = be ? ra : rb, second = be ? rb : ra;
+      if (k == 3) {
+        bool hi = be != (bool)(i->imm & 1);
+        putRI(XXPERMDI, v(i), first, second, hi ? 0 : 3);
+      } else if (i->imm < 2) {
+        bool hi = be != (bool)(i->imm & 1);
+        putR((u16)((hi ? VMRGHB : VMRGLB) + k), v(i), first, second);
+      } else {
+        bool odd = (bool)(i->imm & 1);
+        if ((be == odd) && (k < 2 || vsx())) {
+          putR((u16)(VPKUHUM + k), v(i), first, second);
+        } else {
+          u32 z = kreg(0), c = newV(RC_VEC), p = newV(RC_VEC);
+          putI(LVSL, c, z, 0);
+          if (k == 0) {
+            putR(VADDUBM, p, c, c).aux = 1;
+          } else {
+            u32 m = newV(RC_VEC);
+            putR(VAND, m, c, vsplti(0, -(1 << k))).aux = 1;
+            putR(VADDUBM, p, c, m).aux = 1;
+          }
+          if (be == odd) {
+            u32 p2 = newV(RC_VEC);
+            putR(VADDUBM, p2, p, vsplti(0, 4)).aux = 1;
+            p = p2;
+          }
+          putR3(VPERM, v(i), first, second, p);
+        }
+      }
+      break;
+    }
     // realignment by -a (lvsr or lvsl and vperm, AltiVec PEM 3.1.6): an
     // aligned a takes all of hi;
     // little endian reverses the bytes, the control and the operands
@@ -2734,6 +2963,8 @@ struct Sel : ISel {
         putI(ADDI, v(i), reg(a), b->imm);
       else if (isC(b) && !(b->imm & 0xffff) && fits16(b->imm >> 16))
         putI(ADDIS, v(i), reg(a), b->imm >> 16);
+      else if (isa31() && isC(b) && fits34(b->imm))
+        putI(PADDI, v(i), reg(a), b->imm);
       else
         rr(ADD, i, a, b);
       break;
@@ -2752,6 +2983,8 @@ struct Sel : ISel {
         putI(ADDI, v(i), reg(a), -(i64)(u64)b->imm);
       else if (isC(b) && !(-(u64)b->imm & 0xffff) && fits16((i64) - (u64)b->imm >> 16))
         putI(ADDIS, v(i), reg(a), (i64) - (u64)b->imm >> 16);
+      else if (isa31() && isC(b) && b->imm != INT64_MIN && fits34(-b->imm))
+        putI(PADDI, v(i), reg(a), -b->imm);
       else
         rr(SUBF, i, b, a);
       break;
@@ -3062,7 +3295,7 @@ struct Sel : ISel {
         u32 x = r.index ? reg(r.index) : 0;
         if (r.disp) {
           x = newV();
-          li(cb->insts, x, r.disp);
+          li(cb->insts, x, r.disp, isa31());
         }
         if (x) {
           m.r[1] = x;

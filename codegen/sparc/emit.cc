@@ -216,7 +216,7 @@ bool SPARC::enableExt(ExtQuery q) {
   }
   if (ext & S_VIS3) {
     vis3 = true;
-    features |= FT_FMOVE | FT_CLZ;
+    features |= FT_FMOVE | FT_CLZ | (v9 ? (u64)(FT_CLMUL | FT_CARRY | FT_CARRY_SIGN) : 0ull);
     vec.caps[1] |= VC_SHL | VC_SHRL | VC_SHRA;
     vec.caps[2] |= VC_SHL | VC_SHRL | VC_SHRA;
   }
@@ -570,7 +570,7 @@ struct SparcEmitter : Emitter {
     bool clob;
     instOperands(T, f, m, d.uses, d.defs, clob);
     dsEarly(m, d.uses, d.defs);
-    if (m.op == CMP || m.op == ADDCC || m.op == SUBCC || m.op == SUBXCC || (m.op <= XNOR && (m.aux & 1)) || m.op == FCMP || m.op == TA ||
+    if (m.op == CMP || m.op == ADDCC || m.op == SUBCC || m.op == SUBXCC || m.op == ADDXCCC || (m.op <= XNOR && (m.aux & 1)) || m.op == FCMP || m.op == TA ||
         m.op == CBCOND || m.op == MULSCC || (m.op == ATOMIC_RMW && m.imm != AO_FENCE))
       d.defs.push(CC);
     if (m.op == MULSCC)
@@ -579,7 +579,7 @@ struct SparcEmitter : Emitter {
       d.uses.push(YREG);
     if (m.op == MULSCC || m.op == WRY || m.op == UMUL || m.op == SMUL || m.op == MULHU)
       d.defs.push(YREG);
-    if (m.op == ADDX || m.op == SUBX || m.op == SUBXCC || m.op == SETCC || m.op == MOVCC || m.op == FMOVCC)
+    if (m.op == ADDX || m.op == SUBX || m.op == SUBXCC || m.op == ADDXC || m.op == ADDXCCC || m.op == SETCC || m.op == MOVCC || m.op == FMOVCC)
       d.uses.push(CC);
     if (m.op == ALIGNADDR || m.op == BMASK || m.op == WRGSR)
       d.defs.push(GSR);

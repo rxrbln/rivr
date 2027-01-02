@@ -1,0 +1,68 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 0
+// modes: ext
+// ir-target: arm
+// ir-flags: --cpu +pmull
+// asm: vmull.p64
+
+pub fn u32 mul32(u32 a, u32 b) {
+    clmul(a, b)
+}
+
+pub fn u32 mulh32(u32 a, u32 b) {
+    clmulh(a, b)
+}
+
+pub fn u64 mul64(u64 a, u64 b) {
+    clmul(a, b)
+}
+
+pub fn u64 mulh64(u64 a, u64 b) {
+    clmulh(a, b)
+}
+
+fn u64 ref_lo(u64 a, u64 b, u32 bits) {
+    u64 r = 0;
+    for (u32 i = 0; i < bits; i += 1)
+        if (((b >> i) & 1) != 0)
+            r ^= a << i;
+    if (bits == 32) r & 0xffffffff else r
+}
+
+fn u64 ref_hi(u64 a, u64 b, u32 bits) {
+    u64 r = 0;
+    for (u32 i = 1; i < bits; i += 1)
+        if (((b >> i) & 1) != 0)
+            r ^= a >> (bits - i);
+    if (bits == 32) r & 0xffffffff else r
+}
+
+fn isize main() {
+    fn u32(u32, u32) f32 = mul32;
+    fn u32(u32, u32) fh32 = mulh32;
+    fn u64(u64, u64) f64 = mul64;
+    fn u64(u64, u64) fh64 = mulh64;
+    [6]u64 vals = [
+        0,
+        1,
+        0x53ca91ef,
+        0x80000000,
+        0xffffffffffffffff,
+        0x0123456789abcdef,
+    ];
+    for (isize i = 0; i < countof(vals); i += 1) {
+        for (isize j = 0; j < countof(vals); j += 1) {
+            u64 a = vals[i], b = vals[j];
+            if (f32(a as u32, b as u32) as u64 != ref_lo(a & 0xffffffff, b & 0xffffffff, 32))
+                return 1;
+            if (fh32(a as u32, b as u32) as u64 != ref_hi(a & 0xffffffff, b & 0xffffffff, 32))
+                return 2;
+            if (f64(a, b) != ref_lo(a, b, 64))
+                return 3;
+            if (fh64(a, b) != ref_hi(a, b, 64))
+                return 4;
+        }
+    }
+    0
+}

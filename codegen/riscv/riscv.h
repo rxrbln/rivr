@@ -101,7 +101,8 @@ enum Ext : u32 { EXT_ZBA = 1u << 0,
                  EXT_ZCA = 1u << 24,
                  EXT_ZACAS = 1u << 25,
                  EXT_ZABHA = 1u << 26,
-                 EXT_ZVBC = 1u << 27 };
+                 EXT_ZVBC = 1u << 27,
+                 EXT_ZBKB = 1u << 28 };
 
 inline MInst mB(u16 op, u32 a, u32 b, u32 blk) {
   MInst m;
@@ -171,7 +172,7 @@ struct RISCV : Target {
   bool fullCopy(const MInst& m) override;
   bool isCopy(const MInst& m, u32& d, u32& s) override;
   bool earlyDef(const MInst& m) override {
-    return (m.op >= VZEXT_VF2 && m.op <= VNCLIPU_WI) || (m.op >= VWADDU_VV && m.op <= VWMUL_VX) ||
+    return (m.op >= VZEXT_VF2 && m.op <= VNCLIPU_WI) || (m.op >= VWADDU_VV && m.op <= VWSLL_VI) ||
            m.op == VFWMUL_VV || m.op == VSLIDE1UP_VX || m.op == VFSLIDE1UP_VF;
   }
   bool remat(const MInst& m) override {

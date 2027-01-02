@@ -30,6 +30,8 @@ static const VecForm vecForms[] = {
     {::Op::Xor, VL_INT, VS_BIN, XOR},
     {::Op::Not, VL_INT, VS_IMM, XORI, -1},
     {::Op::Mul, VL_16, VS_BIN, PMPY2},
+    {::Op::MulHU, VL_16, VS_BIN, PMPYU16},
+    {::Op::MulHS, VL_16, VS_BIN, PMPYS16},
     {::Op::Shl, VL_16, VS_SHIFT, PSHLI, 1 << 8},
     {::Op::Shl, VL_32, VS_SHIFT, PSHLI, 2 << 8},
     {::Op::ShrL, VL_16, VS_SHIFT, PSHRUI, 1 << 8},
@@ -37,6 +39,8 @@ static const VecForm vecForms[] = {
     {::Op::ShrA, VL_16, VS_SHIFT, PSHRI, 1 << 8},
     {::Op::ShrA, VL_32, VS_SHIFT, PSHRI, 2 << 8},
     {::Op::FNeg, VL_F32, VS_UN, FPNEG},
+    {::Op::FMin, VL_F32, VS_BIN, FPMIN},
+    {::Op::FMax, VL_F32, VS_BIN, FPMAX},
 };
 
 namespace {

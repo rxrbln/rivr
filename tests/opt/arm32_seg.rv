@@ -1,0 +1,184 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 0
+// modes: ext
+// ir-target: arm
+// ir-flags: --cpu +neon
+// asm: vldseg
+// asm: vstseg
+// asm: vldsegl
+// asm: vstsegl
+
+// 2-field u8 (16B channels: 4-reg vld2/vst2)
+pub fn swap2_u8(*u8 d, *u8 s, isize n) {
+    for (isize i = 0; i < n; i += 1) {
+        d[2 * i] = s[2 * i + 1];
+        d[2 * i + 1] = s[2 * i];
+    }
+}
+
+// 3-field u8 (16B channels: dual vld3/vst3)
+pub fn rgb_bgr_u8(*u8 d, *u8 s, isize n) {
+    for (isize i = 0; i < n; i += 1) {
+        d[3 * i] = s[3 * i + 2];
+        d[3 * i + 1] = s[3 * i + 1];
+        d[3 * i + 2] = s[3 * i];
+    }
+}
+
+// 4-field u8 (16B channels: dual vld4/vst4)
+pub fn rgba_bgra_u8(*u8 d, *u8 s, isize n) {
+    for (isize i = 0; i < n; i += 1) {
+        d[4 * i] = s[4 * i + 2];
+        d[4 * i + 1] = s[4 * i + 1];
+        d[4 * i + 2] = s[4 * i];
+        d[4 * i + 3] = s[4 * i + 3];
+    }
+}
+
+// 3-field u8 widened to u16 (8B channels: single inc=2 vld3/vst3 + narrowing)
+pub fn rgb_tint_u16(*u8 d, *u8 s, isize n) {
+    for (isize i = 0; i < n; i += 1) {
+        u16 r = s[3 * i] as u16, g = s[3 * i + 1] as u16, b = s[3 * i + 2] as u16;
+        d[3 * i] = ((r * 3 + g + 2) >> 2) as u8;
+        d[3 * i + 1] = ((g * 3 + b + 2) >> 2) as u8;
+        d[3 * i + 2] = ((b * 3 + r + 2) >> 2) as u8;
+    }
+}
+
+// 3-field u8 widened to u32 (4B channels: vldsegl/vstsegl; >16-bit products)
+pub fn rgb_mix_u32(*u8 d, *u8 s, isize n) {
+    for (isize i = 0; i < n; i += 1) {
+        u32 r = s[3 * i] as u32, g = s[3 * i + 1] as u32, b = s[3 * i + 2] as u32;
+        d[3 * i] = ((r * 19595 + g * 38470 + b * 7471) >> 16) as u8;
+        d[3 * i + 1] = ((r * 7471 + g * 19595 + b * 38470) >> 16) as u8;
+        d[3 * i + 2] = ((r * 38470 + g * 7471 + b * 19595) >> 16) as u8;
+    }
+}
+
+// 4-field u8 widened to u32 (4B channels: vldsegl/vstsegl)
+pub fn rgba_mix_u32(*u8 d, *u8 s, isize n) {
+    for (isize i = 0; i < n; i += 1) {
+        u32 r = s[4 * i] as u32, g = s[4 * i + 1] as u32;
+        u32 b = s[4 * i + 2] as u32, a = s[4 * i + 3] as u32;
+        d[4 * i] = ((r * 100000 + a * 50000) >> 17) as u8;
+        d[4 * i + 1] = ((g * 100000 + a * 50000) >> 17) as u8;
+        d[4 * i + 2] = ((b * 100000 + a * 50000) >> 17) as u8;
+        d[4 * i + 3] = (255 - a) as u8;
+    }
+}
+
+// 3-field u16 (16B channels: dual vld3.16/vst3.16)
+pub fn rgb_u16(*u16 d, *u16 s, isize n) {
+    for (isize i = 0; i < n; i += 1) {
+        d[3 * i] = s[3 * i] + s[3 * i + 1];
+        d[3 * i + 1] = s[3 * i + 1] + s[3 * i + 2];
+        d[3 * i + 2] = s[3 * i + 2] + s[3 * i];
+    }
+}
+
+// 4-field u32 (16B channels: dual vld4.32/vst4.32)
+pub fn quad_u32(*u32 d, *u32 s, isize n) {
+    for (isize i = 0; i < n; i += 1) {
+        u32 a = s[4 * i], b = s[4 * i + 1], c = s[4 * i + 2], e = s[4 * i + 3];
+        d[4 * i] = a ^ b;
+        d[4 * i + 1] = b + c;
+        d[4 * i + 2] = c - e;
+        d[4 * i + 3] = e ^ a;
+    }
+}
+
+// 3-field f32 (16B channels: dual vld3.32/vst3.32)
+pub fn vec3_f32(*f32 d, *f32 s, isize n) {
+    for (isize i = 0; i < n; i += 1) {
+        f32 x = s[3 * i], y = s[3 * i + 1], z = s[3 * i + 2];
+        d[3 * i] = x + y;
+        d[3 * i + 1] = y + z;
+        d[3 * i + 2] = z + x;
+    }
+}
+
+fn isize main() {
+    const isize N = 37;
+    [4 * N]u8 sb, db;
+    [3 * N]u16 sh, dh;
+    [4 * N]u32 sw, dw;
+    [3 * N]f32 sf, df;
+    for (isize i = 0; i < countof(sb); i += 1)
+        sb[i] = (i * 53 + 17) as u8;
+    for (isize i = 0; i < countof(sh); i += 1)
+        sh[i] = (i * 313 + 7) as u16;
+    for (isize i = 0; i < countof(sw); i += 1)
+        sw[i] = (i as u32) * 0x10203 + 0x55;
+    for (isize i = 0; i < countof(sf); i += 1)
+        sf[i] = (i % 19 - 9) as f32;
+
+    swap2_u8(&db[0], &sb[0], N);
+    for (isize i = 0; i < N; i += 1)
+        if (db[2 * i] != sb[2 * i + 1] || db[2 * i + 1] != sb[2 * i])
+            return 1;
+
+    rgb_bgr_u8(&db[0], &sb[0], N);
+    for (isize i = 0; i < N; i += 1)
+        if (db[3 * i] != sb[3 * i + 2] || db[3 * i + 1] != sb[3 * i + 1] ||
+                db[3 * i + 2] != sb[3 * i])
+            return 2;
+
+    rgba_bgra_u8(&db[0], &sb[0], N);
+    for (isize i = 0; i < N; i += 1)
+        if (db[4 * i] != sb[4 * i + 2] || db[4 * i + 1] != sb[4 * i + 1] ||
+                db[4 * i + 2] != sb[4 * i] || db[4 * i + 3] != sb[4 * i + 3])
+            return 3;
+
+    rgb_tint_u16(&db[0], &sb[0], N);
+    for (isize i = 0; i < N; i += 1) {
+        u16 r = sb[3 * i] as u16, g = sb[3 * i + 1] as u16, b = sb[3 * i + 2] as u16;
+        if (db[3 * i] != ((r * 3 + g + 2) >> 2) as u8 ||
+                db[3 * i + 1] != ((g * 3 + b + 2) >> 2) as u8 ||
+                db[3 * i + 2] != ((b * 3 + r + 2) >> 2) as u8)
+            return 4;
+    }
+
+    rgb_mix_u32(&db[0], &sb[0], N);
+    for (isize i = 0; i < N; i += 1) {
+        u32 r = sb[3 * i] as u32, g = sb[3 * i + 1] as u32, b = sb[3 * i + 2] as u32;
+        if (db[3 * i] != ((r * 19595 + g * 38470 + b * 7471) >> 16) as u8 ||
+                db[3 * i + 1] != ((r * 7471 + g * 19595 + b * 38470) >> 16) as u8 ||
+                db[3 * i + 2] != ((r * 38470 + g * 7471 + b * 19595) >> 16) as u8)
+            return 5;
+    }
+
+    rgba_mix_u32(&db[0], &sb[0], N);
+    for (isize i = 0; i < N; i += 1) {
+        u32 r = sb[4 * i] as u32, g = sb[4 * i + 1] as u32;
+        u32 b = sb[4 * i + 2] as u32, a = sb[4 * i + 3] as u32;
+        if (db[4 * i] != ((r * 100000 + a * 50000) >> 17) as u8 ||
+                db[4 * i + 1] != ((g * 100000 + a * 50000) >> 17) as u8 ||
+                db[4 * i + 2] != ((b * 100000 + a * 50000) >> 17) as u8 ||
+                db[4 * i + 3] != (255 - a) as u8)
+            return 6;
+    }
+
+    rgb_u16(&dh[0], &sh[0], N);
+    for (isize i = 0; i < N; i += 1)
+        if (dh[3 * i] != (sh[3 * i] + sh[3 * i + 1]) as u16 ||
+                dh[3 * i + 1] != (sh[3 * i + 1] + sh[3 * i + 2]) as u16 ||
+                dh[3 * i + 2] != (sh[3 * i + 2] + sh[3 * i]) as u16)
+            return 7;
+
+    quad_u32(&dw[0], &sw[0], N);
+    for (isize i = 0; i < N; i += 1) {
+        u32 a = sw[4 * i], b = sw[4 * i + 1], c = sw[4 * i + 2], e = sw[4 * i + 3];
+        if (dw[4 * i] != (a ^ b) || dw[4 * i + 1] != b + c || dw[4 * i + 2] != c - e ||
+                dw[4 * i + 3] != (e ^ a))
+            return 8;
+    }
+
+    vec3_f32(&df[0], &sf[0], N);
+    for (isize i = 0; i < N; i += 1) {
+        f32 x = sf[3 * i], y = sf[3 * i + 1], z = sf[3 * i + 2];
+        if (df[3 * i] != x + y || df[3 * i + 1] != y + z || df[3 * i + 2] != z + x)
+            return 9;
+    }
+    0
+}

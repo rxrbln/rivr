@@ -54,7 +54,8 @@ inline MInst mMV(u32 d, u32 s) { return mI(P_MV, d, s, 0); }
 // 64-bit), result registers r3-r10, f1-f8 and v2-v9
 constexpr u32 ARG_GPRS = 8, ARG_FPRS = 13, RET_GPRS = 8, RET_FPRS = 8, RET_VRS = 8;
 
-void li(Vec<MInst>& out, u32 rd, i64 v);
+void li(Vec<MInst>& out, u32 rd, i64 v, bool isa31 = false);
+inline bool fits34(i64 v) { return v >= -(1LL << 33) && v < (1LL << 33); }
 // c a run of ones (or on 32 bits, a wrap-around run whose complement is one)
 // that one rotate and mask selects: rlwinm, rldicl or rldicr
 inline bool maskRun(u64 c, bool w32, u32& n, u32& len) {
@@ -102,12 +103,12 @@ struct PPC : Target {
   bool krnl = false;  // krnl microkernel IoRing ABI
   u32 constCost(i64 v) const override {
     Vec<MInst> t;
-    li(t, 0, v);
+    li(t, 0, v, !w32 && (ext & EXT_ISA31));
     return t.n;
   }
   u32 immCost(::Op op, i64 v) const override {
     u32 n, len;
-    bool imm = op == ::Op::Add                     ? v >= -32768 && v <= 32767
+    bool imm = op == ::Op::Add                     ? fits16(v) || (!w32 && (ext & EXT_ISA31) && fits34(v))
                : op == ::Op::And                   ? (v >= 0 && v <= 0xffff) || maskRun((u64)v, w32, n, len)
                : op == ::Op::Or || op == ::Op::Xor ? (v >= 0 && v <= 0xffff) || fitsU16Sh(v, w32)
                                                    : v >= 0 && v <= 0xffff;
@@ -134,12 +135,12 @@ struct PPC : Target {
   bool remat(const MInst& m) override {
     if (m.nd != 1)
       return false;
-    if (!m.nu && (m.op == LI || m.op == LIS || m.op == XXSPLTIB || m.op == XXSPLTIW || m.op == XXSPLTIDP ||
+    if (!m.nu && (m.op == LI || m.op == LIS || m.op == PADDI || m.op == XXSPLTIB || m.op == XXSPLTIW || m.op == XXSPLTIDP ||
                   (m.op >= VSPLTISB && m.op <= VSPLTISW) || (!w32 && (m.op == P_LA || m.op == P_LAF))))
       return true;
     if (m.nu == 1 && m.r[1] == R1 &&
-        ((m.op == ADDI && (m.flags & MF_FRAME)) ||
-         ((m.flags & MF_INARG) && (m.op == LD || m.op == LWZ || m.op == LFS || m.op == LFD))))
+        (((m.op == ADDI || m.op == PADDI) && (m.flags & MF_FRAME)) ||
+         ((m.flags & MF_INARG) && (m.op == LD || m.op == PLD || m.op == LWZ || m.op == LFS || m.op == LFD))))
       return true;
     return false;
   }

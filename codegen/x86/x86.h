@@ -119,9 +119,12 @@ const u32 EXT_ERMS = 1u << 20, EXT_FSRM = 1u << 21;
 const u32 EXT_FMA4 = 1u << 22;
 const u32 EXT_AVX512VNNI = 1u << 23;
 const u32 EXT_SHA = 1u << 24, EXT_AES = 1u << 25;
+const u32 EXT_AVX512VPOPCNTDQ = 1u << 26, EXT_AVX512BITALG = 1u << 27;
+const u32 EXT_VPCLMULQDQ = 1u << 28, EXT_AVXVNNI = 1u << 29, EXT_AVX512FP16 = 1u << 30;
 const u32 EXT_SCALAR = EXT_BMI | EXT_BMI2 | EXT_LZCNT | EXT_POPCNT | EXT_MOVBE | EXT_ERMS | EXT_FSRM | EXT_SHA | EXT_AES;
 const u32 EXT_SSE42 = 1u << 16;
 const u32 EXT_PCLMUL = 1u << 18;
+const u32 FP_F16 = 4;  // scalar float aux bit for AVX-512 FP16 (*sh / vmovsh / vmovw)
 
 // two-address operations have r[0] = def and r[1] = use of the same vreg
 enum Op : u16 {
@@ -289,7 +292,10 @@ struct X86 : Target {
   // the aux bits of a whole vector move of the unit
   u32 vecAux() const;
   // vector operations d = a op s whose s may be a memory operand (X_MEM)
-  static bool vecFold(u16 op) { return (op >= PADDB && op <= PUNPCKHDQ) || (op >= PFADD && op <= PFACC) || (op >= PMINSB && op <= PMAXUD) || op == PMADDWD; }
+  static bool vecFold(u16 op) {
+    return (op >= PADDB && op <= PUNPCKHDQ) || (op >= PFADD && op <= PFACC) || (op >= PMINSB && op <= PMAXUD) ||
+           (op >= ADDPH && op <= MAXPH) || op == PMADDWD;
+  }
   bool isCopy(const MInst& m, u32& d, u32& s) override;
   bool onePlace(const MInst& m) override { return m.op == PCBASE || (m.flags & MF_HERE); }
   bool remat(const MInst& m) override {

@@ -212,7 +212,7 @@ void PPC::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobber
 // CR0 as the scheduler's implicit resource (compares, andi., setcr's cror;
 // isel and setcr read it); transfers and frame operations are barriers
 bool PPC::addImm(const MInst& m, u32& r, i64& k) {
-  if (m.op != ADDI || m.r[0] != m.r[1] || !m.r[0] || m.flags)
+  if ((m.op != ADDI && !(m.op == PADDI && m.nu == 1)) || m.r[0] != m.r[1] || !m.r[0] || m.flags)
     return false;
   r = m.r[0];
   k = m.imm;
@@ -221,12 +221,19 @@ bool PPC::addImm(const MInst& m, u32& r, i64& k) {
 
 // D and DS forms (ld, std, lwa: multiples of 4), not the update or indexed ones
 bool PPC::dispFits(const MInst& m, i64 d) {
-  if (m.flags || m.index || (m.aux & (AUX_UPD | AUX_UREG)) || !fits16(d))
+  if (m.flags || m.index || (m.aux & (AUX_UPD | AUX_UREG)))
     return false;
+  bool p10 = !w32 && (ext & EXT_ISA31);
+  if (m.op == PLD || m.op == PSTD)
+    return fits34(d);
+  if (!fits16(d))
+    return p10 && fits34(d) &&
+           (m.op == LD || m.op == STD || m.op == LWA || m.op == LBZ || m.op == LHZ || m.op == LHA || m.op == LWZ ||
+            m.op == STB || m.op == STH || m.op == STW || m.op == LFS || m.op == LFD || m.op == STFS || m.op == STFD);
   switch (m.op) {
   case LD:
   case STD:
-  case LWA: return !(d & 3);
+  case LWA: return !(d & 3) || p10;
   case LXV:
   case STXV: return !(d & 15);
   case LBZ:
@@ -339,11 +346,12 @@ void PPC::schedInfo(const MInst& m, SchedInfo& s) {
       s.defCls.push(OC_NONE);
     s.defCls.push(OC_ALU);
   }
-  bool far = acc && !upd && !m.index && !(m.flags & MF_DATA) && !fits16(m.imm);
+  bool p10 = !w32 && (ext & EXT_ISA31);
+  bool far = acc && !upd && !m.index && !(m.flags & MF_DATA) && !fits16(m.imm) && !(p10 && fits34(m.imm));
   bool xst = (m.op == STB || m.op == STH || m.op == STW || m.op == STD) && (m.index || far);
   if (m.flags & MF_DATA)
     s.slots++;
-  if (far || (m.op == ADDI && !fits16(m.imm)))
+  if (far || (m.op == ADDI && !fits16(m.imm) && !(p10 && fits34(m.imm))))
     s.slots += 2;
   switch (m.op) {
   case DIVW:
@@ -448,7 +456,9 @@ void PPC::afterAlloc(MFunc& f) {
 // li sequences, addresses, float constants (aux 1: a load from the pool),
 // vector splats of immediates
 bool PPC::invariant(const MInst& m) {
-  return row(m.op).flags & OF_INV || (m.op == ADDI && (m.flags & MF_FRAME)) || ((m.op == LFS || m.op == LFD) && m.aux == 1);
+  return row(m.op).flags & OF_INV || ((m.op == ADDI || m.op == PADDI) && (m.flags & MF_FRAME)) ||
+         (m.op == PADDI && !m.nu) || ((m.op == LFS || m.op == LFD) && m.aux == 1) ||
+         ((m.op == VXOR || m.op == VADDUBM || m.op == VAND) && m.aux == 1);
 }
 
 SpillForm PPC::spillForm(u32, u8 cls) {
@@ -512,6 +522,8 @@ bool PPC::enableExt(ExtQuery q) {
   vec.mulhi = vec.mulhs = ext & EXT_VSX ? 2 | 4 : 2;  // vmuleuh, vmulouh; vmuleuw, vmulouw
   vec.mulhrs = VecUnit::SATURATES;
   vec.perm = 16;  // vperm
+  vec.reverse = true;
+  vec.zip[0] = vec.zip[1] = ext & EXT_VSX ? 1 | 2 | 4 | 8 : 1 | 2 | 4;
   vec.dot4 = VecUnit::U8U8;
   // AltiVec and VSX: v2..v31 (v20..v31 saved by the callees)
   vec.regs = 30;
@@ -519,6 +531,8 @@ bool PPC::enableExt(ExtQuery q) {
   if (ext & EXT_VSX) {
     vec.lanes = w32 ? 0 : 16;
     vec.splatLane = !w32;
+    vec.bitops = true;
+    vec.clmul = 8;
     for (u32 k = 0; k < 4; k++)
       vec.caps[k] = VC_INT | VC_ROT | VC_CMP | VC_LT | VC_LTU | VC_SMIN | VC_UMIN | (k < 3 ? (u32)(VC_USAT | VC_RED) : 0u) | (k == 1 || k == 2 ? (u32)VC_MUL : 0u) | (k ? (u32)VC_WIDEN : 0u);
     vec.caps[4] = vec.caps[5] = VC_FLOAT | VC_FSQRT | VC_FMA | VC_LOGIC;
@@ -705,12 +719,23 @@ namespace {
 struct PpcEmitter : Emitter {
   bool w32, pic;        // 32-bit: absolute addresses, with pic from the PC
   bool obj, krnl, jit;  // a relocatable object / krnl microkernel / in-process JIT
+  bool isa31;
   bool usedPrefix = false;
-  PpcEmitter(MFunc& fn, Obj& ob, bool bigEndian, bool word32, bool p, bool object, bool k, bool j)
-      : Emitter(fn, ob, bigEndian), w32(word32), pic(p), obj(object), krnl(k), jit(j) {}
+  u8 curReach = 0;
+  i64 curHere = 0;
+  PpcEmitter(MFunc& fn, Obj& ob, bool bigEndian, bool word32, bool p, bool object, bool k, bool j, bool p10)
+      : Emitter(fn, ob, bigEndian), w32(word32), pic(p), obj(object), krnl(k), jit(j), isa31(p10) {}
   void nops(u32 bytes) override {
     for (u32 k = 0; k < bytes; k += 4)
       b32(0x60000000);
+  }
+  // Power ISA 3.1 prefixed instructions must not cross a 64-byte boundary
+  RIVR_NOINLINE void prefix(u32 p, u32 s) {
+    usedPrefix = true;
+    if (((base + curHere) & 63) == 60 || curReach == 2)
+      b32(0x60000000);
+    b32(p);
+    b32(s);
   }
 
   bool isJump(const MInst& m) override { return m.op == P_J; }
@@ -729,8 +754,12 @@ struct PpcEmitter : Emitter {
     return 1;
   }
 
-  // r0 = v for a signed 32-bit v
+  // r0 = v for a signed 32-bit (or 34-bit on ISA 3.1) v
   RIVR_NOINLINE void loadR0(i64 v) {
+    if (isa31 && fits34(v)) {
+      prefix(0x06000000u | ((u32)(v >> 16) & 0x3ffffu), dform(14, R0, 0, v));
+      return;
+    }
     if (v != (i32)v)
       fatal("offset out of range in '%s'", S(f.name));
     b32(dform(15, R0, 0, v >> 16));
@@ -780,6 +809,12 @@ struct PpcEmitter : Emitter {
         b32(dform(dop, rt, ra, d));
       return;
     }
+    if (isa31 && fits34(d)) {
+      u32 pdop = !ds ? dop : dsxo ? 41u
+                                  : dop - 1u;
+      prefix((ds ? 0x04000000u : 0x06000000u) | ((u32)(d >> 16) & 0x3ffffu), dform(pdop, rt, ra, d));
+      return;
+    }
     loadR0(d);
     b32(xform(rt, ra, R0, xxo));
   }
@@ -788,6 +823,8 @@ struct PpcEmitter : Emitter {
     u32 d = m.r[0], a = m.r[1], b = m.r[2];
     xreg = m.index ? m.r[m.index] : NONE;
     cur = &m;
+    curReach = reach;
+    curHere = here;
     // an update form's store: the value after the base
     if ((m.aux & AUX_UPD) && (m.op == STB || m.op == STH || m.op == STW || m.op == STD || m.op == STFS || m.op == STFD))
       a = m.r[2];
@@ -896,10 +933,21 @@ struct PpcEmitter : Emitter {
     case ADDI:
       if (fits16(m.imm))
         b32(dform(14, d, a, m.imm));
+      else if (isa31 && fits34(m.imm))
+        prefix(0x06000000u | ((u32)(m.imm >> 16) & 0x3ffffu), dform(14, d, a, m.imm));
       else {
         loadR0(m.imm);
         b32(xform(d, a, R0, 266));
       }
+      break;
+    case PADDI:
+      prefix(0x06000000u | ((u32)(m.imm >> 16) & 0x3ffffu), dform(14, d, m.nu ? a : 0u, m.imm));
+      break;
+    case PLD:
+      prefix(0x04000000u | ((u32)(m.imm >> 16) & 0x3ffffu), dform(57, d, a, m.imm));
+      break;
+    case PSTD:
+      prefix(0x04000000u | ((u32)(m.imm >> 16) & 0x3ffffu), dform(61, a, d, m.imm));
       break;
     case SRADI: {
       u32 sh = (u32)m.imm;
@@ -942,15 +990,18 @@ struct PpcEmitter : Emitter {
       b32(31u << 26 | (t & 31) << 21 | ra << 16 | rb << 11 | (st ? 941u : 813u) << 1 | t >> 5);
       break;
     }
-    // Power ISA 3.1 prefixed splats: must not cross a 64-byte boundary
+    // Power ISA 3.1 prefixed splats and 3-input bitwise evaluate
     case XXSPLTIW:
     case XXSPLTIDP: {
-      usedPrefix = true;
-      if (((base + here) & 63) == 60 || reach == 2)
-        b32(0x60000000);
       u32 t = vsr(d), u = (u32)m.imm;
-      b32(0x05000000u | (u >> 16));
-      b32(32u << 26 | (t & 31) << 21 | (m.op == XXSPLTIW ? 6u : 4u) << 16 | (t >> 5) << 16 | (u & 0xffffu));
+      prefix(0x05000000u | (u >> 16), 32u << 26 | (t & 31) << 21 | (m.op == XXSPLTIW ? 6u : 4u) << 16 | (t >> 5) << 16 | (u & 0xffffu));
+      break;
+    }
+    case XXEVAL: {
+      u32 t = vsr(d), xa = vsr(a), xb = vsr(b), xc = vsr(m.r[3]);
+      prefix(0x05000000u | ((u32)m.imm & 0xffu),
+             34u << 26 | (t & 31) << 21 | (xa & 31) << 16 | (xb & 31) << 11 | (xc & 31) << 6 | 1u << 4 |
+                 (xc >> 5) << 3 | (xa >> 5) << 2 | (xb >> 5) << 1 | (t >> 5));
       break;
     }
     // frD = frA * frC + frB
@@ -1208,7 +1259,7 @@ struct PpcEmitter : Emitter {
 }  // namespace
 
 void PPC::emit(MFunc& f, Obj& o) {
-  PpcEmitter e(f, o, bigEndian, w32, w32 && pic, object, krnl, jit);
+  PpcEmitter e(f, o, bigEndian, w32, w32 && pic, object, krnl, jit, !w32 && (ext & EXT_ISA31));
   e.run();
   if (e.usedPrefix) {
     o.usedAlign = std::max(o.usedAlign, 64u);

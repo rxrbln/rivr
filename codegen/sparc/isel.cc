@@ -257,7 +257,23 @@ struct Sel : ISel {
     put(m);
   }
   // LtC: the flags of a - b by cmp of the low and subxcc of the high words
+  // (V9 + VIS 3: xcc borrow via addxc and conditional moves on the high words)
   RIVR_NOINLINE u32 wideCmp(Inst* c) {
+    if (v9) {
+      u32 ral = reg(c->args[0]), rah = reg(c->args[2]), t0 = newV(), t1 = newV(), t2 = newV();
+      cmpOp(ral, c->args[1]);
+      putR(ADDXC, t0, G0, G0);
+      cmpOp(rah, c->args[3]);
+      putIA(MOVCC, t1, t0, (c->sign ? C_L : C_CS) | CC_X | MOV_IMM, 1);
+      putIA(MOVCC, t2, t1, (c->sign ? C_G : C_GU) | CC_X | MOV_IMM, 0);
+      MInst& m = putP(CMP);
+      m.nu = 1;
+      m.r[0] = t2;
+      m.imm = 0;
+      u32 res = (c->imm ? C_E : C_NE) | CC_X;
+      flagsSet(c, (u8)res);
+      return res;
+    }
     Inst* bh = c->args[3];
     bool ih = isC(bh) && fits13(bh->imm);
     u32 t = newV(), ral = reg(c->args[0]), rah = reg(c->args[2]);
@@ -1012,13 +1028,16 @@ struct Sel : ISel {
     putR(L == 2 ? FPSUB16 : FPSUB32, v(i), t, c);
   }
   // lanes truncated to s bytes, packed into the upper single, stored there
+  // (unused lower single mirrors the nibbles so byte-reversing emulators match)
   RIVR_NOINLINE void narrow(Inst* i) {
     Inst* x = i->args[1];
     u32 L = laneBytes(x->ty), s = i->size, n = 8 / L * s, m = 0;
     if (n != 4 || i->aux != 2)
       fatal("internal: no VIS form of this truncating store");
-    for (u32 j = 0; j < 8; j++)
-      m = m << 4 | ((j % n) / s * L + L - s + j % s);
+    for (u32 j = 0; j < 8; j++) {
+      u32 k = j < n ? j : 7 - j;
+      m = m << 4 | (k / s * L + L - s + k % s);
+    }
     u32 r = reg(x), t = newV(RC_FP);
     shuffle(t, r, r, m);
     MInst st = mS(STF, 0, t, 0);
@@ -1296,8 +1315,51 @@ struct Sel : ISel {
       else
         alu(SUB, v(i), a, b, false);
       break;
-    case ::Op::AddC: alu(ADDX, v(i), a, b, true); break;
-    case ::Op::SubC: alu(SUBX, v(i), a, b, false); break;
+    case ::Op::AddC:
+      if (v9) {
+        u32 ra = isC(a) && !a->imm ? G0 : reg(a), rb = isC(b) && !b->imm ? G0 : reg(b);
+        putR(carryUser(i) ? ADDXCCC : ADDXC, v(i), ra, rb);
+      } else {
+        alu(ADDX, v(i), a, b, true);
+      }
+      break;
+    case ::Op::SubC:
+      if (v9) {
+        u32 ra = isC(a) && !a->imm ? G0 : reg(a), rb = isC(b) && !b->imm ? G0 : reg(b);
+        if (carryUser(i)) {
+          u32 c = newV(), t = newV(), c1 = newV(), c2 = newV();
+          putR(ADDXC, c, G0, G0);
+          putR(SUBCC, t, ra, rb);
+          putR(ADDXC, c1, G0, G0);
+          putR(SUBCC, v(i), t, c);
+          putR(ADDXC, c2, c1, G0);
+          MInst& m = putP(CMP);
+          m.nu = 2;
+          m.r[0] = G0;
+          m.r[1] = c2;
+        } else {
+          u32 t = newV();
+          putR(ADDXC, t, rb, G0);
+          putR(SUB, v(i), ra, t);
+        }
+      } else {
+        alu(SUBX, v(i), a, b, false);
+      }
+      break;
+    case ::Op::Clmul:
+    case ::Op::ClmulH: {
+      u32 n = (u32)i->imm, ra = reg(a), rb = reg(b);
+      if (n == 64) {
+        putR(i->op == ::Op::Clmul ? XMULX : XMULXHI, v(i), ra, rb);
+      } else {
+        u32 za = newV(), zb = newV(), p = newV();
+        putI(SRL, za, ra, 0);
+        putI(SRL, zb, rb, 0);
+        putR(XMULX, p, za, zb);
+        putI(i->op == ::Op::Clmul ? SRL : SRLX, v(i), p, i->op == ::Op::Clmul ? 0 : 32);
+      }
+      break;
+    }
     case ::Op::Mul:
       if (T.v8)
         alu(v9 ? MULX : SMUL, v(i), a, b, true);

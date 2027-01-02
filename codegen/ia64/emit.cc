@@ -134,12 +134,13 @@ IA64::IA64(bool krnl) : krnl(krnl) {
   vec.avg = true;
   vec.reverse = true;
   vec.bswap = true;
+  vec.mulhi = vec.mulhs = 2;
   vec.caps[0] = VC_ADD | VC_LOGIC | VC_USAT | VC_UMIN | VC_CMP;
   vec.caps[1] = VC_INT | VC_MUL | VC_WIDEN | VC_USAT | VC_SMIN | VC_CMP;
   // search loops: pcmp.eq lane masks, czx.r for the first zero lane
   vec.alignSearch = true;
   vec.caps[2] = VC_INT | VC_MUL | VC_WIDEN;
-  vec.caps[4] = VC_FADD | VC_FMUL | VC_FMA;
+  vec.caps[4] = VC_FADD | VC_FMUL | VC_FMA | VC_FMIN;
   // psad1: a sum of the 8 bytes' absolute differences (not run on hardware yet)
   vec.accw = 8;
   vec.sad = true;
@@ -560,7 +561,7 @@ RIVR_NOINLINE static u64 fmaOp(u32 kind, u8 pc, u32 sf, u32 d, u32 a, u32 b, u32
   u32 major = 8 + 2 * kind + (pc == PC_D);
   return opc(major) | fld(pc == PC_S, 36, 1) | fld(sf, 34, 2) | fld(fr(d), 6, 7) | fld(fr(c), 13, 7) | fld(fr(a), 20, 7) | fld(fr(b), 27, 7);
 }
-RIVR_NOINLINE static u64 fmerge(u32 x6, u32 d, u32 a, u32 b) { return opc(0) | fld(x6, 27, 6) | fld(fr(d), 6, 7) | fld(fr(a), 13, 7) | fld(fr(b), 20, 7); }
+RIVR_NOINLINE static u64 fmerge(u32 x6, u32 d, u32 a, u32 b) { return opc(x6 >> 8) | fld(x6, 27, 6) | fld(fr(d), 6, 7) | fld(fr(a), 13, 7) | fld(fr(b), 20, 7); }
 RIVR_NOINLINE static u64 fcmpOp(u32 rel, u32 p1, u32 p2, u32 a, u32 b) {
   return opc(4) | fld(rel == 2, 33, 1) | fld(rel == 1, 36, 1) | fld(p1, 6, 6) | fld(p2, 27, 6) | fld(fr(a), 13, 7) | fld(fr(b), 20, 7);
 }

@@ -43,6 +43,7 @@ OP(PMIN2,      "pmin2",          swp(SU_I, 4, T_CALC),             EF_I3MM,   2u
 OP(PMAX2,      "pmax2",          swp(SU_I, 4, T_CALC),             EF_I3MM,   2u << 7 | 1u << 6 | 1u << 3 | 3u << 1)
 OP(PMPY2,      "pmpyshr2",       swp(SU_I0, 4, T_CALC),            EF_I3MM,   1u << 6 | 3u << 1 | 0x400)  // d, a, b: 16-bit lanes' low products
 OP(PMPYU16,    "pmpyshr2.u",     swp(SU_I0, 4, T_CALC),            EF_I3MM,   1u << 6 | 3u << 3 | 1u << 1 | 0x400)  // d, a, b: their high halves, unsigned
+OP(PMPYS16,    "pmpyshr2.s16",   swp(SU_I0, 4, T_CALC),            EF_I3MM,   1u << 6 | 3u << 3 | 3u << 1 | 0x400)  // d, a, b: their high halves, signed
 OP(PMPY2R,     "pmpy2.r",        swp(SU_I0, 4, T_CALC),            EF_I3MM,   5u << 6 | 0x1au | 0x400)  // d, a, b: signed 16-bit lanes' 32-bit products (pmpy2.r)
 OP(DEP,        "dep",            swp(SU_I0, 1, T_CALC))  // d, a, b, imm = pos | len << 8: a's low bits into b
 OP(MIX2R,      "mix2.r",         swp(SU_I, 4, T_CALC),             EF_I3MM,   2u << 7 | 1u << 6 | 2u << 3)  // d, a, b: even 16-bit lanes of a above those of b
@@ -59,6 +60,8 @@ OP(FPMA,       "fpma",           swp(SU_F, 4, T_ANY))
 OP(FPMS,       "fpms",           swp(SU_F, 4, T_ANY))
 OP(FPNMA,      "fpnma",          swp(SU_F, 4, T_ANY))  // d, a, b, c: a * b + c, a * b - c, c - a * b
 OP(FPNEG,      "fpneg",          swp(SU_F, 4, T_CALC))
+OP(FPMIN,      "fpmin",          swp(SU_F, 4, T_ANY),              EF_F3,     0x114)
+OP(FPMAX,      "fpmax",          swp(SU_F, 4, T_ANY),              EF_F3,     0x115)  // d, a, b: parallel f32 min/max
 OP(FPACK,      "fpack",          swp(SU_F, 4, T_CALC),             EF_F3,     0x28)  // d, a / d, a, b
 OP(FSWAP,      "fswap",          swp(SU_F, 4, T_ANY),              EF_F3,     0x34)  // d, a, b: swap f32 pair halves
 OP(SETP,       "setp",           swp(SU_A, 1, T_NOPRED))  // d = p6 ? 1 : 0

@@ -77,6 +77,8 @@ OP(FCVT_FI,        "fcvt.f.i",         scOp(OC_FADD),           F_FP,   {0x53, 7
 OP(FCVT_IF,        "fcvt.i.f",         scOp(OC_FADD),           F_FP,   {0x53, 1, 0x18})  // float from int, int from float; imm = fmt | unsigned << 4 | rounded << 5
 OP(FMV_FX,         "fmv.f.x",          scOp(OC_FADD),           F_FP,   {0x53, 0, 0x1E}, OF_INV)
 OP(FMV_XF,         "fmv.x.f",          scOp(OC_FADD),           F_FP,   {0x53, 0, 0x1C})  // bit moves between register files
+OP(FMVH_X_D,       "fmvh.x.d",         scOp(OC_FADD),           F_FP,   {0x53, 0, 0x1C})  // Zfa RV32D: high 32 bits of f64 to int
+OP(FMVP_D_X,       "fmvp.d.x",         scOp(OC_FADD),           F_FP,   {0x53, 0, 0x16}, OF_INV)  // Zfa RV32D: pair of int regs to f64
 OP(FLI,            "fli",              scOp(OC_FADD),           F_FP,   {0x53, 0, 0x1E}, OF_INV)  // Zfa: d = table entry; imm = fmt | index << 8
 OP(FROUND,         "fround",           scOp(OC_FADD),           F_FP,   {0x53, 0, 0x08})  // Zfa: d, a rounded to an integral value; imm = fmt | static rounding mode << 4
 OP(ADDW,           "addw",             scOp(OC_ALU),            F_R,    0x3b)
@@ -106,6 +108,11 @@ OP(CZERO_NEZ,      "czero.nez",        scOp(OC_ALU),            F_R,    {0x33, 7
 OP(ORN,            "orn",              scOp(OC_ALU),            F_R,    {0x33, 6, 0x20})
 OP(XNOR,           "xnor",             scOp(OC_ALU),            F_R,    {0x33, 4, 0x20})
 OP(REV8,           "rev8",             scOp(OC_ALU),            F_R1,   {0x13, 5, 0x35, 0x18})
+OP(ORC_B,          "orc.b",            scOp(OC_ALU),            F_R1,   {0x13, 5, 0x14, 0x07})
+OP(BREV8,          "brev8",            scOp(OC_ALU),            F_R1,   {0x13, 5, 0x34, 0x07})  // Zbkb
+OP(PACK,           "pack",             scOp(OC_ALU),            F_R,    {0x33, 4, 0x04})  // Zbkb
+OP(PACKH,          "packh",            scOp(OC_ALU),            F_R,    {0x33, 7, 0x04})  // Zbkb
+OP(PACKW,          "packw",            scOp(OC_ALU),            F_R,    {0x3b, 4, 0x04})  // Zbkb (RV64)
 OP(SEXTB,          "sext.b",           scOp(OC_ALU),            F_R1,   {0x13, 1, 0x30, 0x04})
 OP(SEXTH,          "sext.h",           scOp(OC_ALU),            F_R1,   {0x13, 1, 0x30, 0x05})
 OP(ZEXTH,          "zext.h",           scOp(OC_ALU),            F_R1,   {0x3b, 4, 0x04})
@@ -263,6 +270,9 @@ OP(VWMULU_VV,      "vwmulu.vv",        scOp(OC_VMUL),           F_V,    {0x57, 2
 OP(VWMULU_VX,      "vwmulu.vx",        scOp(OC_VMUL),           F_V,    {0x57, 6, 0x38})  // d, vs2, rs1: widening unsigned mul (early def)
 OP(VWMUL_VV,       "vwmul.vv",         scOp(OC_VMUL),           F_V,    {0x57, 2, 0x3B})  // d, vs2, vs1: widening signed mul (early def)
 OP(VWMUL_VX,       "vwmul.vx",         scOp(OC_VMUL),           F_V,    {0x57, 6, 0x3B})  // d, vs2, rs1: widening signed mul (early def)
+OP(VWSLL_VV,       "vwsll.vv",         scOp(OC_VALU),           F_V,    {0x57, 0, 0x35})  // Zvbb: d, vs2, vs1: widening shift left (early def)
+OP(VWSLL_VX,       "vwsll.vx",         scOp(OC_VALU),           F_V,    {0x57, 4, 0x35})  // Zvbb: d, vs2, rs1: widening shift left (early def)
+OP(VWSLL_VI,       "vwsll.vi",         scOp(OC_VALU),           F_V,    {0x57, 3, 0x35})  // Zvbb: d, vs2, uimm: widening shift left (early def)
 OP(VWMACCU_VV,     "vwmaccu.vv",       scOp(OC_VMUL),           F_V,    {0x57, 2, 0x3C})  // d, d, vs1, vs2: widening unsigned mac
 OP(VWMACCU_VX,     "vwmaccu.vx",       scOp(OC_VMUL),           F_V,    {0x57, 6, 0x3C})  // d, d, rs1, vs2: widening unsigned mac
 OP(VWMACC_VV,      "vwmacc.vv",        scOp(OC_VMUL),           F_V,    {0x57, 2, 0x3D})  // d, d, vs1, vs2: widening signed mac

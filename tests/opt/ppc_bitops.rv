@@ -1,0 +1,227 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 0
+// modes: cpu ext
+// VSX vectorized bit operations (vclz*, vctz*, vpopcnt*, bitrev)
+// ir-target: ppc64
+// ir-flags: --cpu power10
+// asm: vpopcntb
+// asm: vpopcnth
+// asm: vpopcntw
+// asm: vpopcntd
+// asm: vclzb
+// asm: vclzh
+// asm: vclzw
+// asm: vclzd
+// asm: vctzb
+// asm: vctzh
+// asm: vctzw
+// asm: vctzd
+// asm: xxbrh
+// asm: xxbrw
+// asm: xxbrd
+
+pub fn vpop8(*u8 d, *u8 s, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        d[i] = popcount(s[i]);
+}
+
+pub fn vpop16(*u16 d, *u16 s, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        d[i] = popcount(s[i]);
+}
+
+pub fn vpop32(*u32 d, *u32 s, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        d[i] = popcount(s[i]);
+}
+
+pub fn vpop64(*u64 d, *u64 s, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        d[i] = popcount(s[i]);
+}
+
+pub fn vclz8(*u8 d, *u8 s, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        d[i] = clz(s[i]);
+}
+
+pub fn vclz16(*u16 d, *u16 s, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        d[i] = clz(s[i]);
+}
+
+pub fn vclz32(*u32 d, *u32 s, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        d[i] = clz(s[i]);
+}
+
+pub fn vclz64(*u64 d, *u64 s, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        d[i] = clz(s[i]);
+}
+
+pub fn vctz8(*u8 d, *u8 s, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        d[i] = ctz(s[i]);
+}
+
+pub fn vctz16(*u16 d, *u16 s, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        d[i] = ctz(s[i]);
+}
+
+pub fn vctz32(*u32 d, *u32 s, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        d[i] = ctz(s[i]);
+}
+
+pub fn vctz64(*u64 d, *u64 s, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        d[i] = ctz(s[i]);
+}
+
+pub fn vbrev8(*u8 d, *u8 s, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        d[i] = bitrev(s[i]);
+}
+
+pub fn vbrev16(*u16 d, *u16 s, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        d[i] = bitrev(s[i]);
+}
+
+pub fn vbrev32(*u32 d, *u32 s, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        d[i] = bitrev(s[i]);
+}
+
+pub fn vbrev64(*u64 d, *u64 s, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        d[i] = bitrev(s[i]);
+}
+
+fn u64 ref_pop(u64 x, u32 bits) {
+    u64 c = 0;
+    for (u32 i = 0; i < bits; i += 1)
+        c += (x >> i) & 1;
+    c
+}
+
+fn u64 ref_clz(u64 x, u32 bits) {
+    u64 c = 0;
+    for (u32 i = 0; i < bits; i += 1) {
+        if (((x >> (bits - 1 - i)) & 1) != 0)
+            return c;
+        c += 1;
+    }
+    c
+}
+
+fn u64 ref_ctz(u64 x, u32 bits) {
+    u64 c = 0;
+    for (u32 i = 0; i < bits; i += 1) {
+        if (((x >> i) & 1) != 0)
+            return c;
+        c += 1;
+    }
+    c
+}
+
+fn u64 ref_brev(u64 x, u32 bits) {
+    u64 r = 0;
+    for (u32 i = 0; i < bits; i += 1)
+        if (((x >> i) & 1) != 0)
+            r |= (1 as u64) << (bits - 1 - i);
+    r
+}
+
+fn isize main() {
+    const isize N = 37;
+    [N]u8 s8, d8;
+    [N]u16 s16, d16;
+    [N]u32 s32, d32;
+    [N]u64 s64, d64;
+    for (isize i = 0; i < N; i += 1) {
+        u64 v = if (i == 0) 0 as u64 else if (i == 1) 1 else if (i == 2) 0x80 else if (i ==
+            3) 0x8000 else if (i == 4) 0x80000000 else if (i == 5) 0x8000000000000000 else if (i ==
+            6) 0xffffffffffffffff else (i as u64) * 0x0123456789abcdef + 0x5a;
+        s8[i] = v as u8;
+        s16[i] = v as u16;
+        s32[i] = v as u32;
+        s64[i] = v;
+    }
+    fn (*u8, *u8, isize) fp8 = vpop8, fl8 = vclz8, ft8 = vctz8, fb8 = vbrev8;
+    fn (*u16, *u16, isize) fp16 = vpop16, fl16 = vclz16, ft16 = vctz16, fb16 = vbrev16;
+    fn (*u32, *u32, isize) fp32 = vpop32, fl32 = vclz32, ft32 = vctz32, fb32 = vbrev32;
+    fn (*u64, *u64, isize) fp64 = vpop64, fl64 = vclz64, ft64 = vctz64, fb64 = vbrev64;
+
+    fp8(&d8[0], &s8[0], N);
+    for (isize i = 0; i < N; i += 1)
+        if (d8[i] as u64 != ref_pop(s8[i] as u64, 8))
+            return 1;
+    fl8(&d8[0], &s8[0], N);
+    for (isize i = 0; i < N; i += 1)
+        if (d8[i] as u64 != ref_clz(s8[i] as u64, 8))
+            return 2;
+    ft8(&d8[0], &s8[0], N);
+    for (isize i = 0; i < N; i += 1)
+        if (d8[i] as u64 != ref_ctz(s8[i] as u64, 8))
+            return 3;
+    fb8(&d8[0], &s8[0], N);
+    for (isize i = 0; i < N; i += 1)
+        if (d8[i] as u64 != ref_brev(s8[i] as u64, 8))
+            return 4;
+
+    fp16(&d16[0], &s16[0], N);
+    for (isize i = 0; i < N; i += 1)
+        if (d16[i] as u64 != ref_pop(s16[i] as u64, 16))
+            return 5;
+    fl16(&d16[0], &s16[0], N);
+    for (isize i = 0; i < N; i += 1)
+        if (d16[i] as u64 != ref_clz(s16[i] as u64, 16))
+            return 6;
+    ft16(&d16[0], &s16[0], N);
+    for (isize i = 0; i < N; i += 1)
+        if (d16[i] as u64 != ref_ctz(s16[i] as u64, 16))
+            return 7;
+    fb16(&d16[0], &s16[0], N);
+    for (isize i = 0; i < N; i += 1)
+        if (d16[i] as u64 != ref_brev(s16[i] as u64, 16))
+            return 8;
+
+    fp32(&d32[0], &s32[0], N);
+    for (isize i = 0; i < N; i += 1)
+        if (d32[i] as u64 != ref_pop(s32[i] as u64, 32))
+            return 9;
+    fl32(&d32[0], &s32[0], N);
+    for (isize i = 0; i < N; i += 1)
+        if (d32[i] as u64 != ref_clz(s32[i] as u64, 32))
+            return 10;
+    ft32(&d32[0], &s32[0], N);
+    for (isize i = 0; i < N; i += 1)
+        if (d32[i] as u64 != ref_ctz(s32[i] as u64, 32))
+            return 11;
+    fb32(&d32[0], &s32[0], N);
+    for (isize i = 0; i < N; i += 1)
+        if (d32[i] as u64 != ref_brev(s32[i] as u64, 32))
+            return 12;
+
+    fp64(&d64[0], &s64[0], N);
+    for (isize i = 0; i < N; i += 1)
+        if (d64[i] != ref_pop(s64[i], 64))
+            return 13;
+    fl64(&d64[0], &s64[0], N);
+    for (isize i = 0; i < N; i += 1)
+        if (d64[i] != ref_clz(s64[i], 64))
+            return 14;
+    ft64(&d64[0], &s64[0], N);
+    for (isize i = 0; i < N; i += 1)
+        if (d64[i] != ref_ctz(s64[i], 64))
+            return 15;
+    fb64(&d64[0], &s64[0], N);
+    for (isize i = 0; i < N; i += 1)
+        if (d64[i] != ref_brev(s64[i], 64))
+            return 16;
+    0
+}

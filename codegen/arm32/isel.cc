@@ -78,7 +78,7 @@ RIVR_NOINLINE static i64 neonAbsBound(Inst* x, u32 d = 0) {
   const i64 UNK = 1ll << 40;
   if (d > 10)
     return UNK;
-  if (x->op == ::Op::VLoad && x->size <= 2)
+  if (((x->op == ::Op::VLoad && x->imm < 2) || x->op == ::Op::VField) && x->size <= 2)
     return x->sign ? (1ll << (8 * x->size - 1)) : (1ll << (8 * x->size)) - 1;
   if (x->op == ::Op::Abs)
     return neonAbsBound(x->args[0], d + 1);
@@ -94,7 +94,7 @@ RIVR_NOINLINE static i64 neonAbsBound(Inst* x, u32 d = 0) {
 }
 
 static bool neonNonNeg(Inst* x, i64 lim) {
-  if (x->op == ::Op::VLoad && !x->sign && x->size < laneBytes(x->ty))
+  if (((x->op == ::Op::VLoad && x->imm < 2) || x->op == ::Op::VField) && !x->sign && x->size < laneBytes(x->ty))
     return neonAbsBound(x) <= lim;
   if (x->op == ::Op::Abs)
     return neonAbsBound(x->args[0]) <= lim;
@@ -157,28 +157,33 @@ struct Sel : ISel {
       for (Inst* i : b->insts) {
         if (i->dead || i->op != ::Op::VStore)
           continue;
-        Inst* val = i->args[1];
-        if (!isVecTy(val->ty) || isVecFloat(val->ty) || i->size >= laneBytes(val->ty))
-          continue;
-        u32 nb = laneBytes(val->ty) / 2;
-        if (Inst* src = neonMatchClamp(val, b, 8 * nb, true)) {
-          i64 lim = (1ll << (16 * nb - 1)) - 1;
-          if (neonNonNeg(src, lim)) {
-            vskip[val->id] = 1;
-            vshrn[val->id] = Shrn{src, 0, 0, 1};
+        u32 n = i->imm >= 2 ? (u32)i->imm : 1;
+        for (u32 k = 0; k < n; k++) {
+          Inst* val = i->args[1 + k];
+          if (!isVecTy(val->ty) || isVecFloat(val->ty) || i->size >= laneBytes(val->ty))
             continue;
+          u32 nb = laneBytes(val->ty) / 2;
+          if (Inst* src = neonMatchClamp(val, b, 8 * nb, true)) {
+            i64 lim = (1ll << (16 * nb - 1)) - 1;
+            if (neonNonNeg(src, lim)) {
+              vskip[val->id] = 1;
+              vshrn[val->id] = Shrn{src, 0, 0, 1};
+              continue;
+            }
           }
+          neonMatchShrn(val, b, 8 * nb, vskip, vshrn[val->id]);
         }
-        neonMatchShrn(val, b, 8 * nb, vskip, vshrn[val->id]);
       }
     // 2. widening mul/add/sub (vmull/vmlal/vmlsl, vaddl/vaddw/vsubl/vsubw) and u8/u16 255-a -> vmvn
-    auto narrowLoad = [](Inst* x) { return x->op == ::Op::VLoad && x->size < laneBytes(x->ty); };
+    auto narrowLoad = [](Inst* x) {
+      return ((x->op == ::Op::VLoad && x->imm < 2) || x->op == ::Op::VField) && x->size < laneBytes(x->ty);
+    };
     auto narrowNot = [&](Inst* x) {
       if (x->op != ::Op::Sub || (x->ty != IT_V16 && x->ty != IT_V32) || vskip[x->id])
         return false;
       Inst* v = x->args[1];
       u32 nb = laneBytes(x->ty) / 2;
-      return v->op == ::Op::VLoad && !v->sign && v->size == nb &&
+      return ((v->op == ::Op::VLoad && v->imm < 2) || v->op == ::Op::VField) && !v->sign && v->size == nb &&
              splatConst(x->args[0], 2 * nb, (1ull << (8 * nb)) - 1);
     };
     auto narrowFit = [&](Inst* x, u32 L, bool sgn) {
@@ -444,7 +449,7 @@ struct Sel : ISel {
     }
   }
 
-  bool fp(u32 r) { return isVreg(r) ? mf.vregClass(r) == RC_FP : dOf(r) >= D0; }
+  bool fp(u32 r) { return isVreg(r) ? mf.vregClass(r) == RC_FP : !isQ(r) && dOf(r) >= D0; }
   RIVR_NOINLINE MInst& putMov(VReg d, VReg s, bool single) {
     u32 rs = s.get(this), rd = d.get(this);
     return putI(fp(rd) ? (u16)P_FMV : (u16)P_MV, rd, rs, fp(rd) ? (i64)single : 0);
@@ -1232,8 +1237,93 @@ struct Sel : ISel {
       post = false;
       return reg(m->args[0]);
     };
+    auto segAccess = [&](Inst* m, bool st, u32 n, u32 s, u32 L) {
+      u32 bytes = 16u >> (L - s);
+      if (bytes >= 8) {
+        bool wide = bytes == 16;
+        if (wide && n >= 3) {
+          u32 tmp = newV();
+          putI(P_MV, tmp, reg(m->args[0]), 0);
+          MInst& x = putIA(st ? NSTSEG : NLDSEG, tmp, tmp, n, s | 4u);
+          if (st)
+            x.flags |= MF_SIDE;
+        } else {
+          u32 ra = reg(m->args[0]);
+          MInst& x = putP(st ? NSTSEG : NLDSEG);
+          x.nu = 1;
+          x.r[0] = ra;
+          x.imm = n;
+          x.aux = s | (wide ? 4u : 0u);
+          if (st)
+            x.flags |= MF_SIDE;
+        }
+        return;
+      }
+      u32 tmp = newV();
+      putI(P_MV, tmp, reg(m->args[0]), 0);
+      for (u32 k = 0; k < bytes >> s; k++) {
+        MInst& x = putIA(st ? NSTSEGL : NLDSEGL, tmp, tmp, n, s | k << 2);
+        if (st)
+          x.flags |= MF_SIDE;
+      }
+    };
+    auto neonPopcnt = [&](u32 dst, u32 src, u32 L) {
+      u32 cur = L ? newV(RC_VEC) : dst;
+      putI(NCNT, cur, src, 0);
+      for (u32 w = 0; w < L; w++) {
+        u32 nxt = w + 1 == L ? dst : newV(RC_VEC);
+        putI(NPADDLU, nxt, cur, w);
+        cur = nxt;
+      }
+    };
+    auto neonBitRev8 = [&](u32 dst, u32 src) {
+      u32 n4 = newV(RC_VEC), k33 = newV(RC_VEC), m1 = newV(RC_VEC), u1 = newV(RC_VEC), v1 = newV(RC_VEC);
+      u32 k55 = newV(RC_VEC), u2 = newV(RC_VEC), v2 = newV(RC_VEC);
+      putIA(NSHL, n4, src, 4, 8);
+      MInst& r = putR(NSRI, n4, n4, src);
+      r.imm = 4;
+      r.aux = 8;
+      putI(NMOVI8, k33, 0, 0x33).nu = 0;
+      putMov(m1, k33, false);
+      putIA(NSHRU, u1, n4, 2, 8);
+      putIA(NSHL, v1, n4, 2, 8);
+      putR3(NBSL, m1, u1, v1, m1);
+      putI(NMOVI8, k55, 0, 0x55).nu = 0;
+      putMov(dst, k55, false);
+      putIA(NSHRU, u2, m1, 1, 8);
+      putIA(NSHL, v2, m1, 1, 8);
+      putR3(NBSL, dst, u2, v2, dst);
+    };
     switch (i->op) {
+    case ::Op::VField: break;  // by its VLoad
     case ::Op::VLoad: {
+      if (i->imm >= 2) {
+        u32 n = (u32)i->imm, s = (u32)__builtin_ctz(i->size), L = lanes(t), bytes = 16u >> (L - s);
+        segAccess(i, false, n, s, L);
+        for (Inst* fld : i->users) {
+          if (fld->dead || fld->op != ::Op::VField)
+            continue;
+          u32 k = (u32)fld->imm;
+          u32 cur = bytes < 8 ? Q0 + 10 + (k >> 1) : Q0 + 10 + k;
+          u32 hi = bytes < 8 ? (k & 1) : 0;
+          u32 end = vnarrow.n && vnarrow[fld->id] ? L - 1 : L;
+          if (s == end) {
+            putMov(v(fld), cur, false);
+            continue;
+          }
+          if (isVecFloat(fld->ty) && s < L) {
+            putI(NCVTSH, v(fld), cur, 0);
+            continue;
+          }
+          for (u32 w = s; w < end; w++) {
+            u32 d = w + 1 == end ? v(fld) : newV(RC_VEC);
+            putIA(NMOVL, d, cur, w, fld->sign | (hi << 7));
+            cur = d;
+            hi = 0;
+          }
+        }
+        break;
+      }
       u32 s = (u32)__builtin_ctz(i->size), L = lanes(t), end = vnarrow.n && vnarrow[i->id] ? L - 1 : L;
       u32 cur = s < end ? newV(RC_VEC) : v(i), bytes = 16u >> (L - s);
       bool post = false;
@@ -1260,6 +1350,45 @@ struct Sel : ISel {
     }
     // narrower elements: vqmovun, vshrn/vrshrn, vcvt.f16.f32, or vmovn a lane width at a time
     case ::Op::VStore: {
+      if (i->imm >= 2) {
+        u32 n = (u32)i->imm, s = (u32)__builtin_ctz(i->size), L = lanes(t), bytes = 16u >> (L - s);
+        for (u32 k = 0; k < n; k++) {
+          Inst* val = i->args[1 + k];
+          u32 dst = bytes < 8 ? Q0 + 10 + (k >> 1) : Q0 + 10 + k;
+          u32 hi = bytes < 8 ? (k & 1) : 0;
+          if (s == L) {
+            putMov(dst, reg(val), false);
+            continue;
+          }
+          Shrn sh = vshrn.n ? vshrn[val->id] : Shrn{};
+          u32 rv = sh.src ? reg(sh.src) : reg(val);
+          if (isVecFloat(val->ty) && s < L) {
+            putI(NCVTHS, dst, rv, 0);
+            continue;
+          }
+          for (u32 w = L; w > s; w--) {
+            bool last = w - 1 == s;
+            u32 d = last ? dst : newV(RC_VEC);
+            u32 tie = last && hi;
+            if (w == L && sh.sat) {
+              MInst& m = tie ? putR(NQMOVUN, d, rv, d) : putI(NQMOVUN, d, rv, 0);
+              m.imm = w - 1;
+              m.aux = tie;
+            } else if (w == L && sh.shift) {
+              MInst& m = tie ? putR(NSHRN, d, rv, d) : putI(NSHRN, d, rv, 0);
+              m.imm = sh.shift;
+              m.aux = (4u << L) | (u32)sh.round << 6 | (tie << 7);
+            } else {
+              MInst& m = tie ? putR(NMOVN, d, rv, d) : putI(NMOVN, d, rv, 0);
+              m.imm = w - 1;
+              m.aux = tie;
+            }
+            rv = d;
+          }
+        }
+        segAccess(i, true, n, s, L);
+        break;
+      }
       Shrn sh = vshrn.n ? vshrn[b->id] : Shrn{};
       u32 rv = sh.src ? reg(sh.src) : reg(b);
       u32 s = (u32)__builtin_ctz(i->size), L = lanes(t), bytes = 16u >> (L - s);
@@ -1325,15 +1454,15 @@ struct Sel : ISel {
       }
       break;
     }
-    // VDotB: four byte products per word (vudot.u8 / vsdot.s8), narrowed into i16 lanes
+    // VDotB: four byte products per word (vudot.u8 / vusdot.s8), narrowed into i16 lanes
     case ::Op::VDotB: {
       u32 coeff = reg(i->args[2]);
-      u16 op = i->aux == 2 ? NUDOT : NSDOT;
+      u16 op = i->aux == 2 ? NUDOT : NUSDOT;
       auto dot = [&](Inst* x) {
-        u32 d = newV(RC_VEC);
+        u32 d = newV(RC_VEC), rx = reg(x);
         MInst& z = putI(NMOVI0, d, 0, 0);
         z.nu = 0;
-        putR3(op, d, reg(x), coeff, d);
+        putR3(op, d, i->aux == 1 ? coeff : rx, i->aux == 1 ? rx : coeff, d);
         return d;
       };
       u32 lo = dot(a), hi = dot(b);
@@ -1341,6 +1470,53 @@ struct Sel : ISel {
       MInst& h = putR(NMOVN, v(i), hi, v(i));
       h.imm = 1;
       h.aux = 1;
+      break;
+    }
+    case ::Op::Popcnt:
+      neonPopcnt(v(i), reg(a), lanes(t));
+      break;
+    case ::Op::Clz: {
+      u32 L = lanes(t), ra = reg(a);
+      if (L < 3) {
+        putI(NCLZ, v(i), ra, L);
+      } else {
+        u32 c = newV(RC_VEC), z = newV(RC_VEC), hz = newV(RC_VEC), lm = newV(RC_VEC), hc = newV(RC_VEC);
+        putI(NCLZ, c, ra, 2);
+        putI(NCEQZ, z, ra, 2);
+        putIA(NSHRU, hz, z, 32, 64);
+        putR(NAND, lm, c, hz);
+        putIA(NSHRU, hc, c, 32, 64);
+        putR(NADD, v(i), hc, lm).imm = 2;
+      }
+      break;
+    }
+    case ::Op::BitRev: {
+      u32 L = lanes(t), ra = reg(a);
+      if (!L)
+        neonBitRev8(v(i), ra);
+      else {
+        u32 rev = newV(RC_VEC);
+        neonBitRev8(rev, ra);
+        putI(NREVB, v(i), rev, L);
+      }
+      break;
+    }
+    case ::Op::Ctz: {
+      u32 L = lanes(t), ra = reg(a), ones = newV(RC_VEC), sub = newV(RC_VEC), tz = newV(RC_VEC);
+      putI(NMVNI0, ones, 0, 0).nu = 0;
+      putR(NADD, sub, ra, ones).imm = L;
+      putR(NBIC, tz, sub, ra);
+      neonPopcnt(v(i), tz, L);
+      break;
+    }
+    case ::Op::Clmul:
+    case ::Op::ClmulH: {
+      u32 ra = reg(a), rb = reg(b), p0 = newV(RC_VEC), p1 = newV(RC_VEC);
+      u32 hi = i->op == ::Op::ClmulH ? 1u : 0u;
+      putR(NPMULL, p0, ra, rb).imm = 0;
+      putR(NPMULL, p1, ra, rb).imm = 1;
+      putI(NMOVD, v(i), p0, hi);
+      putR(NMOVD, v(i), p1, v(i)).imm = 2 | hi;
       break;
     }
     case ::Op::VRed: {
@@ -1697,6 +1873,46 @@ struct Sel : ISel {
       break;
     }
     case ::Op::Clz: putI(CLZ, v(i), reg(a), 0); break;
+    case ::Op::Crc32: {
+      MInst& m = putR(CRC32, v(i), reg(a), reg(b));
+      m.aux = (i->size == 4 ? 2u : i->size == 2 ? 1u
+                                                : 0u) |
+              (i->aux ? 4u : 0u);
+      break;
+    }
+    case ::Op::Clmul:
+    case ::Op::ClmulH: {
+      u32 bits = (u32)i->imm, ra = reg(a), rb = reg(b);
+      auto zext = [&](u32 src) -> u32 {
+        if (bits >= 32)
+          return src;
+        u32 t = newV();
+        if (bits == 8)
+          putI(UXTB, t, src, 0);
+        else if (bits == 16)
+          putI(UXTH, t, src, 0);
+        else
+          putI(UBFX, t, src, bits);
+        return t;
+      };
+      ra = zext(ra);
+      rb = zext(rb);
+      if (bits == 32) {
+        putR(PMULL32, v(i), ra, rb).imm = i->op == ::Op::ClmulH ? 1 : 0;
+      } else {
+        u32 lo = newV();
+        putR(PMULL32, lo, ra, rb).imm = 0;
+        if (i->op == ::Op::ClmulH)
+          putI(LSRI, v(i), lo, bits);
+        else if (bits == 8)
+          putI(UXTB, v(i), lo, 0);
+        else if (bits == 16)
+          putI(UXTH, v(i), lo, 0);
+        else
+          putI(UBFX, v(i), lo, bits);
+      }
+      break;
+    }
     case ::Op::Bswap:
       if (i->imm == 16) {
         u32 t = newV();

@@ -1,0 +1,63 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 0
+// modes: cpu ext
+// ir-target: x86-64
+// ir-flags: --cpu +avx2
+// ir: bswap
+// asm: pshufb
+
+pub fn swap16(*u16 dst, *u16 src, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        dst[i] = bswap(src[i]);
+}
+
+pub fn swap32(*u32 dst, *u32 src, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        dst[i] = bswap(src[i]);
+}
+
+pub fn swap64(*u64 dst, *u64 src, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        dst[i] = bswap(src[i]);
+}
+
+fn u16 ref16(u16 x) {
+    (x >> 8) | (x << 8)
+}
+
+fn u32 ref32(u32 x) {
+    ((x & 0xff) << 24) | ((x & 0xff00) << 8) | ((x >> 8) & 0xff00) | (x >> 24)
+}
+
+fn u64 ref64(u64 x) {
+    u64 lo = ref32(x as u32) as u64, hi = ref32((x >> 32) as u32) as u64;
+    (lo << 32) | hi
+}
+
+fn isize main() {
+    const isize N = 71;
+    [N]u16 a16, b16;
+    [N]u32 a32, b32;
+    [N]u64 a64, b64;
+    for (isize i = 0; i < N; i += 1) {
+        a16[i] = ((i as u32) * 0x1357 + 0x00ab) as u16;
+        a32[i] = (i as u32) * 0x01234567 + 0x89abcdef;
+        a64[i] = (i as u64) * 0x0123_4567_89ab_cdef + 0xfedc_ba98_7654_3210;
+    }
+    a16[0] = 0;
+    a32[0] = 0;
+    a64[0] = 0;
+    swap16(&b16[0], &a16[0], N);
+    swap32(&b32[0], &a32[0], N);
+    swap64(&b64[0], &a64[0], N);
+    for (isize i = 0; i < N; i += 1) {
+        if (b16[i] != ref16(a16[i]))
+            return 1;
+        if (b32[i] != ref32(a32[i]))
+            return 2;
+        if (b64[i] != ref64(a64[i]))
+            return 3;
+    }
+    0
+}

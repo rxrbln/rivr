@@ -165,7 +165,7 @@ ARM::ARM(bool macos, bool krnl) {
   // frintz, frintm, frintp, frinta, frintn
   vec.fround[0] = vec.fround[1] = 0x1f;
   vec.splatLocal = true;
-  vec.unpack = vec.bswap = true;
+  vec.unpack = vec.bswap = vec.bitops = true;
   vec.slp = vec.casts = true;
   vec.own16 = O16_ZIP | O16_PERM | O16_SHUFFLE | O16_SHIFT | O16_LANES | O16_MASK | O16_SELECT;
   vec.earlyUnroll = true;
@@ -486,6 +486,7 @@ bool ARM::enableExt(ExtQuery q) {
       {"prefetch", 0, FT_PREFETCH},
       {"crc", 0, FT_CRC32 | FT_CRC32C},
       {"pmull", 0, FT_CLMUL},
+      {"sha3", EXT_SHA3, 0},
       {"fp16", EXT_FP16, FT_F16},
       {"fhm", EXT_FHM, 0},
       {"dotprod", EXT_DOTPROD, 0},
@@ -509,7 +510,8 @@ bool ARM::enableExt(ExtQuery q) {
     vec.accw = 4;
     vec.sad = true;
     vec.reverse = false;
-    vec.unpack = vec.bswap = false;
+    vec.unpack = false;
+    vec.bswap = true;
     vec.slp = vec.casts = false;
     vec.earlyUnroll = false;
     vec.partial = true;
@@ -528,6 +530,7 @@ bool ARM::enableExt(ExtQuery q) {
   } else if ((ext & EXT_FP16) && !(ext & EXT_SVE)) {
     vec.caps[6] = VC_FLOAT | VC_FSQRT | VC_FMA | VC_FMIN | VC_RED | VC_LOGIC | VC_CMP | VC_LT;
   }
+  vec.clmul = (features & FT_CLMUL) && (!(ext & EXT_SVE) || (ext & EXT_SVE2)) ? 8 : 0;
   vec.dot4 = ((ext & (EXT_DOTPROD | EXT_SVE)) ? (u8)VecUnit::U8U8 : 0u) |
              ((ext & EXT_I8MM) ? (u8)VecUnit::U8S8 : 0u);
   return true;
@@ -1127,7 +1130,9 @@ struct A64Emitter : Emitter {
       case EF_RD_RN: w |= E(m.r[1]) << 5 | E(m.r[0]); break;
       case EF_RD_RN_SZ: w |= (u32)(m.imm & 3) << 22 | E(m.r[1]) << 5 | E(m.r[0]); break;
       case EF_RD_RN_RM:
-        w |= (m.op == VEXT ? ((u32)m.imm & 15) << 11 : 0u) | E(m.r[2]) << 16 | E(m.r[1]) << 5 | E(m.r[0]);
+        w |= (m.op == VEXT ? ((u32)m.imm & 15) << 11 : m.op == VXAR ? ((u32)m.imm & 63) << 10
+                                                                    : 0u) |
+             E(m.r[2]) << 16 | E(m.r[1]) << 5 | E(m.r[0]);
         break;
       case EF_RD_RN_RM_SZ: w |= (u32)(m.imm & 3) << 22 | E(m.r[2]) << 16 | E(m.r[1]) << 5 | E(m.r[0]); break;
       case EF_RD_R2_SZ: w |= (u32)(m.imm & 3) << 22 | E(m.r[2]) << 5 | E(m.r[0]); break;
@@ -1200,7 +1205,7 @@ struct A64Emitter : Emitter {
       case EF_RD_RM1: w |= E(m.r[1]) << 16 | E(m.r[0]); break;
       case EF_R20: w |= E(m.r[2]) << 5 | E(m.r[0]); break;
       case EF_R320:
-        if (m.op != VBSL)
+        if (m.op != VBSL && (m.op < ZEOR3 || m.op > ZNBSL))
           w |= (u32)(m.imm & 3) << 22 | (u32)(m.imm >> 4 & 1) << (m.op == VMLA ? 29 : 13);
         w |= E(m.r[3]) << 16 | E(m.r[2]) << 5 | E(m.r[0]);
         break;

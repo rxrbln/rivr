@@ -200,13 +200,17 @@ bool ARM32::enableExt(ExtQuery q) {
       {"fpv8", EXT_FPV8, FT_FROUND},
       {"dotprod", EXT_DOTPROD, 0},
       {"fp16", EXT_FP16, FT_F16 | FT_F16CVT | FT_FMA},
+      {"crc", EXT_CRC, FT_CRC32 | FT_CRC32C},
+      {"i8mm", EXT_I8MM, 0},
+      {"pmull", EXT_PMULL, FT_CLMUL},
   };
   if (!enableExtTable(q, exts, countof(exts)))
     return false;
   halfFromDouble = !(ext & EXT_VFPV4) || (ext & (EXT_FPV8 | EXT_FP16));
   if ((ext & EXT_NEON) && !hadNeon) {
     vec.bytes = 16;
-    vec.avg = vec.shiftBy = vec.reverse = vec.bswap = true;
+    vec.seg = 4;
+    vec.avg = vec.shiftBy = vec.reverse = vec.bswap = vec.bitops = true;
     vec.shiftVar[0] = vec.shiftVar[1] = 1 | 2 | 4;
     vec.abd = 1 | 2 | 4;
     vec.mulhi = vec.mulhs = 2 | 4;  // vmull, vshrn
@@ -235,8 +239,10 @@ bool ARM32::enableExt(ExtQuery q) {
     setRange(ri.localRegs, Q8, Q0 + 13);
   }
   if (ext & EXT_NEON) {
-    if (ext & EXT_DOTPROD)
-      vec.dot4 = VecUnit::U8U8;
+    vec.dot4 = ((ext & EXT_DOTPROD) ? (u8)VecUnit::U8U8 : 0u) |
+               ((ext & EXT_I8MM) ? (u8)VecUnit::U8S8 : 0u);
+    if (ext & EXT_PMULL)
+      vec.clmul = 8;
     if (ext & (EXT_VFPV4 | EXT_FP16))
       vec.caps[4] |= VC_FMA | VC_HALF;
     if (ext & EXT_FP16)
@@ -279,6 +285,21 @@ void ARM32::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobb
     defs.push(R12);
     if (m.op == ATOMIC_CAS && m.aux < 4)
       defs.push(R0 + 1);  // zero extended
+  } else if (m.op == NLDSEG || m.op == NSTSEG) {
+    for (u32 k = 0; k < (u32)m.imm; k++)
+      (m.op == NLDSEG ? defs : uses).push(Q0 + 10 + k);
+  } else if (m.op == NLDSEGL || m.op == NSTSEGL) {
+    for (u32 k = 0; k < ((u32)m.imm + 1) / 2; k++) {
+      if (m.op == NLDSEGL) {
+        defs.push(Q0 + 10 + k);
+        if (m.aux >> 2)
+          uses.push(Q0 + 10 + k);
+      } else
+        uses.push(Q0 + 10 + k);
+    }
+  } else if (m.op == PMULL32) {
+    if (ext & EXT_NEON)
+      defs.push(Q0 + 15);
   }
 }
 
@@ -363,6 +384,20 @@ void ARM32::schedInfo(const MInst& m, SchedInfo& s) {
     case MULHU:
       s.cls = OC_MUL64;
       break;
+    case NLDSEG:
+    case NSTSEG:
+    case NLDSEGL:
+    case NSTSEGL: {
+      bool st = m.op == NSTSEG || m.op == NSTSEGL;
+      s.cls = st ? OC_STORE : OC_FLOAD;
+      s.load = !st;
+      s.store = st;
+      s.base = (i8)m.nd;
+      s.addr = (u8)(1 << m.nd);
+      if (m.nd)
+        s.defCls.push(OC_ALU);
+      break;
+    }
     case P_MV: s.cls = isQ(m.r[0]) ? OC_VALU : OC_ALU; break;
     default: break;
     }
@@ -1258,9 +1293,13 @@ struct A32Emitter : Emitter {
       case EF_NQ_N: b32(base | (u32)m.imm << 18 | dd(qLow(d) + (m.aux & 1)) | dm(qLow(a))); break;
       case EF_CARRYR: dpr(base & 15, d, a, b, (u32)m.imm, AL, base >> 4); break;
       case EF_CARRYI: dpi(base & 15, d, a, (u32)armImm((u32)m.imm), AL, base >> 4); break;
-      case EF_NSH:
-        nshift(base, d, m.nu == 2 ? b : a, (m.op == NSHL ? m.aux + (u32)m.imm : 2 * m.aux - (u32)m.imm));
+      case EF_NSH: {
+        u32 bits = base | (m.aux == 64 ? 0x80u : 0u);
+        u32 imm6 = m.aux == 64 ? (m.op == NSHL ? (u32)m.imm : 64u - (u32)m.imm)
+                               : (m.op == NSHL ? m.aux + (u32)m.imm : 2 * m.aux - (u32)m.imm);
+        nshift(bits, d, m.nu == 2 ? b : a, imm6);
         break;
+      }
       case EF_CMPI: dpi(base, 0, d, (u32)armImm((u32)m.imm), AL, 1); break;
       case EF_VCVT: {
         u32 prec = (u32)m.imm & 3;
@@ -1371,6 +1410,20 @@ struct A32Emitter : Emitter {
     }
     // B:E 10 bytes, 01 halves, 00 words
     case NMOVI0: b32(0xF2800050 | dd(qLow(d))); break;
+    case NMOVI8: {
+      u32 v = (u32)m.imm & 0xff;
+      b32(0xF2800E50 | (v >> 7) << 24 | ((v >> 4) & 7) << 16 | (v & 15) | dd(qLow(d)));
+      break;
+    }
+    case NMVNI0: b32(0xF2800070 | dd(qLow(d))); break;
+    case NPMULL:
+      b32(0xF2A00E00 | dd(qLow(d)) | dn(qLow(a) + (m.imm & 1)) | dm(qLow(b) + (m.imm & 1)));
+      break;
+    case NMOVD: {
+      u32 s = qLow(a) + (m.imm & 1);
+      b32(0xF2200110 | dd(qLow(d) + (m.imm >> 1 & 1)) | dn(s) | dm(s));
+      break;
+    }
     case NDUP: w(AL, 0x0EA00B10 | (m.imm == 0) << 22 | (m.imm == 1) << 5 | dn(qLow(d)) | a << 12); break;
     case NDUPS: b32((m.imm == 1 ? 0xF3B20C40u : 0xF3B40C40u) | (isSOdd(a) ? 0x80000u : 0u) | dd(qLow(d)) | dm(dOf(a))); break;
     case NFADDF: b32((0xF2000D00u | (u32)(m.imm == 1) << 20) | dd(d) | dn(qLow(a)) | dm(qLow(a) + 1)); break;
@@ -1388,9 +1441,44 @@ struct A32Emitter : Emitter {
       b32(op | dd(qLow(ld ? d : a)) | (ld ? a : d) << 16);
       break;
     }
-    case NMOVL:
-      b32(((m.aux & 1) ? 0xF2800A10 : 0xF3800A10) | ((8u << (u32)m.imm) | (m.aux >> 1)) << 16 | dd(qLow(d)) | dm(qLow(a)));
+    case NLDSEG:
+    case NSTSEG: {
+      bool ld = m.op == NLDSEG, wide = (m.aux >> 2 & 1) != 0;
+      u32 n = (u32)m.imm, s = m.aux & 3, rn = m.r[m.nd], lb = ld ? 0x200000u : 0u;
+      if (wide && n == 2) {
+        b32(0xF400030F | lb | dd(qLow(Q0 + 10)) | rn << 16 | s << 6);
+      } else {
+        static const u32 ty[] = {0, 0, 0x900, 0x500, 0x100};
+        u32 base = 0xF4000000 | lb | ty[n] | rn << 16 | s << 6;
+        b32(base | dd(qLow(Q0 + 10)) | (wide ? 0xDu : 0xFu));
+        if (wide)
+          b32(base | dd(qLow(Q0 + 10) + 1) | 0xFu);
+      }
       break;
+    }
+    case NLDSEGL:
+    case NSTSEGL: {
+      bool ld = m.op == NLDSEGL;
+      u32 n = (u32)m.imm, s = m.aux & 3, ix = m.aux >> 2, rn = m.r[m.nd];
+      b32(0xF480000D | (ld ? 0x200000u : 0u) | dd(qLow(Q0 + 10)) | rn << 16 | s << 10 | (n - 1) << 8 | (ix << (s + 1)) << 4);
+      break;
+    }
+    case NMOVL:
+      b32(((m.aux & 1) ? 0xF2800A10 : 0xF3800A10) | ((8u << (u32)m.imm) | ((m.aux >> 1) & 63)) << 16 |
+          dd(qLow(d)) | dm(qLow(a) + (m.aux >> 7 & 1)));
+      break;
+    case CRC32:
+      w(AL, 0x01000040 | (m.aux & 3) << 21 | (m.aux >> 2 & 1) << 9 | a << 16 | d << 12 | b);
+      break;
+    case PMULL32: {
+      const u32 d0 = qLow(Q0 + 15), d1 = d0 + 1;
+      b32(0xF2800050 | dd(d0));
+      w(AL, 0x0E000B10 | dn(d0) | a << 12);
+      w(AL, 0x0E000B10 | dn(d1) | b << 12);
+      b32(0xF2A00E00 | dd(d0) | dn(d0) | dm(d1));
+      w(AL, 0x0E100B10 | (m.imm ? 0x200000u : 0u) | dn(d0) | d << 12);
+      break;
+    }
     case NFOLD: b32(0xF2200110 | dd(qLow(d)) | dn(qLow(a)) | dm(qLow(a) + 1)); break;
     case NSHRN: {
       u32 es = m.aux & 63, imm6 = 2 * es - (u32)m.imm;

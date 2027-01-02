@@ -1134,9 +1134,9 @@ static const OpCost i860c[OC_COUNT] = {
 // unsupported in the E6500RM's table 3-1). POWER10 implements
 // Power ISA 3.1 (Hot Chips 32), whose AIX and Linux subsets require all of
 // these and VMX/VSX (ISA 3.1B, preface); its decode takes 8 (Thompto et al., ISCA 2021, II.B)
-// armv8.2 (the Cortex-A76 class) has FP16 arithmetic (the N1 guide's
-// H-form FP operations), armv9 (the Cortex-A710 class) SVE and SVE2 (the
-// N2 guide, section 2) and FP16; both 4 wide (the N1's dispatch of four
+// armv8.2 (the Cortex-A76 class) has FP16 arithmetic, CRC32 and LSE (the N1 guide's
+// H-form FP operations), armv9 (the Cortex-A710 class) adds DotProd, I8MM, SVE and SVE2 (the
+// N2 guide, section 2); both 4 wide (the N1's dispatch of four
 // macro-ops, 4.1), no software prefetching (no source gives its benefit),
 // the target's 32-byte loop placement (the guides' 4.9: branch targets at
 // 32 bytes; measured on the Cortex-A720); fmaAcc: an fmadd's late
@@ -1194,8 +1194,8 @@ static const CpuModel models[] = {
     {"rva23", "rv64 rv64-krnl", "c,zcb,zba,zbb,zbs,zicond,zicbop,zicclsm,zfa,zfhmin,v,zvbb,zvfhmin", true, 4, 0, false, rvooo, 0, 0, 0, false, false, 0, 0, 0, 0, 0, false, 0, 1},
     {"cortex-a53", "arm64 arm64-krnl", "crc", false, 2, 0, false, a53, 0, 0, 0, false, false, 0},
     {"cortex-a55", "arm64 arm64-krnl", "fp16,crc", false, 2, 0, false, a55, 0, 0, 0, false, false, 0, 0, 0, 0, 0, false, 0, 0, 0, 0, 0, 0, false, false, 8, 16},
-    {"armv8.2", "arm64 arm64-macos arm64-krnl", "fp16,crc", true, 4, 0, false, a64, 0, 0, 0, false, false, 0, 16, 32, 0, 0, false, 2},
-    {"armv9", "arm64 arm64-macos arm64-krnl", "fp16,crc,sve2", true, 4, 0, false, a64, 0, 0, 0, false, false, 0, 16, 32, 0, 0, false, 2},
+    {"armv8.2", "arm64 arm64-macos arm64-krnl", "fp16,crc,lse", true, 4, 0, false, a64, 0, 0, 0, false, false, 0, 16, 32, 0, 0, false, 2},
+    {"armv9", "arm64 arm64-macos arm64-krnl", "fp16,crc,lse,dotprod,i8mm,sve2", true, 4, 0, false, a64, 0, 0, 0, false, false, 0, 16, 32, 0, 0, false, 2},
     {"pa8000", "hppa hppa-krnl hppa64 hppa64-krnl", "fma,max2,prefetch", true, 4, 0, false, pa8k, 0, 0, 0, false, false, 0, 0, 0, 64},
     {"i860", "i860", "", false, 1, 0, false, i860c, 0, 0, 0, false, false, 0},
 };

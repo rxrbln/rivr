@@ -171,7 +171,7 @@ bool MIPS::enableExt(ExtQuery q) {
   static constexpr ExtEntry exts[] = {
       {"pref", 0, FT_PREFETCH},
       {"r1", EXT_R1, FT_SELECT | FT_FSELECT | FT_FMINMAX | FT_CLZ | FT_COUNT32},
-      {"r2", EXT_R1 | EXT_R2, FT_ROT32 | FT_BSWAP | FT_SELECT | FT_FSELECT | FT_FMINMAX | FT_CLZ | FT_COUNT32 | FT_MADD | FT_INDEXED},
+      {"r2", EXT_R1 | EXT_R2, FT_ROT32 | FT_BSWAP | FT_SELECT | FT_FSELECT | FT_FMINMAX | FT_CLZ | FT_COUNT32 | FT_MADD | FT_INDEXED | FT_FIELD},
       {"msa", EXT_MSA, FT_VEC},
   };
   if (!enableExtTable(q, exts, countof(exts)))
@@ -195,7 +195,7 @@ bool MIPS::enableExt(ExtQuery q) {
     vec.bytes = 16;
     vec.regs = 30;
     vec.splatLocal = vec.splatLane = true;
-    vec.avg = vec.reverse = vec.bswap = vec.shiftBy = vec.unpack = vec.sad = vec.dotw = vec.slp = true;
+    vec.avg = vec.reverse = vec.bswap = vec.bitops = vec.shiftBy = vec.unpack = vec.sad = vec.dotw = vec.slp = true;
     vec.abd = 1 | 2 | 4;
     vec.accw = 2;
     vec.perm = 16;
@@ -211,6 +211,7 @@ bool MIPS::enableExt(ExtQuery q) {
                     (k + 1 < nInt ? (u32)VC_NARROW : 0u);
     vec.caps[4] = VC_FLOAT | VC_FSQRT | VC_FMA | VC_FMIN | VC_RED | VC_LOGIC | VC_CMP | VC_LT | VC_CVT | VC_FTOI;
     vec.caps[5] = VC_FLOAT | VC_FSQRT | VC_FMA | VC_FMIN | VC_RED | VC_LOGIC | VC_CMP | VC_LT | (w64 ? (u32)(VC_CVT | VC_FTOI) : 0u);
+    vec.fround[0] = vec.fround[1] = 1u << FR_EVEN;
     // w0-w31 alias f0-f31 (FR=1): callee-saved FPRs preserve only their low 64 bits
     if (w64) {
       static constexpr u8 n64v[] = {1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 20, 21, 0, 2, 19, 18, 17, 16, 15, 14, 13, 12,
@@ -286,9 +287,9 @@ void MIPS::schedInfo(const MInst& m, SchedInfo& s) {
     s.cls = w64 && !m.aux ? OC_DIV64 : OC_DIV;
 }
 
-// li sequences, addresses, float constants (aux 1: a load from the pool)
+// li sequences, addresses, float/vector constants (aux 1 / 4: load from the pool)
 bool MIPS::invariant(const MInst& m) {
-  return row(m.op).flags & OF_INV || (m.op == LDC1 && m.aux == 1);
+  return row(m.op).flags & OF_INV || (m.op == LDC1 && m.aux == 1) || (m.op == V_LD && (m.aux & 4));
 }
 
 SpillForm MIPS::spillForm(u32, u8 cls) {

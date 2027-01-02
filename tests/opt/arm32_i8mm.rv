@@ -1,0 +1,45 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 0
+// modes: ext
+// ir-target: arm
+// ir-flags: --cpu +neon+i8mm
+// ir: vdotb.4.b
+// ir: vdotb.4 %
+// asm: vusdot.s8
+// asm: vmovn
+
+pub fn luma(*u8 out, *u8 p, isize n) {
+    for (isize i = 0; i < n; i += 1) {
+        u32 r = p[4 * i] as u32, g = p[4 * i + 1] as u32, b = p[4 * i + 2] as u32;
+        out[i] = ((77 * r + 150 * g + 29 * b + 128) >> 8) as u8;
+    }
+}
+
+pub fn mix(*u16 out, *u8 p, isize n) {
+    for (isize i = 0; i < n; i += 1) {
+        u32 r = p[4 * i] as u32, g = p[4 * i + 1] as u32, b = p[4 * i + 2] as u32,
+            a = p[4 * i + 3] as u32;
+        out[i] = (23 * b + 9 * a - 123 * r - 89 * g) as u16;
+    }
+}
+
+fn isize main() {
+    const isize N = 131;
+    [4 * N]u8 pixels;
+    [N]u8 y;
+    [N]u16 z;
+    for (isize i = 0; i < countof(pixels); i += 1)
+        pixels[i] = (i * 73 + 151) as u8;
+    luma(&y[0], &pixels[0], N);
+    mix(&z[0], &pixels[0], N);
+    for (isize i = 0; i < N; i += 1) {
+        u32 r = pixels[4 * i] as u32, g = pixels[4 * i + 1] as u32;
+        u32 b = pixels[4 * i + 2] as u32, a = pixels[4 * i + 3] as u32;
+        if (y[i] as u32 != (77 * r + 150 * g + 29 * b + 128) >> 8)
+            return 1;
+        if (z[i] != (23 * b + 9 * a - 123 * r - 89 * g) as u16)
+            return 2;
+    }
+    0
+}

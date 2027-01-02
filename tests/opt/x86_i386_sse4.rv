@@ -1,0 +1,65 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 0
+// modes: ext
+// ir-target: i386
+// ir-flags: --cpu +sse4.2
+// asm: pshufb
+// asm: pabsd
+// asm: pminsd
+// asm: roundps
+// asm: crc32
+// asm: popcnt
+
+pub fn swap32(*u32 o, *u32 a, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        o[i] = bswap(a[i]);
+}
+
+pub fn abs_min(*i32 o, *i32 a, *i32 b, isize n) {
+    for (isize i = 0; i < n; i += 1) {
+        i32 x = if (a[i] < 0) -a[i] else a[i];
+        o[i] = if (x < b[i]) x else b[i];
+    }
+}
+
+pub fn vfloor(*f32 o, *f32 a, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        o[i] = fround(a[i], 1);
+}
+
+pub fn u32 crc_pop(u32 acc, u32 v) {
+    crc32c(acc, v) + popcount(v)
+}
+
+fn isize main() {
+    const isize N = 29;
+    [N]u32 ua, uo;
+    [N]i32 ia, ib, io;
+    [N]f32 fa, fo;
+    for (isize i = 0; i < N; i += 1) {
+        u32 u = i as u32;
+        ua[i] = u * 0x01020304 + 0x11223344;
+        ia[i] = (i - 14) as i32 * 3;
+        ib[i] = (i * 2 - 5) as i32;
+        fa[i] = (i as f32) * 0.75 - 5.25;
+    }
+    swap32(&uo[0], &ua[0], N);
+    abs_min(&io[0], &ia[0], &ib[0], N);
+    vfloor(&fo[0], &fa[0], N);
+    for (isize i = 0; i < N; i += 1) {
+        u32 x = ua[i];
+        u32 r = ((x & 0xff) << 24) | ((x & 0xff00) << 8) | ((x >> 8) & 0xff00) | (x >> 24);
+        if (uo[i] != r)
+            return 1;
+        i32 ax = if (ia[i] < 0) -ia[i] else ia[i];
+        if (io[i] != (if (ax < ib[i]) ax else ib[i]))
+            return 2;
+        if (fo[i] != fround(fa[i], 1))
+            return 3;
+    }
+    fn u32(u32, u32) fc = crc_pop;
+    if (fc(0, 0x12345678) != crc32c(0, 0x12345678) + 13)
+        return 4;
+    0
+}

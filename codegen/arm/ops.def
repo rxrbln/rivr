@@ -130,6 +130,7 @@ OP(VADD,       "add.v",      scOp(OC_VALU),       EF_RD_RN_RM_SZ, 0x4E208400)
 OP(VSUB,       "sub.v",      scOp(OC_VALU),       EF_RD_RN_RM_SZ, 0x6E208400)
 OP(VMUL,       "mul.v",      scOp(OC_VMUL),       EF_RD_RN_RM_SZ, 0x4E209C00)
 OP(VAND,       "and.v",      scOp(OC_VALU),       EF_RD_RN_RM,    0x4E201C00)
+OP(VBIC,       "bic.v",      scOp(OC_VALU),       EF_RD_RN_RM,    0x4E601C00)
 OP(VORR,       "orr.v",      scOp(OC_VALU),       EF_RD_RN_RM,    0x4EA01C00)
 OP(VEOR,       "eor.v",      scOp(OC_VALU),       EF_RD_RN_RM,    0x6E201C00)
 OP(VFADD,      "fadd.v",     scOp(OC_VFP),        EF_VFP2,        0x4E20D400)
@@ -201,6 +202,10 @@ OP(VADDL,      "addl.v",     scOp(OC_VALU),       EF_VLONG,       0x0E200000)  /
 OP(VADDW,      "addw.v",     scOp(OC_VALU),       EF_VLONG,       0x0E201000)  // d, n, m: widening add/sub (n wide, m narrow); imm = narrow size | uns << 2 | sub << 3 | q << 4
 OP(VUQXTN,     "uqxtn.v",    scOp(OC_VALU),       EF_VXTN,        0x2E214800)  // d, [d,] n: unsigned saturating narrow; imm = narrow size
 OP(VCNT,       "cnt.8b",     scOp(OC_VALU),       EF_RD_RN,       0x0E205800)  // d, n: cnt vd.8b, vn.8b
+OP(VCNTQ,      "cnt.16b",    scOp(OC_VALU),       EF_RD_RN,       0x4E205800)  // d, n: cnt vd.16b, vn.16b
+OP(VUADDLP,    "uaddlp.v",   scOp(OC_VALU),       EF_RD_RN_SZ,    0x6E202800)  // d, n: uaddlp vd.<2T>, vn.<T>
+OP(VRBIT,      "rbit.v",     scOp(OC_VALU),       EF_RD_RN,       0x6E605800)  // d, n: rbit vd.16b, vn.16b
+OP(VCLZ,       "clz.v",      scOp(OC_VALU),       EF_RD_RN_SZ,    0x6E204800)  // d, n: clz vd.<T>, vn.<T> (B, H, S)
 OP(VADDV,      "addv.v",     scOp(OC_VALU),       EF_VADDV,       0x0E31B800)  // d, n: addv <v>d, vn.<t>; imm = sz | (q << 2)
 OP(VUADDLV,    "uaddlv.v",   scOp(OC_VALU),       EF_RD_RN_SZ,    0x6E303800)  // d, n: uaddlv <v>d, vn.<t>; imm = sz (0 16b, 1 8h, 2 4s)
 OP(VADDP,      "addp.d",     scOp(OC_VALU),       EF_RD_RN,       0x5EF1B800)  // d, n: addp dd, vn.2d (scalar pairwise)
@@ -209,7 +214,12 @@ OP(VINSE,      "ins.e",      scOp(OC_VALU),       EF_VINS,        0x6E000400)  /
 OP(VUMOV,      "umov",       scOp(OC_VALU),       EF_VDUP,        0x0E003C00)  // rd, n: umov wd/xd, vn.<T>[idx]; imm = imm5, aux = Q (0 W, 1 X)
 OP(VDUPS,      "dup.s",      scOp(OC_VALU),       EF_VDUP,        0x5E000400)  // a scalar from element imm5 of n
 OP(VPMULL,     "pmull",      scOp(OC_VMUL),       EF_RD_RN_RM,    0x0EE0E000)  // d, n, m: pmull vd.1q, vn.1d, vm.1d (64x64->128)
+OP(VPMULL2,    "pmull2",     scOp(OC_VMUL),       EF_RD_RN_RM,    0x4EE0E000)  // d, n, m: pmull2 vd.1q, vn.2d, vm.2d (high 64x64->128)
 OP(VBSL,       "bsl.v",      scOp(OC_VALU),       EF_R320,        0x6E601C00)  // d, d, n, m: bsl vd.16b, vn.16b, vm.16b (d = (n & d) | (m & ~d))
+OP(VEOR3,      "eor3.v",     scOp(OC_VALU),       EF_MADD,        0xCE000000)  // FEAT_SHA3: d, n, m, a: d = n ^ m ^ a
+OP(VBCAX,      "bcax.v",     scOp(OC_VALU),       EF_MADD,        0xCE200000)  // FEAT_SHA3: d, n, m, a: d = n ^ (m & ~a)
+OP(VXAR,       "xar.v",      scOp(OC_VALU),       EF_RD_RN_RM,    0xCE800000)  // FEAT_SHA3: d, n, m, #imm6: d = ror64(n ^ m, imm6)
+OP(VRAX1,      "rax1.v",     scOp(OC_VALU),       EF_RD_RN_RM,    0xCE608C00)  // FEAT_SHA3: d, n, m: d = n ^ rol64(m, 1)
 // SVE, p0 the governing predicate; imm = lane size (0 B .. 3 D)
 OP(WHILELT,    "whilelt")  // rem: p0 = lanes below rem
 OP(PTRUE,      "ptrue",      scOp(OC_VALU, 0, 2), EF_IMM22,       0x2518E3E0)  // p0 = all lanes
@@ -225,6 +235,19 @@ OP(ZSUB,       "sub.z",      scOp(OC_VALU),       EF_RD_RN_RM_SZ, 0x04200400)
 OP(ZAND,       "and.z",      scOp(OC_VALU),       EF_RD_RN_RM,    0x04203000)
 OP(ZORR,       "orr.z",      scOp(OC_VALU),       EF_RD_RN_RM,    0x04603000)
 OP(ZEOR,       "eor.z",      scOp(OC_VALU),       EF_RD_RN_RM,    0x04A03000)
+OP(ZBIC,       "bic.z",      scOp(OC_VALU),       EF_RD_RN_RM,    0x04E03000)
+OP(ZCLZ,       "clz.z",      scOp(OC_VALU, 2, 0), EF_RD_RN_SZ,    0x0419A000)
+OP(ZCNT,       "cnt.z",      scOp(OC_VALU, 2, 0), EF_RD_RN_SZ,    0x041AA000)
+OP(ZRBIT,      "rbit.z",     scOp(OC_VALU, 2, 0), EF_RD_RN_SZ,    0x05278000)
+OP(ZREVB,      "revb.z",     scOp(OC_VALU, 2, 0), EF_RD_RN_SZ,    0x05248000)
+OP(ZPMULLB,    "pmullb.z",   scOp(OC_VMUL),       EF_RD_RN_RM,    0x45006800)  // FEAT_SVE_PMULL128: d, n, m: pmullb zd.q, zn.d, zm.d
+OP(ZPMULLT,    "pmullt.z",   scOp(OC_VMUL),       EF_RD_RN_RM,    0x45006C00)  // FEAT_SVE_PMULL128: d, n, m: pmullt zd.q, zn.d, zm.d
+OP(ZEOR3,      "eor3.z",     scOp(OC_VALU),       EF_R320,        0x04203800)  // SVE2: d, d, k, m: d = d ^ m ^ k
+OP(ZBCAX,      "bcax.z",     scOp(OC_VALU),       EF_R320,        0x04603800)  // SVE2: d, d, k, m: d = d ^ (m & ~k)
+OP(ZBSL,       "bsl.z",      scOp(OC_VALU),       EF_R320,        0x04203C00)  // SVE2: d, d, k, m: d = (d & k) | (m & ~k)
+OP(ZBSL1N,     "bsl1n.z",    scOp(OC_VALU),       EF_R320,        0x04603C00)  // SVE2: d, d, k, m: d = (~d & k) | (m & ~k)
+OP(ZBSL2N,     "bsl2n.z",    scOp(OC_VALU),       EF_R320,        0x04A03C00)  // SVE2: d, d, k, m: d = (d & k) | (~m & ~k)
+OP(ZNBSL,      "nbsl.z",     scOp(OC_VALU),       EF_R320,        0x04E03C00)  // SVE2: d, d, k, m: d = ~((d & k) | (m & ~k))
 OP(ZFADD,      "fadd.z",     scOp(OC_VFP),        EF_RD_RN_RM_SZ, 0x65000000)
 OP(ZFSUB,      "fsub.z",     scOp(OC_VFP),        EF_RD_RN_RM_SZ, 0x65000400)
 OP(ZFMUL,      "fmul.z",     scOp(OC_VFP),        EF_RD_RN_RM_SZ, 0x65000800)  // d, n, m
@@ -321,6 +344,8 @@ OP(ZLDSEG,     "ldseg.z",    0,                   0,              0,          OF
 OP(ZSTSEG,     "stseg.z",    0,                   0,              0,          OF_IMP)
 OP(ZUNPK,      "unpk.z",     scOp(OC_VALU),       EF_ZUNPK,       0x05323800)  // d, n: uunpklo/sunpklo (aux 1) to lanes of imm = log2 bytes
 OP(ZUZP1,      "uzp1.z",     scOp(OC_VALU),       EF_RD_RN_RM_SZ, 0x05206800)  // d, n, m: uzp1 d, n, m to lanes of imm = log2 bytes (the even halves)
+OP(ZTRN1,      "trn1.z",     scOp(OC_VALU),       EF_RD_RN_RM_SZ, 0x05207000)  // d, n, m: trn1 d, n, m (interleave even elements)
+OP(ZTRN2,      "trn2.z",     scOp(OC_VALU),       EF_RD_RN_RM_SZ, 0x05207400)  // d, n, m: trn2 d, n, m (interleave odd elements)
 OP(VFMLA,      "fmla.v",     scOp(OC_VFP))  // d, d, n, m: d += n * m, imm >> 4 = 1 negates the product (fmls)
 OP(VFMLAE,     "fmla.ve",    scOp(OC_VFP))  // m a scalar: element 0 of its register
 OP(VFMULE,     "fmul.ve",    scOp(OC_VFP))  // d, n, m

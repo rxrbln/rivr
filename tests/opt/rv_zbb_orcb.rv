@@ -1,0 +1,74 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 0
+// modes: ext
+// Zbb orc.b SWAR zero-byte acceleration (strlen, memchr, strchr, has-zero-byte)
+// ir-target: rv64
+// ir-flags: --cpu +zbb
+// asm: orc.b
+// asm: andn
+
+pub fn isize my_strlen(*u8 s) {
+    isize i = 0;
+    while (s[i] != 0)
+        i += 1;
+    i
+}
+
+pub fn isize my_memchr(*u8 s, u8 c, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        if (s[i] == c)
+            return i;
+    -1
+}
+
+pub fn isize my_strchr_or_end(*u8 s, u8 c) {
+    isize i = 0;
+    while (s[i] != 0 && s[i] != c)
+        i += 1;
+    i
+}
+
+pub fn bool has_zero_byte64(u64 x) {
+    u64 m = 0x7f7f_7f7f_7f7f_7f7f;
+    u64 h = 0x8080_8080_8080_8080;
+    ((((x & m) + m | x) & h) ^ h) != 0
+}
+
+fn isize main() {
+    [96]u8 buf;
+    for (isize i = 0; i < 96; i += 1)
+        buf[i] = if (i % 3 == 0) 0x80 else if (i % 3 == 1) 0x7f else (i % 251 + 1) as u8;
+    for (isize off = 0; off < 8; off += 1) {
+        for (isize len = 0; len <= 40; len += 1) {
+            u8 saved = buf[off + len];
+            buf[off + len] = 0;
+            if (my_strlen(&buf[off]) != len)
+                return 1;
+            if (my_strchr_or_end(&buf[off], 0xff) != len)
+                return 2;
+            if len > 0 {
+                isize mid = len / 2;
+                u8 sm = buf[off + mid];
+                buf[off + mid] = 0xff;
+                if (my_strchr_or_end(&buf[off], 0xff) != mid)
+                    return 3;
+                if (my_memchr(&buf[off], 0xff, len) != mid)
+                    return 4;
+                buf[off + mid] = sm;
+            }
+            if (my_memchr(&buf[off], 0xff, len) != -1)
+                return 5;
+            buf[off + len] = saved;
+        }
+    }
+    if (has_zero_byte64(0x0102_0380_7f81_feff))
+        return 6;
+    if (!has_zero_byte64(0x0102_0380_0081_feff))
+        return 7;
+    if (!has_zero_byte64(0x00ff_ffff_ffff_ffff))
+        return 8;
+    if (!has_zero_byte64(0xffff_ffff_ffff_ff00))
+        return 9;
+    0
+}

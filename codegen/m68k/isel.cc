@@ -741,8 +741,12 @@ struct Sel : ISel {
         round(v(i), i->ty);
       break;
     }
-    case ::Op::FNeg: putI(FNEG, v(i), reg(a)); break;
-    case ::Op::FAbs: putI(FABS, v(i), reg(a)); break;
+    case ::Op::FNeg:
+      putI(FNEG, v(i), reg(a)).aux = m040 ? rounded(i->ty) : 0;
+      break;
+    case ::Op::FAbs:
+      putI(FABS, v(i), reg(a)).aux = m040 ? rounded(i->ty) : 0;
+      break;
     case ::Op::FSqrt:
       prec(putI(FSQRT, v(i), reg(a)), i->ty);
       if (!m040)
@@ -808,7 +812,7 @@ struct Sel : ISel {
       break;
     }
     case ::Op::FConv:
-      if (m040 && i->ty != IT_F128) {
+      if (m040 && (i->ty == IT_F32 || a->ty == IT_F128)) {
         putI(FMOVER, v(i), reg(a)).aux = rounded(i->ty);
         break;
       }

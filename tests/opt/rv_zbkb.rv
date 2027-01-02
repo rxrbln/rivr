@@ -1,0 +1,111 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 0
+// modes: ext
+// Zbkb bitmanip for cryptography (brev8, pack, packh, packw, and shared rev8/andn/xnor/rori)
+// ir-target: rv64
+// ir-flags: --cpu +zbkb
+// asm: brev8
+// asm: rev8
+// asm: pack
+// asm: packh
+// asm: packw
+// asm: andn
+// asm: xnor
+
+pub fn u8 br8(u8 x) {
+    bitrev(x)
+}
+
+pub fn u16 br16(u16 x) {
+    bitrev(x)
+}
+
+pub fn u32 br32(u32 x) {
+    bitrev(x)
+}
+
+pub fn u64 br64(u64 x) {
+    bitrev(x)
+}
+
+pub fn u64 pk64(u32 lo, u32 hi) {
+    (lo as u64) | ((hi as u64) << 32)
+}
+
+pub fn u16 pkh(u8 lo, u8 hi) {
+    (lo as u16) | ((hi as u16) << 8)
+}
+
+pub fn i32 pkw(u16 lo, u16 hi) {
+    ((lo as u32) | ((hi as u32) << 16)) as i32
+}
+
+pub fn u64 do_andn(u64 a, u64 b) {
+    a & ~b
+}
+
+pub fn u64 do_xnor(u64 a, u64 b) {
+    ~(a ^ b)
+}
+
+pub fn u64 do_ror(u64 a) {
+    a >>> 13
+}
+
+fn u64 ref_bitrev(u64 x, u32 bits) {
+    u64 r = 0;
+    for (u32 i = 0; i < bits; i += 1)
+        r = (r << 1) | ((x >> i) & 1);
+    r
+}
+
+fn isize main() {
+    volatile fn u8(u8) f8 = br8;
+    volatile fn u16(u16) f16 = br16;
+    volatile fn u32(u32) f32 = br32;
+    volatile fn u64(u64) f64 = br64;
+    volatile fn u64(u32, u32) fpk64 = pk64;
+    volatile fn u16(u8, u8) fpkh = pkh;
+    volatile fn i32(u16, u16) fpkw = pkw;
+    volatile fn u64(u64, u64) fandn = do_andn;
+    volatile fn u64(u64, u64) fxnor = do_xnor;
+    volatile fn u64(u64) fror = do_ror;
+
+    [6]u64 vals = [
+        0,
+        1,
+        0x80,
+        0x0123_4567_89ab_cdef,
+        0xfedc_ba98_7654_3210,
+        0xffff_ffff_ffff_ffff,
+    ];
+    for (isize i = 0; i < 6; i += 1) {
+        u64 v = vals[i];
+        if (f8(v as u8) as u64 != ref_bitrev(v & 0xff, 8))
+            return 1;
+        if (f16(v as u16) as u64 != ref_bitrev(v & 0xffff, 16))
+            return 2;
+        if (f32(v as u32) as u64 != ref_bitrev(v & 0xffff_ffff, 32))
+            return 3;
+        if (f64(v) != ref_bitrev(v, 64))
+            return 4;
+    }
+    if (fpk64(0x89ab_cdef, 0x0123_4567) != 0x0123_4567_89ab_cdef)
+        return 5;
+    if (fpkh(0xcd, 0xab) != 0xabcd)
+        return 6;
+    if (fpkw(0x5678, 0x9abc) != (0x9abc_5678 as u32) as i32)
+        return 7;
+    if (fpkw(0x1234, 0x5678) != 0x5678_1234)
+        return 8;
+    if (fandn(0xf0f0_aaaa, 0x00ff_5555) != 0xf000_aaaa)
+        return 9;
+    if (fxnor(0x1234_5678_9abc_def0, 0x0f0f_0f0f_0f0f_0f0f) !=
+            ~(0x1234_5678_9abc_def0 ^ 0x0f0f_0f0f_0f0f_0f0f))
+        return 10;
+    if (fror(0x0123_4567_89ab_cdef) != ((0x0123_4567_89ab_cdef >> 13) |
+            (0x0123_4567_89ab_cdef << 51)))
+        return 11;
+    0
+}

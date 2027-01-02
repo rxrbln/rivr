@@ -1,0 +1,121 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 0
+// modes: ext
+// RVV 1.0 f32<->f64 widening/narrowing (vfwcvt, vfncvt, vfwmul), Zvbb vwsll,
+// Zfa fli.h, and Zicond FNe / Or / Xor select patterns
+// ir-target: rv64
+// ir-flags: --cpu +v+zvbb+zfa+zfh+zicond
+// asm: vwsll.vi
+// asm: vwsll.vx
+// asm: vwsll.vv
+// asm: vfwcvt.f.f.v
+// asm: vfncvt.f.f.w
+// asm: vfwmul.vv
+// asm: fli
+// asm: czero.eqz
+
+pub fn vwsll_vi(*u16 d, *u8 a, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        d[i] = (a[i] as u16) << 5;
+}
+
+pub fn vwsll_vx(*u32 d, *u16 a, u32 k, isize n) {
+    u32 s = k & 15;
+    for (isize i = 0; i < n; i += 1)
+        d[i] = (a[i] as u32) << s;
+}
+
+pub fn vwsll_vv(*u16 d, *u8 a, *u8 b, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        d[i] = (a[i] as u16) << (b[i] & 15);
+}
+
+pub fn f64 dot_f32_f64(*f32 a, *f32 b, isize n) {
+    f64 s = 0.0;
+    for (isize i = 0; i < n; i += 1)
+        s += a[i] as f64 * b[i] as f64;
+    s
+}
+
+pub fn widen_f32_f64(*f64 d, *f32 a, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        d[i] = a[i] as f64 + 1.5;
+}
+
+pub fn narrow_f64_f32(*f32 d, *f64 a, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        d[i] = (a[i] * 0.5) as f32;
+}
+
+pub fn f16 add1h(f16 x) {
+    x + 1.0 as f16
+}
+
+pub fn i64 sel_fne(f64 a, f64 b, i64 x, i64 y) {
+    if (a != b) x else y
+}
+
+pub fn u64 sel_or(i64 c, u64 x, u64 m) {
+    if (c != 0) x | m else x
+}
+
+pub fn u64 sel_xor(i64 c, u64 x, u64 m) {
+    if (c != 0) x ^ m else x
+}
+
+fn isize main() {
+    const isize N = 37;
+    [N]u8 a8, b8;
+    [N]u16 a16, d16;
+    [N]u32 d32;
+    [N]f32 fa, fb, fd32;
+    [N]f64 fd64;
+    for (isize i = 0; i < N; i += 1) {
+        a8[i] = (i * 19 + 7) as u8;
+        b8[i] = (i * 11 + 3) as u8;
+        a16[i] = (i * 313 + 5) as u16;
+        fa[i] = ((i - 18) as f32) * 0.25;
+        fb[i] = ((i * 3 - 20) as f32) * 0.5;
+    }
+    vwsll_vi(&d16[0], &a8[0], N);
+    for (isize i = 0; i < N; i += 1)
+        if (d16[i] != ((a8[i] as u16) << 5))
+            return 1;
+    vwsll_vx(&d32[0], &a16[0], 9, N);
+    for (isize i = 0; i < N; i += 1)
+        if (d32[i] != ((a16[i] as u32) << 9))
+            return 2;
+    vwsll_vv(&d16[0], &a8[0], &b8[0], N);
+    for (isize i = 0; i < N; i += 1)
+        if (d16[i] != ((a8[i] as u16) << (b8[i] & 15)))
+            return 3;
+    f64 ref_dot = 0.0;
+    for (isize i = 0; i < N; i += 1)
+        ref_dot += fa[i] as f64 * fb[i] as f64;
+    if (dot_f32_f64(&fa[0], &fb[0], N) != ref_dot)
+        return 4;
+    widen_f32_f64(&fd64[0], &fa[0], N);
+    for (isize i = 0; i < N; i += 1)
+        if (fd64[i] != fa[i] as f64 + 1.5)
+            return 5;
+    narrow_f64_f32(&fd32[0], &fd64[0], N);
+    for (isize i = 0; i < N; i += 1)
+        if (fd32[i] != (fd64[i] * 0.5) as f32)
+            return 6;
+    volatile fn f16(f16) fadd1h = add1h;
+    if (fadd1h(2.5 as f16) as f32 != 3.5)
+        return 7;
+    volatile fn i64(f64, f64, i64, i64) fsel = sel_fne;
+    volatile fn u64(i64, u64, u64) for_ = sel_or;
+    volatile fn u64(i64, u64, u64) fxor = sel_xor;
+    f64 nan = 0.0 / 0.0;
+    if (fsel(1.0, 1.0, 11, 22) != 22 || fsel(1.0, 2.0, 11, 22) != 11 ||
+            fsel(nan, nan, 11, 22) != 11)
+        return 8;
+    if (for_(0, 0x10, 0x05) != 0x10 || for_(1, 0x10, 0x05) != 0x15)
+        return 9;
+    if (fxor(0, 0x15, 0x0f) != 0x15 || fxor(3, 0x15, 0x0f) != 0x1a)
+        return 10;
+    0
+}

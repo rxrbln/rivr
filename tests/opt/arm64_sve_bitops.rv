@@ -1,0 +1,192 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 0
+// SVE vectorized clz, ctz, popcount, bitrev, bswap (revb), and bic across integer lane widths
+// modes: ext
+// ir-target: arm64
+// ir-flags: --cpu +sve
+// asm: clz.z
+// asm: cnt.z
+// asm: rbit.z
+// asm: revb.z
+// asm: bic.z
+
+pub fn zpop8(*u8 d, *u8 a, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        d[i] = popcount(a[i]) as u8;
+}
+
+pub fn zpop64(*u64 d, *u64 a, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        d[i] = popcount(a[i]) as u64;
+}
+
+pub fn zclz16(*u16 d, *u16 a, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        d[i] = clz(a[i]) as u16;
+}
+
+pub fn zclz64(*u64 d, *u64 a, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        d[i] = clz(a[i]) as u64;
+}
+
+pub fn zctz32(*u32 d, *u32 a, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        d[i] = ctz(a[i]) as u32;
+}
+
+pub fn zctz64(*u64 d, *u64 a, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        d[i] = ctz(a[i]) as u64;
+}
+
+pub fn zrev8(*u8 d, *u8 a, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        d[i] = bitrev(a[i]);
+}
+
+pub fn zrev64(*u64 d, *u64 a, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        d[i] = bitrev(a[i]);
+}
+
+pub fn zbswap16(*u16 d, *u16 a, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        d[i] = bswap(a[i]);
+}
+
+pub fn zbswap32(*u32 d, *u32 a, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        d[i] = bswap(a[i]);
+}
+
+pub fn zbswap64(*u64 d, *u64 a, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        d[i] = bswap(a[i]);
+}
+
+pub fn zbic32(*u32 d, *u32 a, *u32 b, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        d[i] = a[i] & ~b[i];
+}
+
+fn u64 ref_pop(u64 x, u32 bits) {
+    u64 c = 0;
+    for (u32 i = 0; i < bits; i += 1)
+        c += (x >> i) & 1;
+    c
+}
+
+fn u64 ref_clz(u64 x, u32 bits) {
+    u64 c = 0;
+    for (u32 i = bits; i > 0; i -= 1) {
+        if (((x >> (i - 1)) & 1) != 0)
+            return c;
+        c += 1;
+    }
+    c
+}
+
+fn u64 ref_ctz(u64 x, u32 bits) {
+    u64 c = 0;
+    for (u32 i = 0; i < bits; i += 1) {
+        if (((x >> i) & 1) != 0)
+            return c;
+        c += 1;
+    }
+    c
+}
+
+fn u64 ref_rev(u64 x, u32 bits) {
+    u64 r = 0;
+    for (u32 i = 0; i < bits; i += 1)
+        if (((x >> i) & 1) != 0)
+            r |= (1 as u64) << (bits - 1 - i);
+    r
+}
+
+fn u64 ref_bswap(u64 x, u32 bytes) {
+    u64 r = 0;
+    for (u32 i = 0; i < bytes; i += 1)
+        r |= ((x >> (8 * i)) & 0xff) << (8 * (bytes - 1 - i));
+    r
+}
+
+fn isize main() {
+    const isize N = 37;
+    [N]u8 a8, d8;
+    [N]u16 a16, d16;
+    [N]u32 a32, b32, d32;
+    [N]u64 a64, d64;
+    for (isize i = 0; i < N; i += 1) {
+        a8[i] = (i * 53 + 11) as u8;
+        a16[i] = (i * 2311 + 31) as u16;
+        a32[i] = (i as u32) * 0x1023_4567 + 9;
+        b32[i] = (i as u32) * 0x89ab_cdef + 3;
+        a64[i] = (i as u64) * 0x0123_4567_89ab_cdef + 5;
+    }
+    a8[0] = 0;
+    a8[1] = 0xff;
+    a16[0] = 0;
+    a16[1] = 0x1234;
+    a16[2] = 0xffff;
+    a32[0] = 0;
+    a32[1] = 0x1234_5678;
+    a32[2] = 0xffff_ffff;
+    a64[0] = 0;
+    a64[1] = 1;
+    a64[2] = 0x0123_4567_89ab_cdef;
+    a64[3] = 0x8000_0000_0000_0000;
+    a64[4] = 0xffff_ffff_ffff_ffff;
+
+    zpop8(&d8[0], &a8[0], N);
+    for (isize i = 0; i < N; i += 1)
+        if (d8[i] as u64 != ref_pop(a8[i] as u64, 8))
+            return 1;
+    zpop64(&d64[0], &a64[0], N);
+    for (isize i = 0; i < N; i += 1)
+        if (d64[i] != ref_pop(a64[i], 64))
+            return 2;
+    zclz16(&d16[0], &a16[0], N);
+    for (isize i = 0; i < N; i += 1)
+        if (d16[i] as u64 != ref_clz(a16[i] as u64, 16))
+            return 3;
+    zclz64(&d64[0], &a64[0], N);
+    for (isize i = 0; i < N; i += 1)
+        if (d64[i] != ref_clz(a64[i], 64))
+            return 4;
+    zctz32(&d32[0], &a32[0], N);
+    for (isize i = 0; i < N; i += 1)
+        if (d32[i] as u64 != ref_ctz(a32[i] as u64, 32))
+            return 5;
+    zctz64(&d64[0], &a64[0], N);
+    for (isize i = 0; i < N; i += 1)
+        if (d64[i] != ref_ctz(a64[i], 64))
+            return 6;
+    zrev8(&d8[0], &a8[0], N);
+    for (isize i = 0; i < N; i += 1)
+        if (d8[i] as u64 != ref_rev(a8[i] as u64, 8))
+            return 7;
+    zrev64(&d64[0], &a64[0], N);
+    for (isize i = 0; i < N; i += 1)
+        if (d64[i] != ref_rev(a64[i], 64))
+            return 8;
+    zbswap16(&d16[0], &a16[0], N);
+    for (isize i = 0; i < N; i += 1)
+        if (d16[i] as u64 != ref_bswap(a16[i] as u64, 2))
+            return 9;
+    zbswap32(&d32[0], &a32[0], N);
+    for (isize i = 0; i < N; i += 1)
+        if (d32[i] as u64 != ref_bswap(a32[i] as u64, 4))
+            return 10;
+    zbswap64(&d64[0], &a64[0], N);
+    for (isize i = 0; i < N; i += 1)
+        if (d64[i] != ref_bswap(a64[i], 8))
+            return 11;
+    zbic32(&d32[0], &a32[0], &b32[0], N);
+    for (isize i = 0; i < N; i += 1)
+        if (d32[i] != (a32[i] & ~b32[i]))
+            return 12;
+    0
+}

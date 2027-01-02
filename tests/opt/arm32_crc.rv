@@ -1,0 +1,118 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 0
+// modes: ext
+// ir-target: arm
+// ir-flags: --cpu +crc
+// ir: crc32
+// asm: crc32
+
+pub fn u32 step_b(u32 c, u8 v) {
+    crc32(c, v)
+}
+
+pub fn u32 step_h(u32 c, u16 v) {
+    crc32(c, v)
+}
+
+pub fn u32 step_w(u32 c, u32 v) {
+    crc32(c, v)
+}
+
+pub fn u32 step_d(u32 c, u64 v) {
+    crc32(c, v)
+}
+
+pub fn u32 stepc_b(u32 c, u8 v) {
+    crc32c(c, v)
+}
+
+pub fn u32 stepc_h(u32 c, u16 v) {
+    crc32c(c, v)
+}
+
+pub fn u32 stepc_w(u32 c, u32 v) {
+    crc32c(c, v)
+}
+
+pub fn u32 stepc_d(u32 c, u64 v) {
+    crc32c(c, v)
+}
+
+pub fn u32 crc_ieee(u32 crc, *u8 p, usize n) {
+    u32 c = ~crc;
+    for (usize i = 0; i < n; i += 1) {
+        c ^= p[i] as u32;
+        for (i32 b = 0; b < 8; b += 1)
+            c = (c >> 1) ^ ((0 - (c & 1)) & 0xedb88320);
+    }
+    ~c
+}
+
+pub fn u32 crc_castagnoli(u32 crc, *u8 p, usize n) {
+    u32 c = ~crc;
+    for (usize i = 0; i < n; i += 1) {
+        c ^= p[i] as u32;
+        for (i32 b = 0; b < 8; b += 1)
+            c = (c >> 1) ^ ((0 - (c & 1)) & 0x82f63b78);
+    }
+    ~c
+}
+
+fn u32 crc_ref(u32 crc, *u8 p, usize n, u32 poly_in) {
+    volatile u32 poly = poly_in;
+    u32 c = ~crc;
+    for (usize i = 0; i < n; i += 1) {
+        c ^= p[i] as u32;
+        for (i32 b = 0; b < 8; b += 1)
+            c = (c >> 1) ^ (if ((c & 1) != 0) poly else 0);
+    }
+    ~c
+}
+
+fn isize main() {
+    fn u32(u32, u8) fb = step_b;
+    fn u32(u32, u16) fh = step_h;
+    fn u32(u32, u32) fw = step_w;
+    fn u32(u32, u64) fd = step_d;
+    fn u32(u32, u8) fcb = stepc_b;
+    fn u32(u32, u16) fch = stepc_h;
+    fn u32(u32, u32) fcw = stepc_w;
+    fn u32(u32, u64) fcd = stepc_d;
+    [65]u8 buf;
+    for (isize i = 0; i < countof(buf); i += 1)
+        buf[i] = (i * 73 + 19) as u8;
+    u32 seed = 0x12345678;
+    u64 v64 = 0;
+    for (isize i = 0; i < 8; i += 1)
+        v64 |= (buf[i] as u64) << (8 * i);
+    if (~fb(~seed, buf[0]) != crc_ref(seed, &buf[0], 1, 0xedb88320))
+        return 5;
+    if (~fh(~seed, v64 as u16) != crc_ref(seed, &buf[0], 2, 0xedb88320))
+        return 6;
+    if (~fw(~seed, v64 as u32) != crc_ref(seed, &buf[0], 4, 0xedb88320))
+        return 7;
+    if (~fd(~seed, v64) != crc_ref(seed, &buf[0], 8, 0xedb88320))
+        return 8;
+    if (~fcb(~seed, buf[0]) != crc_ref(seed, &buf[0], 1, 0x82f63b78))
+        return 9;
+    if (~fch(~seed, v64 as u16) != crc_ref(seed, &buf[0], 2, 0x82f63b78))
+        return 10;
+    if (~fcw(~seed, v64 as u32) != crc_ref(seed, &buf[0], 4, 0x82f63b78))
+        return 11;
+    if (~fcd(~seed, v64) != crc_ref(seed, &buf[0], 8, 0x82f63b78))
+        return 12;
+    [13]usize lens = [0, 1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 37, 65];
+    for (isize k = 0; k < countof(lens); k += 1) {
+        usize n = lens[k];
+        if (crc_ieee(0, &buf[0], n) != crc_ref(0, &buf[0], n, 0xedb88320))
+            return 1;
+        if (crc_castagnoli(0, &buf[0], n) != crc_ref(0, &buf[0], n, 0x82f63b78))
+            return 2;
+        if (crc_ieee(0x12345678, &buf[0], n) != crc_ref(0x12345678, &buf[0], n, 0xedb88320))
+            return 3;
+        if (crc_castagnoli(0x12345678, &buf[0], n) != crc_ref(0x12345678, &buf[0], n, 0x82f63b78))
+            return 4;
+    }
+    0
+}

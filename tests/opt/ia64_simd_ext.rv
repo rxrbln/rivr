@@ -1,0 +1,84 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 0
+// modes: cpu ext
+// IA-64 SIMD: 16-bit high multiply (pmpyshr2.u / pmpyshr2.s16) and
+// parallel f32 min/max (fpmin / fpmax)
+// ir-target: ia64
+// asm: pmpyshr2.u
+// asm: pmpyshr2.s16
+// asm: fpmin
+// asm: fpmax
+
+const isize N = 32;
+
+[N]u16 au, bu, ou;
+[N]i16 as_, bs, os;
+[N]f32 af, bf, of_;
+
+pub fn div3_u16(*u16 d, *u16 s, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        d[i] = s[i] / 3;
+}
+
+pub fn mulhu16(*u16 d, *u16 a, *u16 b, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        d[i] = ((a[i] as u32 * b[i] as u32) >> 16) as u16;
+}
+
+pub fn mulhs16(*i16 d, *i16 a, *i16 b, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        d[i] = ((a[i] as i32 * b[i] as i32) >> 16) as i16;
+}
+
+pub fn vfmin32(*f32 d, *f32 a, *f32 b, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        d[i] = if (a[i] < b[i]) a[i] else b[i];
+}
+
+pub fn vfmax32(*f32 d, *f32 a, *f32 b, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        d[i] = if (a[i] > b[i]) a[i] else b[i];
+}
+
+fn isize main() {
+    for (isize i = 0; i < N; i += 1) {
+        au[i] = (i * 2111 + 17) as u16;
+        bu[i] = (i * 3571 + 40001) as u16;
+        as_[i] = (i * 2111 - 25000) as i16;
+        bs[i] = (i * 1997 - 15000) as i16;
+        af[i] = (i - 15) as f32 * 1.25;
+        bf[i] = (16 - i) as f32 * 0.75;
+    }
+
+    fn (*u16, *u16, isize) fd3 = div3_u16;
+    fn (*u16, *u16, *u16, isize) fhu = mulhu16;
+    fn (*i16, *i16, *i16, isize) fhs = mulhs16;
+    fn (*f32, *f32, *f32, isize) fmn = vfmin32, fmx = vfmax32;
+
+    fd3(&ou[0], &au[0], N);
+    for (isize i = 0; i < N; i += 1)
+        if (ou[i] != au[i] / 3)
+            return 1;
+
+    fhu(&ou[0], &au[0], &bu[0], N);
+    for (isize i = 0; i < N; i += 1)
+        if (ou[i] != ((au[i] as u32 * bu[i] as u32) >> 16) as u16)
+            return 2;
+
+    fhs(&os[0], &as_[0], &bs[0], N);
+    for (isize i = 0; i < N; i += 1)
+        if (os[i] != ((as_[i] as i32 * bs[i] as i32) >> 16) as i16)
+            return 3;
+
+    fmn(&of_[0], &af[0], &bf[0], N);
+    for (isize i = 0; i < N; i += 1)
+        if (of_[i] != if (af[i] < bf[i]) af[i] else bf[i])
+            return 4;
+
+    fmx(&of_[0], &af[0], &bf[0], N);
+    for (isize i = 0; i < N; i += 1)
+        if (of_[i] != if (af[i] > bf[i]) af[i] else bf[i])
+            return 5;
+    0
+}

@@ -1,0 +1,98 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 0
+// modes: ext
+// RV32D Zfa fmvh.x.d / fmvp.d.x, Zbkb brev8 / pack / packh, and Zbb orc.b
+// ir-target: rv32
+// ir-flags: --cpu +zfa+zbkb+zbb
+// asm: fmvh.x.d
+// asm: fmvp.d.x
+// asm: brev8
+// asm: pack
+// asm: packh
+// asm: orc.b
+
+pub fn u64 f2u(f64 x) {
+    bitcast(x)
+}
+
+pub fn f64 u2f(u64 u) {
+    bitcast(u)
+}
+
+pub fn f64 neg_zero() {
+    -0.0
+}
+
+pub fn u32 br32(u32 x) {
+    bitrev(x)
+}
+
+pub fn u64 br64(u64 x) {
+    bitrev(x)
+}
+
+pub fn u32 pk32(u16 lo, u16 hi) {
+    (lo as u32) | ((hi as u32) << 16)
+}
+
+pub fn u16 pkh(u8 lo, u8 hi) {
+    (lo as u16) | ((hi as u16) << 8)
+}
+
+pub fn isize slen(*u8 s) {
+    isize i = 0;
+    while (s[i] != 0)
+        i += 1;
+    i
+}
+
+fn u64 ref_bitrev(u64 x, u32 bits) {
+    u64 r = 0;
+    for (u32 i = 0; i < bits; i += 1)
+        r = (r << 1) | ((x >> i) & 1);
+    r
+}
+
+fn isize main() {
+    volatile fn u64(f64) ff2u = f2u;
+    volatile fn f64(u64) fu2f = u2f;
+    volatile fn f64() fnz = neg_zero;
+    volatile fn u32(u32) fbr32 = br32;
+    volatile fn u64(u64) fbr64 = br64;
+    volatile fn u32(u16, u16) fpk32 = pk32;
+    volatile fn u16(u8, u8) fpkh = pkh;
+
+    [6]u64 fbits = [
+        0x0000_0000_0000_0000,
+        0x8000_0000_0000_0000,
+        0x3ff0_0000_0000_0000,
+        0x4009_21fb_5444_2d18,
+        0x7ff0_0000_0000_0000,
+        0x7ff8_0001_2345_6789,
+    ];
+    for (isize i = 0; i < 6; i += 1) {
+        u64 u = fbits[i];
+        f64 d = fu2f(u);
+        if (ff2u(d) != u)
+            return 1;
+    }
+    if (ff2u(fnz()) != 0x8000_0000_0000_0000)
+        return 2;
+    if (fbr32(0x1234_5678) as u64 != ref_bitrev(0x1234_5678, 32))
+        return 3;
+    if (fbr64(0x0123_4567_89ab_cdef) != ref_bitrev(0x0123_4567_89ab_cdef, 64))
+        return 4;
+    if (fpk32(0x5678, 0x1234) != 0x1234_5678)
+        return 5;
+    if (fpkh(0xcd, 0xab) != 0xabcd)
+        return 6;
+    [32]u8 s;
+    for (isize i = 0; i < 31; i += 1)
+        s[i] = (i + 65) as u8;
+    s[31] = 0;
+    for (isize off = 0; off < 4; off += 1)
+        if (slen(&s[off]) != 31 - off)
+            return 7;
+    0
+}

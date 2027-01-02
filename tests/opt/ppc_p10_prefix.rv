@@ -1,0 +1,137 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 0
+// modes: cpu ext
+// POWER10 ISA 3.1 prefixed instructions: xxeval, paddi, pld, pstd
+// ir-target: ppc64
+// ir-flags: --cpu power10
+// asm: xxeval
+// asm: paddi
+// asm: pld
+// asm: pstd
+
+pub fn ternary_and_or(*u8 d, *u8 a, *u8 b, *u8 c, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        d[i] = (a[i] & b[i]) | c[i];
+}
+
+pub fn ternary_xor3(*u8 d, *u8 a, *u8 b, *u8 c, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        d[i] = a[i] ^ b[i] ^ c[i];
+}
+
+pub fn ternary_nand_and(*u8 d, *u8 a, *u8 b, *u8 c, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        d[i] = ~(a[i] & b[i]) & c[i];
+}
+
+pub fn ternary_mux(*u32 d, *u32 a, *u32 b, *u32 c, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        d[i] = (a[i] & b[i]) | (~a[i] & c[i]);
+}
+
+pub fn ternary_mask_xor(*u8 d, *u8 s, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        d[i] = (s[i] & 0xc0) ^ 0x80;
+}
+
+pub fn i64 add_imm34(i64 x) {
+    (x + 0x1_2345_6789) - 0x0_5432_1111
+}
+
+pub fn i64 const_imm34_chain(i64 x) {
+    i64 a = x ^ 0x1234567;
+    i64 b = a + 0x7654321;
+    i64 c = b ^ 0x1_1111_2222;
+    i64 d = c - 0x1_3333_4444;
+    i64 e = d + 0x0_abcd_ef01;
+    i64 f = e ^ 0x0_5555_aaaa;
+    f + 0x1_0000_0001
+}
+
+pub fn u64 load_far(*u64 p) {
+    p[5000] + p[5001]
+}
+
+pub fn store_far(*u64 p, u64 v) {
+    p[5000] = v;
+    p[5001] = v ^ 0x12345678;
+}
+
+pub fn u64 load_unaligned(*u8 p) {
+    *u64 q = (&p[2]) as *u64;
+    q[0]
+}
+
+pub fn store_unaligned(*u8 p, u64 v) {
+    *u64 q = (&p[2]) as *u64;
+    q[0] = v;
+}
+
+[5008]u64 big_buf;
+
+fn isize main() {
+    const isize N = 67;
+    [N]u8 a, b, c, out;
+    [N]u32 a32, b32, c32, o32;
+    for (isize i = 0; i < N; i += 1) {
+        a[i] = (i * 13 + 7) as u8;
+        b[i] = (i * 29 + 3) as u8;
+        c[i] = (i * 53 + 11) as u8;
+        a32[i] = (i * 0x12345 + 7) as u32;
+        b32[i] = (i * 0x23456 + 13) as u32;
+        c32[i] = (i * 0x34567 + 29) as u32;
+    }
+
+    fn (*u8, *u8, *u8, *u8, isize) fao = ternary_and_or, fx3 = ternary_xor3, fna = ternary_nand_and;
+    fn (*u32, *u32, *u32, *u32, isize) fmx = ternary_mux;
+    fn (*u8, *u8, isize) fmk = ternary_mask_xor;
+
+    fao(&out[0], &a[0], &b[0], &c[0], N);
+    for (isize i = 0; i < N; i += 1)
+        if (out[i] != ((a[i] & b[i]) | c[i]))
+            return 1;
+
+    fx3(&out[0], &a[0], &b[0], &c[0], N);
+    for (isize i = 0; i < N; i += 1)
+        if (out[i] != (a[i] ^ b[i] ^ c[i]))
+            return 2;
+
+    fna(&out[0], &a[0], &b[0], &c[0], N);
+    for (isize i = 0; i < N; i += 1)
+        if (out[i] != (~(a[i] & b[i]) & c[i]))
+            return 3;
+
+    fmx(&o32[0], &a32[0], &b32[0], &c32[0], N);
+    for (isize i = 0; i < N; i += 1)
+        if (o32[i] != ((a32[i] & b32[i]) | (~a32[i] & c32[i])))
+            return 4;
+
+    fmk(&out[0], &a[0], N);
+    for (isize i = 0; i < N; i += 1)
+        if (out[i] != ((a[i] & 0xc0) ^ 0x80))
+            return 5;
+
+    fn i64(i64) fa34 = add_imm34, fc34 = const_imm34_chain;
+    if (fa34(100) != 100 + 0x1_2345_6789 - 0x0_5432_1111)
+        return 6;
+    i64 x = 0x42;
+    i64 want = ((((((x ^ 0x1234567) + 0x7654321) ^ 0x1_1111_2222) - 0x1_3333_4444) +
+        0x0_abcd_ef01) ^ 0x0_5555_aaaa) + 0x1_0000_0001;
+    if (fc34(x) != want)
+        return 7;
+
+    fn (*u64, u64) fsf = store_far;
+    fn u64(*u64) flf = load_far;
+    fsf(&big_buf[0], 0xdead_beef_cafe_babe);
+    if (flf(&big_buf[0]) != 0xdead_beef_cafe_babe + (0xdead_beef_cafe_babe ^ 0x12345678))
+        return 8;
+
+    [16]u8 ubuf;
+    fn (*u8, u64) fsu = store_unaligned;
+    fn u64(*u8) flu = load_unaligned;
+    fsu(&ubuf[0], 0x0123_4567_89ab_cdef);
+    if (flu(&ubuf[0]) != 0x0123_4567_89ab_cdef)
+        return 9;
+    0
+}

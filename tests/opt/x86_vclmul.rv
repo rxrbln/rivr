@@ -1,0 +1,59 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 0
+// modes: ext
+// ir-target: x86-64
+// ir-flags: --cpu +avx512+vpclmulqdq
+// ir: clmul
+// ir: clmulh
+// asm: pclmulqdq
+// asm: punpcklqdq
+// asm: punpckhqdq
+
+pub fn vclmul64(*u64 o, *u64 a, *u64 b, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        o[i] = clmul(a[i], b[i]);
+}
+
+pub fn vclmulh64(*u64 o, *u64 a, *u64 b, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        o[i] = clmulh(a[i], b[i]);
+}
+
+fn u64 ref_lo(u64 a, u64 b) {
+    u64 r = 0;
+    for (u32 k = 0; k < 64; k += 1)
+        if (((b >> k) & 1) != 0)
+            r ^= a << k;
+    r
+}
+
+fn u64 ref_hi(u64 a, u64 b) {
+    u64 r = 0;
+    for (u32 k = 1; k < 64; k += 1)
+        if (((b >> k) & 1) != 0)
+            r ^= a >> (64 - k);
+    r
+}
+
+fn isize main() {
+    const isize N = 37;
+    [N]u64 a, b, lo, hi;
+    for (isize i = 0; i < N; i += 1) {
+        a[i] = if (i == 0) 0 else if (i == 1) 1 else if (i ==
+            2) 0x8000_0000_0000_0001 else (i as u64) * 0x0123_4567_89ab_cdef +
+            0x55aa_33cc_11ee_7799;
+        b[i] = if (i == 0) 0xffff_ffff_ffff_ffff else if (i ==
+            1) 0x8000_0000_0000_0001 else (i as u64) * 0xfedc_ba98_7654_3210 +
+            0x1357_9bdf_2468_ace0;
+    }
+    vclmul64(&lo[0], &a[0], &b[0], N);
+    vclmulh64(&hi[0], &a[0], &b[0], N);
+    for (isize i = 0; i < N; i += 1) {
+        if (lo[i] != ref_lo(a[i], b[i]))
+            return 1;
+        if (hi[i] != ref_hi(a[i], b[i]))
+            return 2;
+    }
+    0
+}

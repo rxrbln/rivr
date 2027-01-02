@@ -1,0 +1,108 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 0
+// modes: cpu ext
+// m68k: 68020+ FT_FIELD (bfextu/bfexts/bfins + sub-load forwarding) and
+// 68040/060 direct single/double FPU instructions (fsadd/fdadd/.../fsmove/fdmove)
+// ir-target: m68k
+// ir-flags: --cpu +040
+// asm: bfextu
+// asm: bfexts
+// asm: bfins
+// asm: fmove.r
+
+pub fn u32 extu32(u32 x) {
+    ((x >> 5) & 0x7f) ^ (((x >> 17) & 0x3ff) << 7)
+}
+
+pub fn i32 exts32(i32 x) {
+    ((x << 7) >> 23) + ((x << 19) >> 25)
+}
+
+pub fn u32 ins32(u32 x, u32 y) {
+    (x & ~(0x1ff as u32 << 11)) | ((y & 0x1ff) << 11)
+}
+
+pub fn u32 load_fwd_u(*u8 p) {
+    u32 w = *(p as *u32);
+    u32 b1 = p[1] as u32, b2 = p[2] as u32;
+    w ^ (b1 << 4) ^ (b2 << 12)
+}
+
+pub fn i32 load_fwd_s(*u8 p) {
+    i32 w = *(p as *i32);
+    i32 s1 = (p[1] as i8) as i32, s2 = (p[2] as i8) as i32;
+    w + s1 * 3 + s2 * 5
+}
+
+pub fn f32 fp_s(f32 a, f32 b) {
+    f32 s = a + b, d = a - b, p = s * d, q = p / (b + 1.0);
+    sqrt(if (q < 0.0) -q else q)
+}
+
+pub fn f64 fp_d(f64 a, f64 b) {
+    f64 s = a + b, d = a - b, p = s * d, q = p / (b + 1.0);
+    sqrt(if (q < 0.0) -q else q)
+}
+
+pub fn f32 narrow_f(f64 x) {
+    x as f32
+}
+
+pub fn f64 widen_f(f32 x) {
+    x as f64
+}
+
+pub fn f32 round_once_f(f32 a, f32 b) {
+    a + b
+}
+
+pub fn f64 round_once_d(f64 a, f64 b) {
+    a * b
+}
+
+fn isize main() {
+    fn u32(u32) fu = extu32;
+    fn i32(i32) fs = exts32;
+    fn u32(u32, u32) fi = ins32;
+    fn u32(*u8) fl = load_fwd_u;
+    fn i32(*u8) fls = load_fwd_s;
+
+    if (fu(0x9a5c3e17) != (((0x9a5c3e17 >> 5) & 0x7f) ^ (((0x9a5c3e17 >> 17) & 0x3ff) << 7)))
+        return 1;
+    if (fs(0x9a5c3e17 as i32) != (((0x9a5c3e17 as i32 << 7) >> 23) +
+            ((0x9a5c3e17 as i32 << 19) >> 25)))
+        return 2;
+    if (fi(0x12345678, 0x1a5) != ((0x12345678 & ~(0x1ff as u32 << 11)) | (0x1a5 as u32 << 11)))
+        return 3;
+
+    [4]u8 bytes = [0x12, 0x84, 0x7f, 0xd1];
+    u32 w = *(&bytes[0] as *u32);
+    if (fl(&bytes[0]) != (w ^ (bytes[1] as u32 << 4) ^ (bytes[2] as u32 << 12)))
+        return 4;
+    if (fls(&bytes[0]) != (w as i32 + (bytes[1] as i8) as i32 * 3 + (bytes[2] as i8) as i32 * 5))
+        return 5;
+
+    fn f32(f32, f32) ffs = fp_s, r1f = round_once_f;
+    fn f64(f64, f64) ffd = fp_d, r1d = round_once_d;
+    fn f32(f64) fnar = narrow_f;
+    fn f64(f32) fwid = widen_f;
+
+    if (ffs(5.0, 3.0) != 2.0)
+        return 6;
+    if (ffd(5.0, 3.0) != 2.0)
+        return 7;
+    if (fnar(3.25) != 3.25 || fwid(3.25) != 3.25)
+        return 8;
+    // Exact single-precision rounding: 1.0f + (2^-24 + 2^-25) rounds to 1.0f + 2^-23
+    f32 eps = bitcast(0x33c00000 as u32);  // 1.5 * 2^-24
+    u32 got = bitcast(r1f(1.0, eps));
+    if (got != 0x3f800001)
+        return 9;
+    // Exact double-precision subnormal product
+    f64 sub = bitcast(0x0000000000000002 as u64);
+    u64 gotd = bitcast(r1d(sub, 0.75));
+    if (gotd != 2)
+        return 10;
+    0
+}

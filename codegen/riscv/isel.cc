@@ -236,6 +236,7 @@ struct Sel : ISel {
       vmulFused.resize(f.nextId);
       vwidenMul.resize(f.nextId);
       vwidenAdd.resize(f.nextId);
+      vwidenShl.resize(f.nextId);
       vloadNarrow.resize(f.nextId);
       vnarrowNot.resize(f.nextId);
       slpLanes.resize(f.nextId);
@@ -437,13 +438,234 @@ struct Sel : ISel {
             vloadNarrow[i->args[1]->id] = 1;
         }
       }
+      // Zvbb widening shift left (vwsll.vi/vx/vv) from narrow unsigned loads
+      if (!xthead() && (exts & EXT_ZVBB)) {
+        auto shlMaskLoad = [&](Inst* x, u32 hb) -> Inst* {
+          if (x->op != ::Op::And || !isVecTy(x->ty) || isVecFloat(x->ty) || laneBytes(x->ty) != hb * 2 ||
+              realUsers(x) != 1)
+            return nullptr;
+          u64 mask = 16u * hb - 1;
+          for (u32 k = 0; k < 2; k++) {
+            Inst *ld = x->args[k], *sp = x->args[1 - k];
+            if (narrowLoad(ld, hb) && ld->bb == x->bb && splat(sp) && isC(sp->args[0]) &&
+                ((u64)sp->args[0]->imm & mask) == mask)
+              return ld;
+          }
+          return nullptr;
+        };
+        Vec<Inst*> scands;
+        for (Block* b : f.blocks) {
+          for (Inst* i : b->insts) {
+            if (i->dead || i->op != ::Op::Shl || !isVecTy(i->ty) || isVecFloat(i->ty) || laneBytes(i->ty) < 2)
+              continue;
+            u32 hb = laneBytes(i->ty) / 2;
+            Inst *la = i->args[0], *lb = i->args[1];
+            if (!narrowLoad(la, hb) || la->sign || la->bb != b || vloadNarrow[la->id])
+              continue;
+            if (isC(lb) || (splat(lb) && !isFloatTy(lb->args[0]->ty))) {
+              vwidenShl[i->id] = 1;
+              scands.push(i);
+            } else if (narrowLoad(lb, hb) && lb->bb == b && !vloadNarrow[lb->id]) {
+              vwidenShl[i->id] = 2;
+              scands.push(i);
+            } else if (Inst* mld = shlMaskLoad(lb, hb)) {
+              if (lb->bb == b && !vloadNarrow[mld->id]) {
+                vwidenShl[i->id] = 3;
+                scands.push(i);
+              }
+            }
+          }
+        }
+        auto allWidenShl = [&](Inst* ld, u32 hb) {
+          for (Inst* u : ld->users) {
+            if (u->dead || u->op == ::Op::DbgValue)
+              continue;
+            if (u->bb != ld->bb)
+              return false;
+            if (vwidenShl[u->id])
+              continue;
+            if (shlMaskLoad(u, hb) == ld) {
+              Inst* su = realUser(u);
+              if (su && su->bb == ld->bb && vwidenShl[su->id] == 3)
+                continue;
+            }
+            return false;
+          }
+          return true;
+        };
+        for (bool ch = true; ch;) {
+          ch = false;
+          for (Inst* i : scands) {
+            u8 k = vwidenShl[i->id];
+            if (!k)
+              continue;
+            u32 hb = laneBytes(i->ty) / 2;
+            Inst* lb = k == 3 ? shlMaskLoad(i->args[1], hb) : i->args[1];
+            bool ok = allWidenShl(i->args[0], hb) && (k == 1 || allWidenShl(lb, hb));
+            if (!ok) {
+              vwidenShl[i->id] = 0;
+              ch = true;
+            }
+          }
+        }
+        for (Inst* i : scands) {
+          u8 k = vwidenShl[i->id];
+          if (!k)
+            continue;
+          vloadNarrow[i->args[0]->id] = 1;
+          if (k == 2)
+            vloadNarrow[i->args[1]->id] = 1;
+          else if (k == 3) {
+            Inst* mld = shlMaskLoad(i->args[1], laneBytes(i->ty) / 2);
+            vloadNarrow[mld->id] = 1;
+            vmulFused[i->args[1]->id] = 1;
+          }
+        }
+      }
     }
+    // RV32D + Zfa: fold single-block f64 <-> (u32, u32) bitcast slots to fmv.x.w / fmvh.x.d / fmvp.d.x
+    if (!w64 && (exts & EXT_D) && (exts & EXT_ZFA) && f.slots.n)
+      analyzeZfaSlots();
   }
+
+  struct ZfaMove {
+    u8 kind = 0;  // 1: fmv.x.w, 2: fmvh.x.d, 3: fmvp.d.x
+    Inst *a = nullptr, *b = nullptr;
+  };
+  struct OrcInfo {
+    u8 kind = 0;  // 1/2: orc(&orc) & mask, 3/4: andn mask, orc(&orc), 5/6: (orc(&orc) + 1) ==/!= 0
+    Inst *d1 = nullptr, *d2 = nullptr, *c80 = nullptr;
+  };
+  struct PackInfo {
+    u16 op = 0;
+    Inst *lo = nullptr, *hi = nullptr;
+  };
 
   bool hasVec = false;
   Vec<Inst*> vmacMul;
-  Vec<u8> vmulFused, vwidenMul, vwidenAdd, vloadNarrow, vnarrowNot;
+  Vec<u8> vmulFused, vwidenMul, vwidenAdd, vwidenShl, vloadNarrow, vnarrowNot;
   Vec<u32> slpLanes;  // an SLP vector's lane count (0: none, a loop's vl)
+  Vec<ZfaMove> zfaMove;
+  Vec<u8> zfaFold;
+  Vec<u32> zfaDeadSlots;
+  Vec<OrcInfo> orcInfo;
+  Vec<PackInfo> packInfo;
+
+  RIVR_NOINLINE void analyzeZfaSlots() {
+    u32 ns = f.slots.n;
+    Vec<Block*> sblk;
+    Vec<u8> bad;
+    sblk.assign(ns, nullptr);
+    bad.assign(ns, 0);
+    for (u32 s = 0; s < ns; s++)
+      if (f.slots[s].size != 8)
+        bad[s] = 1;
+    Vec<Vec<Inst*>> sInsts;
+    sInsts.resize(ns);
+    for (Block* b : f.blocks)
+      for (Inst* i : b->insts)
+        if (!i->dead && i->op == ::Op::Slot && (u32)i->imm < ns) {
+          u32 s = (u32)i->imm;
+          if (sblk[s] && sblk[s] != b)
+            bad[s] = 1;
+          sblk[s] = b;
+          sInsts[s].push(i);
+        }
+    for (u32 s = 0; s < ns; s++) {
+      if (bad[s] || !sblk[s])
+        continue;
+      Block* b = sblk[s];
+      Vec<Inst*> add4s;
+      Vec<Pair<Inst*, u8>> accs;  // inst, offset (0 or 4)
+      bool ok = true;
+      for (Inst* si : sInsts[s]) {
+        for (Inst* u : si->users) {
+          if (u->dead || u->op == ::Op::DbgValue || u->op == ::Op::SlotEnd)
+            continue;
+          if (u->bb != b) {
+            ok = false;
+            break;
+          }
+          if ((u->op == ::Op::Load || u->op == ::Op::Store) && !u->vol && u->args[0] == si &&
+              (u->op == ::Op::Load || u->args[1] != si)) {
+            accs.push(Pair<Inst*, u8>{u, 0});
+          } else if (u->op == ::Op::Add &&
+                     ((u->args[0] == si && isC(u->args[1]) && u->args[1]->imm == 4) ||
+                      (u->args[1] == si && isC(u->args[0]) && u->args[0]->imm == 4))) {
+            add4s.push(u);
+            for (Inst* v : u->users) {
+              if (v->dead || v->op == ::Op::DbgValue)
+                continue;
+              if (v->bb != b || (v->op != ::Op::Load && v->op != ::Op::Store) || v->vol || v->args[0] != u ||
+                  (v->op == ::Op::Store && v->args[1] == u)) {
+                ok = false;
+                break;
+              }
+              accs.push(Pair<Inst*, u8>{v, 4});
+            }
+          } else {
+            ok = false;
+          }
+          if (!ok)
+            break;
+        }
+        if (!ok)
+          break;
+      }
+      if (!ok || accs.n < 2)
+        continue;
+      // Order accesses by block position and check Pattern 1 (f64 -> u32/u32) or Pattern 2 (u32/u32 -> f64).
+      Vec<Pair<Inst*, u8>> ord;
+      for (Inst* i : b->insts)
+        for (const auto& p : accs)
+          if (p.first == i) {
+            ord.push(p);
+            break;
+          }
+      if (ord.n != accs.n)
+        continue;
+      bool pat1 = ord[0].first->op == ::Op::Store && ord[0].second == 0 && ord[0].first->size == 8 &&
+                  ord[0].first->args[1]->ty == IT_F64;
+      for (u32 k = 1; pat1 && k < ord.n; k++)
+        pat1 = ord[k].first->op == ::Op::Load && ord[k].first->size == 4 && ord[k].first->ty == IT_W;
+      Inst *stLo = nullptr, *stHi = nullptr;
+      bool pat2 = !pat1 && ord.n >= 3;
+      if (pat2) {
+        for (u32 k = 0; k < 2; k++) {
+          Inst* st = ord[k].first;
+          if (st->op != ::Op::Store || st->size != 4 || st->args[1]->ty != IT_W)
+            pat2 = false;
+          else if (ord[k].second == 0)
+            stLo = st;
+          else
+            stHi = st;
+        }
+        pat2 &= stLo && stHi;
+        for (u32 k = 2; pat2 && k < ord.n; k++)
+          pat2 = ord[k].first->op == ::Op::Load && ord[k].second == 0 && ord[k].first->size == 8 &&
+                 ord[k].first->ty == IT_F64;
+      }
+      if (!pat1 && !pat2)
+        continue;
+      if (!zfaMove.n) {
+        zfaMove.resize(f.nextId);
+        zfaFold.assign(f.nextId, 0);
+      }
+      for (Inst* a4 : add4s)
+        zfaFold[a4->id] = 1;
+      if (pat1) {
+        zfaFold[ord[0].first->id] = 1;
+        Inst* fv = ord[0].first->args[1];
+        for (u32 k = 1; k < ord.n; k++)
+          zfaMove[ord[k].first->id] = {(u8)(ord[k].second ? 2 : 1), fv, nullptr};
+      } else {
+        zfaFold[stLo->id] = zfaFold[stHi->id] = 1;
+        for (u32 k = 2; k < ord.n; k++)
+          zfaMove[ord[k].first->id] = {3, stLo->args[1], stHi->args[1]};
+      }
+      zfaDeadSlots.push(s);
+    }
+  }
 
   u32 exts;  // Ext bits
   RISCV* T;
@@ -453,7 +675,9 @@ struct Sel : ISel {
   void li(Vec<MInst>& out, u32 rd, i64 v) const { riscv::li(out, rd, v, exts, w64); }
   bool zba() const { return exts & EXT_ZBA; }
   bool zbb() const { return exts & EXT_ZBB; }
+  bool zbkb() const { return exts & EXT_ZBKB; }
   bool zbs() const { return exts & EXT_ZBS; }
+  bool zfa() const { return exts & EXT_ZFA; }
   bool thba() const { return exts & EXT_THBA; }
   bool thbb() const { return exts & EXT_THBB; }
   bool xthead() const { return exts & EXT_XTHEADVECTOR; }
@@ -465,17 +689,36 @@ struct Sel : ISel {
     return putI(fp(rd) ? (u16)P_FMV : (u16)P_MV, rd, rs);
   }
 
-  // Zfa's fli constants (RISC-V Zfa 1.0, table 25): the entry of bits v, or -1
+  // Zfa's fli constants (RISC-V Zfa 1.0, tables 25-26): the entry of bits v, or -1
   RIVR_NOINLINE static i32 fliIndex(u8 ty, i64 v) {
     static const double tab[32] = {-1.0, 0, 0x1p-16, 0x1p-15, 0x1p-8, 0x1p-7, 0.0625, 0.125, 0.25, 0.3125, 0.375,
                                    0.4375, 0.5, 0.625, 0.75, 0.875, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0, 8.0,
                                    16.0, 128.0, 256.0, 0x1p15, 0x1p16};
-    bool d = ty == IT_F64;
-    if (!d && ty != IT_F32)
+    bool d = ty == IT_F64, h = ty == IT_F16;
+    if (!d && !h && ty != IT_F32)
       return -1;
+    u64 want = d ? (u64)v : h ? (u64)v & 0xffffu
+                              : (u64)v & 0xffffffffu;
     for (u32 k = 0; k < countof(tab); k++) {
       u64 b;
-      if (k == 1)
+      if (h) {
+        if (k == 1)
+          b = 0x0400u;  // 2^-14, smallest normal f16
+        else if (k == 2)
+          b = 0x0100u;  // 2^-16, subnormal f16
+        else if (k == 3)
+          b = 0x0200u;  // 2^-15, subnormal f16
+        else if (k == 29 || k == 30)
+          b = 0x7c00u;  // +inf
+        else if (k == 31)
+          b = 0x7e00u;  // canonical NaN
+        else {
+          float f = (float)tab[k];
+          u32 w;
+          memcpy(&w, &f, sizeof w);
+          b = ((w >> 16) & 0x8000u) | ((((w >> 23) & 0xffu) - 112u) << 10) | ((w >> 13) & 0x3ffu);
+        }
+      } else if (k == 1)
         b = d ? 0x0010000000000000ull : 0x00800000u;  // the smallest normal
       else if (k == 30)
         b = d ? 0x7ff0000000000000ull : 0x7f800000u;
@@ -489,14 +732,14 @@ struct Sel : ISel {
         memcpy(&w, &f, sizeof w);
         b = w;
       }
-      if (b == (d ? (u64)v : (u64)v & 0xffffffffu))
+      if (b == want)
         return (i32)k;
     }
     return -1;
   }
 
-  // float constants: fli, else pool load when li() exceeds 2 insns, else
-  // through an integer register; RV32 converts the zero of a double
+  // float constants: fli, else fmvp.d.x on RV32D+Zfa when a single half loads in 1 insn,
+  // else pool load when li() exceeds 2 insns, else through an integer register
   RIVR_NOINLINE void fconst(u32 d, Inst* c) {
     i32 k = exts & EXT_ZFA ? fliIndex(c->ty, c->imm) : -1;
     if (k >= 0) {
@@ -510,6 +753,18 @@ struct Sel : ISel {
     if (split && !c->imm) {
       putI(FCVT_FI, d, ZERO, FMT_D);
       return;
+    }
+    if (split && zfa()) {
+      u32 lo = (u32)c->imm, hi = (u32)((u64)c->imm >> 32);
+      if (!lo || !hi) {
+        u32 from = cb->insts.n, t = newV();
+        li(cb->insts, t, (i32)(lo ? lo : hi));
+        if (cb->insts.n - from <= 1) {
+          putRI(FMVP_D_X, d, lo ? t : (u32)ZERO, hi ? t : (u32)ZERO, FMT_D);
+          return;
+        }
+        cb->insts.resize(from);
+      }
     }
     u32 t = ZERO;
     if (c->imm) {
@@ -691,7 +946,211 @@ struct Sel : ISel {
     }
     return false;
   }
+  u64 mask7f() const { return w64 ? 0x7f7f7f7f7f7f7f7full : 0x7f7f7f7full; }
+  u64 mask80() const { return w64 ? 0x8080808080808080ull : 0x80808080ull; }
+  bool isWConst(Inst* c, u64 v) const { return isC(c) && !isFloatTy(c->ty) && ((u64)c->imm & lowMask(XL)) == v; }
+  // WordLanes::nonzero(d, 8): ((d & 0x7f...) + 0x7f... | d) & M where M is a nonempty subset of 0x80...
+  bool matchSwarNz(Inst* i, Inst*& d, Inst*& c80, Inst*& orI, Inst*& addI, Inst*& andI) const {
+    if (i->op != ::Op::And || i->ty != IT_W || folded[i->id])
+      return false;
+    Inst *a = i->args[0], *b = i->args[1];
+    if (isC(a))
+      std::swap(a, b);
+    if (!isC(b) || isFloatTy(b->ty))
+      return false;
+    u64 mv = (u64)b->imm & lowMask(XL);
+    if (!mv || (mv & ~mask80()))
+      return false;
+    if (a->op != ::Op::Or || a->bb != i->bb || realUsers(a) != 1 || folded[a->id])
+      return false;
+    for (u32 k = 0; k < 2; k++) {
+      Inst *ad = a->args[k], *dx = a->args[1 - k];
+      if (ad->op != ::Op::Add || ad->bb != i->bb || realUsers(ad) != 1 || folded[ad->id])
+        continue;
+      Inst *an = ad->args[0], *k1 = ad->args[1];
+      if (isWConst(an, mask7f()))
+        std::swap(an, k1);
+      if (!isWConst(k1, mask7f()) || an->op != ::Op::And || an->bb != i->bb || realUsers(an) != 1 || folded[an->id])
+        continue;
+      if ((an->args[0] == dx && isWConst(an->args[1], mask7f())) ||
+          (an->args[1] == dx && isWConst(an->args[0], mask7f()))) {
+        d = dx;
+        c80 = b;
+        orI = a;
+        addI = ad;
+        andI = an;
+        return true;
+      }
+    }
+    return false;
+  }
+  RIVR_NOINLINE u32 emitOrcVal(const OrcInfo& oi) {
+    u32 t = newV();
+    putI(ORC_B, t, reg(oi.d1), 0);
+    if (oi.d2) {
+      u32 t2 = newV(), u = newV();
+      putI(ORC_B, t2, reg(oi.d2), 0);
+      putR(AND, u, t, t2);
+      t = u;
+    }
+    return t;
+  }
+  RIVR_NOINLINE void prepareOrc(Block* b) {
+    for (Inst* i : b->insts) {
+      if (i->dead)
+        continue;
+      Inst *d, *c80, *orI, *addI, *andI;
+      if (matchSwarNz(i, d, c80, orI, addI, andI)) {
+        if (!orcInfo.n)
+          orcInfo.resize(f.nextId);
+        folded[orI->id] = folded[addI->id] = folded[andI->id] = F_PART;
+        orcInfo[i->id] = {1, d, nullptr, c80};
+      }
+    }
+    if (!orcInfo.n)
+      return;
+    for (Inst* i : b->insts) {
+      if (i->dead || folded[i->id] || orcInfo[i->id].kind)
+        continue;
+      if (i->op == ::Op::And && i->ty == IT_W) {
+        Inst *a = i->args[0], *b0 = i->args[1];
+        if (a != b0 && a->bb == b && b0->bb == b && realUsers(a) == 1 && realUsers(b0) == 1 &&
+            !folded[a->id] && !folded[b0->id] && orcInfo[a->id].kind == 1 && orcInfo[b0->id].kind == 1 &&
+            ((u64)orcInfo[a->id].c80->imm & lowMask(XL)) == ((u64)orcInfo[b0->id].c80->imm & lowMask(XL))) {
+          folded[a->id] = folded[b0->id] = F_PART;
+          orcInfo[i->id] = {2, orcInfo[a->id].d1, orcInfo[b0->id].d1, orcInfo[a->id].c80};
+        }
+      } else if (i->op == ::Op::Xor && i->ty == IT_W) {
+        Inst *x = i->args[0], *kc = i->args[1];
+        if (isC(x))
+          std::swap(x, kc);
+        if (isC(kc) && !isFloatTy(kc->ty) && x->bb == b && realUsers(x) == 1 && !folded[x->id] &&
+            (orcInfo[x->id].kind == 1 || orcInfo[x->id].kind == 2) &&
+            ((u64)kc->imm & lowMask(XL)) == ((u64)orcInfo[x->id].c80->imm & lowMask(XL))) {
+          folded[x->id] = F_PART;
+          orcInfo[i->id] = {(u8)(orcInfo[x->id].kind + 2), orcInfo[x->id].d1, orcInfo[x->id].d2, kc};
+        }
+      } else if ((i->op == ::Op::Eq || i->op == ::Op::Ne) && (!i->imm || i->imm == XL)) {
+        Inst *x = i->args[0], *z = i->args[1];
+        if (isK0(x))
+          std::swap(x, z);
+        if (isK0(z) && x->bb == b && realUsers(x) == 1 && !folded[x->id] &&
+            (orcInfo[x->id].kind == 3 || orcInfo[x->id].kind == 4) &&
+            ((u64)orcInfo[x->id].c80->imm & lowMask(XL)) == mask80()) {
+          folded[x->id] = F_PART;
+          orcInfo[i->id] = {(u8)(orcInfo[x->id].kind + 2), orcInfo[x->id].d1, orcInfo[x->id].d2, nullptr};
+        }
+      }
+    }
+  }
+  RIVR_NOINLINE void preparePack(Block* b) {
+    auto peelLow = [&](Inst* x, u32 bits, bool& exact, Inst*& toFold) -> Inst* {
+      toFold = nullptr;
+      if (x->op == ::Op::ZExt && (u32)x->imm == bits && !folded[x->id]) {
+        exact = true;
+        if (x->bb == b && realUsers(x) == 1)
+          toFold = x;
+        return x->args[0];
+      }
+      if (x->op == ::Op::And && !folded[x->id]) {
+        for (u32 k = 0; k < 2; k++)
+          if (maskWidthOf(x->args[k]) == bits) {
+            exact = true;
+            if (x->bb == b && realUsers(x) == 1)
+              toFold = x;
+            return x->args[1 - k];
+          }
+      }
+      if (x->zeroAbove && x->zeroAbove <= bits) {
+        exact = true;
+        return x;
+      }
+      exact = false;
+      return nullptr;
+    };
+    for (Inst* i : b->insts) {
+      if (i->dead || (i->op != ::Op::Or && i->op != ::Op::Xor && i->op != ::Op::Add) || i->ty != IT_W || folded[i->id])
+        continue;
+      if (orcInfo.n && orcInfo[i->id].kind)
+        continue;
+      for (u32 side = 0; side < 2; side++) {
+        Inst *loArg = i->args[side], *hiArg = i->args[1 - side];
+        if (folded[loArg->id] || folded[hiArg->id])
+          continue;
+        Inst *shlI = hiArg, *foldMask = nullptr;
+        bool hiMasked = false;
+        u32 s = 0;
+        if (hiArg->op == ::Op::And && hiArg->bb == b && realUsers(hiArg) == 1) {
+          for (u32 k = 0; k < 2; k++) {
+            Inst *sh = hiArg->args[k], *mc = hiArg->args[1 - k];
+            if (sh->op == ::Op::Shl && sh->bb == b && realUsers(sh) == 1 && !folded[sh->id] && isC(sh->args[1]) &&
+                isC(mc) && !isFloatTy(mc->ty)) {
+              u32 shv = (u32)sh->args[1]->imm & (XL - 1);
+              if ((shv == 8 || shv == 16) && ((u64)mc->imm & lowMask(XL)) == (lowMask(shv) << shv)) {
+                shlI = sh;
+                foldMask = hiArg;
+                hiMasked = true;
+                s = shv;
+                break;
+              }
+            }
+          }
+          if (!foldMask)
+            continue;
+        } else if (shlI->op == ::Op::Shl && isC(shlI->args[1])) {
+          s = (u32)shlI->args[1]->imm & (XL - 1);
+        } else {
+          continue;
+        }
+        u16 op = 0;
+        Inst* y = shlI->args[0];
+        bool yExact = false;
+        Inst* foldY = nullptr;
+        Inst* ry = peelLow(y, s, yExact, foldY);
+        if (!ry)
+          ry = y;
+        if (s == XL / 2)
+          op = PACK;
+        else if (s == 8 && (hiMasked || yExact || (i->lowBits && i->lowBits <= 16)))
+          op = PACKH;
+        else if (s == 16 && w64 && i->lowBits && i->lowBits <= 32)
+          op = PACKW;
+        if (!op || isC(ry) || folded[ry->id])
+          continue;
+        bool loExact = false;
+        Inst* foldLo = nullptr;
+        Inst* rx = peelLow(loArg, s, loExact, foldLo);
+        if (!loExact || !rx || isC(rx) || folded[rx->id])
+          continue;
+        Inst* foldShl = (shlI->bb == b && realUsers(shlI) == 1) ? shlI : nullptr;
+        if (!foldShl)
+          foldY = nullptr;
+        if (rx == foldShl || rx == foldMask || rx == foldY || ry == foldLo)
+          continue;
+        if (!packInfo.n)
+          packInfo.resize(f.nextId);
+        if (foldLo)
+          folded[foldLo->id] = F_PART;
+        if (foldMask)
+          folded[foldMask->id] = F_PART;
+        if (foldShl)
+          folded[foldShl->id] = F_PART;
+        if (foldY)
+          folded[foldY->id] = F_PART;
+        packInfo[i->id] = {op, rx, ry};
+        break;
+      }
+    }
+  }
   void prepare(Block* b) override {
+    if (zfaFold.n)
+      for (Inst* i : b->insts)
+        if (!i->dead && zfaFold[i->id])
+          folded[i->id] = F_PART;
+    if (zbb())
+      prepareOrc(b);
+    if (zbkb())
+      preparePack(b);
     if (!w64)
       return;
     for (Inst* i : b->insts) {
@@ -709,6 +1168,15 @@ struct Sel : ISel {
 
   RIVR_NOINLINE void setcc(Inst* d, ::Op op, Inst* a, Inst* b) {
     u32 rd = v(d);
+    if (orcInfo.n && orcInfo[d->id].kind >= 5) {
+      u32 t = emitOrcVal(orcInfo[d->id]), u = newV();
+      putI(ADDI, u, t, 1);
+      if (op == ::Op::Eq)
+        putI(SLTIU, rd, u, 1);
+      else
+        putR(SLTU, rd, ZERO, u);
+      return;
+    }
     Inst* hx = nullptr;
     u32 hsh = 0;
     i64 himm = 0;
@@ -829,7 +1297,7 @@ struct Sel : ISel {
 
   RIVR_NOINLINE void ext(Inst* d, Inst* a, bool sign) {
     u32 bits = (u32)d->imm, rd = v(d);
-    if (!sign && bits == 16 && !zbb() && !thbb() && (a->op == ::Op::ShrL || a->op == ::Op::ShrA) && isC(a->args[1])) {
+    if (!sign && bits == 16 && !zbb() && !zbkb() && !thbb() && (a->op == ::Op::ShrL || a->op == ::Op::ShrA) && isC(a->args[1])) {
       u32 s = (u32)a->args[1]->imm & (XL - 1), top = XL - 16;
       if (s && s <= top) {
         u32 rx = reg(a->args[0]);
@@ -856,8 +1324,12 @@ struct Sel : ISel {
       zext32(rd, ra);
       return;
     }
-    if (zbb() && (bits == 16 || sign)) {
-      putI(bits == 16 ? (sign ? SEXTH : ZEXTH) : SEXTB, rd, ra, 0);
+    if (!sign && bits == 16 && (zbb() || zbkb())) {
+      putI(ZEXTH, rd, ra, 0);
+      return;
+    }
+    if (zbb() && sign) {
+      putI(bits == 16 ? SEXTH : SEXTB, rd, ra, 0);
       return;
     }
     if (thbb()) {  // XTheadBb: the field's bits msb..0
@@ -895,8 +1367,8 @@ struct Sel : ISel {
     return true;
   }
 
-  // Zbb andn, orn, xnor
-  bool logicNot(u16 op, Inst* d, Inst* a, Inst* b) { return zbb() && ISel::logicNot(op, d, a, b); }
+  // Zbb / Zbkb andn, orn, xnor
+  bool logicNot(u16 op, Inst* d, Inst* a, Inst* b) { return (zbb() || zbkb()) && ISel::logicNot(op, d, a, b); }
 
   // the register of a count; extensions and masks that keep bits 0..lg-1 are left out
   RIVR_NOINLINE u32 count(Inst* n, u32 bits = 0) {
@@ -1027,7 +1499,7 @@ struct Sel : ISel {
 
   bool foldsBranch(Inst* c) override { return isCmp(c->op) || c->op == ::Op::VAll || c->op == ::Op::FNe; }
   bool foldsSelect(Inst* c) override {
-    return c->op == ::Op::Eq || c->op == ::Op::Ne || c->op == ::Op::LeS || c->op == ::Op::LeU;
+    return c->op == ::Op::Eq || c->op == ::Op::Ne || c->op == ::Op::LeS || c->op == ::Op::LeU || c->op == ::Op::FNe;
   }
   RIVR_NOINLINE void branch(Inst* t) {
     Inst* c = t->args[0];
@@ -1059,7 +1531,12 @@ struct Sel : ISel {
       i64 himm = 0;
       bool hsgn = false;
       u32 ra = 0, rb = 0;
-      if (highTagShift(c, hx, hsh, himm, hsgn) && folded[(isC(a) ? b : a)->id] == F_TAG) {
+      if (orcInfo.n && orcInfo[c->id].kind >= 5) {
+        u32 t = emitOrcVal(orcInfo[c->id]);
+        ra = newV();
+        putI(ADDI, ra, t, 1);
+        rb = ZERO;
+      } else if (highTagShift(c, hx, hsh, himm, hsgn) && folded[(isC(a) ? b : a)->id] == F_TAG) {
         ra = newV();
         rb = newV();
         putI(hsgn ? SRAI : SRLI, ra, reg(hx), hsh);
@@ -1109,6 +1586,7 @@ struct Sel : ISel {
     case ROLW:
     case RORW:
     case RORIW:
+    case PACKW:
     case TH_SRRIW:
     case TH_REVW:
     case TH_MULAW:
@@ -1316,10 +1794,14 @@ struct Sel : ISel {
         return true;
     return false;
   }
-  // Zvfh widening f16 -> f32 FMA: both factors are f16 loads in this block
-  // whose only user is this FMA
+  // widening f16 -> f32 (Zvfh) or f32 -> f64 (RVV 1.0 + D) FMA/FMul
   bool isF16Load(Inst* x) {
     return x->op == ::Op::VLoad && x->ty == IT_VF32 && x->size == 2 && x->imm < 2;
+  }
+  bool isHalfFLoad(Inst* x) {
+    return x->op == ::Op::VLoad && x->imm < 2 &&
+           ((x->ty == IT_VF32 && x->size == 2 && (exts & EXT_ZVFH)) ||
+            (x->ty == IT_VF64 && x->size == 4 && !xthead()));
   }
   // x's users besides debug markers are n uses by u
   static bool onlyBy(Inst* x, Inst* u, u32 n) {
@@ -1333,18 +1815,20 @@ struct Sel : ISel {
     return k == n;
   }
   RIVR_NOINLINE bool widenFma(Inst* fma) {
-    if (!(exts & EXT_ZVFH) || fma->op != ::Op::FMA || fma->ty != IT_VF32)
+    if (fma->op != ::Op::FMA || (fma->ty != IT_VF32 && fma->ty != IT_VF64))
       return false;
     u32 neg = 0;
     Inst *fa = fmaArg(fma, 0, neg), *fb = fmaArg(fma, 1, neg);
-    return isF16Load(fa) && isF16Load(fb) && fa->bb == fma->bb && fb->bb == fma->bb &&
+    return isHalfFLoad(fa) && isHalfFLoad(fb) && fa->ty == fma->ty && fb->ty == fma->ty &&
+           fa->bb == fma->bb && fb->bb == fma->bb &&
            (fa == fb ? onlyBy(fa, fma, 2) : realUsers(fa) == 1 && realUsers(fb) == 1);
   }
   RIVR_NOINLINE bool widenFmul(Inst* m) {
-    if (!(exts & EXT_ZVFH) || m->op != ::Op::FMul || m->ty != IT_VF32)
+    if (m->op != ::Op::FMul || (m->ty != IT_VF32 && m->ty != IT_VF64))
       return false;
     Inst *fa = m->args[0], *fb = m->args[1];
-    return isF16Load(fa) && isF16Load(fb) && fa->bb == m->bb && fb->bb == m->bb &&
+    return isHalfFLoad(fa) && isHalfFLoad(fb) && fa->ty == m->ty && fb->ty == m->ty &&
+           fa->bb == m->bb && fb->bb == m->bb &&
            (fa == fb ? onlyBy(fa, m, 2) : realUsers(fa) == 1 && realUsers(fb) == 1);
   }
   // vtype of SEW 8 << sew and LMUL 2^l (RVV 1.0: ta/mu and fractional LMUL; 0.7.1: vsew[4:2] | vlmul[1:0])
@@ -1712,7 +2196,7 @@ struct Sel : ISel {
       if (src && slpSew < 0)
         setSlpVl(lg(laneBytes(src->ty)), n);
     }
-    if (i->op == ::Op::Mul && vmulFused.n && vmulFused[i->id])
+    if ((i->op == ::Op::Mul || i->op == ::Op::And) && vmulFused.n && vmulFused[i->id])
       return;
     if (i->op == ::Op::Xor && vnarrowNot.n && vnarrowNot[i->id]) {
       u32 L = lg(laneBytes(i->ty));
@@ -1772,11 +2256,33 @@ struct Sel : ISel {
       putI(VSETVLI, ZERO, ZERO, vtype(L, (i32)lmul));
       return;
     }
+    if (i->op == ::Op::Shl && vwidenShl.n && vwidenShl[i->id]) {
+      u32 L = lg(laneBytes(i->ty)), ra = reg(a);
+      putI(VSETVLI, ZERO, ZERO, vtype(L - 1, (i32)lmul - 1));
+      if (isC(b) && b->imm >= 0 && b->imm < 32) {
+        putI(VWSLL_VI, v(i), ra, b->imm);
+      } else if (isC(b)) {
+        putR(VWSLL_VX, v(i), ra, reg(b));
+      } else if (splat(b)) {
+        Inst* s = b->args[0];
+        if (isC(s) && s->imm >= 0 && s->imm < 32)
+          putI(VWSLL_VI, v(i), ra, s->imm);
+        else
+          putR(VWSLL_VX, v(i), ra, reg(s));
+      } else if (vwidenShl[i->id] == 3) {
+        Inst* ld = b->args[0]->op == ::Op::VLoad ? b->args[0] : b->args[1];
+        putR(VWSLL_VV, v(i), ra, reg(ld));
+      } else {
+        putR(VWSLL_VV, v(i), ra, reg(b));
+      }
+      putI(VSETVLI, ZERO, ZERO, vtype(L, (i32)lmul));
+      return;
+    }
     if (widenFmul(i)) {
-      u32 ra = reg(a), rb = reg(b);
-      revtype(a, 1, (i32)lmul - 1);
+      u32 ra = reg(a), rb = reg(b), s = lg(a->size), L = lg(laneBytes(i->ty));
+      revtype(a, s, (i32)lmul - 1);
       putR(VFWMUL_VV, v(i), ra, rb);
-      revtype(a, 2, (i32)lmul);
+      revtype(a, L, (i32)lmul);
       return;
     }
     if (slpSew >= 0 && isVecTy(i->ty) && i->op != ::Op::VLoad && i->op != ::Op::VSplat &&
@@ -1903,7 +2409,7 @@ struct Sel : ISel {
       if (half)
         revtype(i, 1, (i32)lmul - 1);
       if (s == L || (vloadNarrow.n && vloadNarrow[i->id]) ||
-          (isF16Load(i) && realUser(i) && (widenFma(realUser(i)) || widenFmul(realUser(i))))) {
+          (isHalfFLoad(i) && realUser(i) && (widenFma(realUser(i)) || widenFmul(realUser(i))))) {
         putI((u16)((i->aux == 1 ? VLE8FF : VLE8) + s), v(i), reg(a), 0);
         if (half)
           revtype(i, 2, (i32)lmul);
@@ -1915,9 +2421,9 @@ struct Sel : ISel {
       }
       u32 t = newV(RC_VEC);
       putI((u16)(VLE8 + s), t, reg(a), 0);
-      // f16 elements: widened under SEW 16 (Zvfhmin)
+      // half-width float elements: widened under SEW s (f16->f32 Zvfhmin, f32->f64 V)
       if (isVecFloat(i->ty)) {
-        revtype(i, 1, (i32)lmul - 1);
+        revtype(i, s, (i32)lmul - 1);
         putI(VFWCVT_F_F, v(i), t, 0);
         revtype(i, L, (i32)lmul);
         break;
@@ -2054,14 +2560,14 @@ struct Sel : ISel {
       u32 neg = 0;
       Inst *fa = fmaArg(i, 0, neg), *fb = fmaArg(i, 1, neg), *fc = fmaArg(i, 2, neg);
       if (widenFma(i)) {
-        u32 ra = reg(fa), rb = reg(fb), rc = reg(fc);
+        u32 ra = reg(fa), rb = reg(fb), rc = reg(fc), s = lg(fa->size), L = lg(laneBytes(i->ty));
         putI(VMV1R_V, v(i), rc, (1 << lmul) - 1);
-        revtype(fa, 1, (i32)lmul - 1);
+        revtype(fa, s, (i32)lmul - 1);
         MInst& m = putR(VFWMACC_VV, v(i), v(i), ra);
         m.nu = 3;
         m.r[3] = rb;
         m.imm = neg;
-        revtype(fa, 2, (i32)lmul);
+        revtype(fa, L, (i32)lmul);
         break;
       }
       bool vf = splat(fa) || splat(fb);
@@ -2238,9 +2744,9 @@ struct Sel : ISel {
         putI(FMV_XF, t, reg(a), fpFmt(a->ty));
         zext32(v(i), t);
       } else if (a->ty == IT_F16 && (!i->lowBits || i->lowBits > 16)) {
-        u32 t = newV(), u = zbb() ? t : newV();
+        u32 t = newV(), u = (zbb() || zbkb()) ? t : newV();
         putI(FMV_XF, t, reg(a), FMT_H);
-        if (zbb())
+        if (zbb() || zbkb())
           putI(ZEXTH, v(i), t, 0);
         else {
           putI(SLLI, u, t, XL - 16);
@@ -2251,6 +2757,11 @@ struct Sel : ISel {
       }
       break;
     case ::Op::Add: {
+      if (packInfo.n && packInfo[i->id].op) {
+        u32 ra = reg(packInfo[i->id].lo), rb = reg(packInfo[i->id].hi);
+        putR(packInfo[i->id].op, v(i), ra, rb);
+        break;
+      }
       if (mulAdd(i))
         break;
       if ((a->op == ::Op::Slot && isC(b)) || (b->op == ::Op::Slot && isC(a))) {
@@ -2326,8 +2837,17 @@ struct Sel : ISel {
         u32 hsh = 0;
         i64 himm = 0;
         bool hsgn = false;
-        if (a->op == ::Op::Eq || a->op == ::Op::Ne) {
-          if (highTagShift(a, hx, hsh, himm, hsgn) && folded[(isC(ca) ? cb2 : ca)->id] == F_TAG) {
+        if (a->op == ::Op::FNe) {
+          u32 ra = reg(ca), rb = reg(cb2);
+          c = newV();
+          putRI(FEQ, c, ra, rb, fpFmt(ca->ty));
+          std::swap(b, y);
+        } else if (a->op == ::Op::Eq || a->op == ::Op::Ne) {
+          if (orcInfo.n && orcInfo[a->id].kind >= 5) {
+            u32 t = emitOrcVal(orcInfo[a->id]);
+            c = newV();
+            putI(ADDI, c, t, 1);
+          } else if (highTagShift(a, hx, hsh, himm, hsgn) && folded[(isC(ca) ? cb2 : ca)->id] == F_TAG) {
             u32 t = newV();
             putI(hsgn ? SRAI : SRLI, t, reg(hx), hsh);
             c = newV();
@@ -2340,6 +2860,10 @@ struct Sel : ISel {
               putI(XORI, c, reg(ca), cb2->imm);
             else if (isC(ca) && fits12(ca->imm))
               putI(XORI, c, reg(cb2), ca->imm);
+            else if (isC(cb2) && fits12(-cb2->imm))
+              putI(ADDI, c, reg(ca), -cb2->imm);
+            else if (isC(ca) && fits12(-ca->imm))
+              putI(ADDI, c, reg(cb2), -ca->imm);
             else {
               u32 ra = reg(ca), rb = reg(cb2);
               putR(XOR, c, ra, rb);
@@ -2385,9 +2909,12 @@ struct Sel : ISel {
       } else {
         Inst* cond = a;
         if ((a->op == ::Op::Eq || a->op == ::Op::Ne) && (isK0(a->args[1]) || isK0(a->args[0]))) {
-          cond = isK0(a->args[1]) ? a->args[0] : a->args[1];
-          if (a->op == ::Op::Eq)
-            std::swap(b, y);
+          Inst* o = isK0(a->args[1]) ? a->args[0] : a->args[1];
+          if (inReg(o)) {
+            cond = o;
+            if (a->op == ::Op::Eq)
+              std::swap(b, y);
+          }
         }
         c = reg(cond);
       }
@@ -2411,10 +2938,13 @@ struct Sel : ISel {
         putI(ADDI, d, z, kbase);
       } else {
         auto tryDelta = [&](Inst* arm, Inst* base, u16 cz) {
-          if (arm->op == ::Op::Add && (arm->args[0] == base || arm->args[1] == base)) {
+          if ((arm->op == ::Op::Add || arm->op == ::Op::Or || arm->op == ::Op::Xor) &&
+              (arm->args[0] == base || arm->args[1] == base)) {
             u32 rb = reg(base), rk = reg(arm->args[0] == base ? arm->args[1] : arm->args[0]), t = newV();
             putR(cz, t, rk, c);
-            putR(ADD, d, rb, t);
+            putR(arm->op == ::Op::Add ? ADD : arm->op == ::Op::Or ? OR
+                                                                  : XOR,
+                 d, rb, t);
             return true;
           }
           if (arm->op == ::Op::Sub && arm->args[0] == base) {
@@ -2435,6 +2965,11 @@ struct Sel : ISel {
       break;
     }
     case ::Op::And: {
+      if (orcInfo.n && (orcInfo[i->id].kind == 1 || orcInfo[i->id].kind == 2)) {
+        u32 t = emitOrcVal(orcInfo[i->id]), m = reg(orcInfo[i->id].c80);
+        putR(AND, v(i), t, m);
+        break;
+      }
       if (const Bit* r = bitAt(i)) {
         bitOp(i, *r);
         break;
@@ -2443,7 +2978,7 @@ struct Sel : ISel {
         break;
       // a low mask beyond andi's immediate: zero extension by zext.h / add.uw / shifts
       u32 lo = maskWidthOf(b);
-      if (lo == 16 && zbb()) {
+      if (lo == 16 && (zbb() || zbkb())) {
         putI(ZEXTH, v(i), reg(a), 0);
         break;
       }
@@ -2477,6 +3012,16 @@ struct Sel : ISel {
     case ::Op::Or:
     case ::Op::Xor: {
       bool x = i->op == ::Op::Xor;
+      if (x && orcInfo.n && (orcInfo[i->id].kind == 3 || orcInfo[i->id].kind == 4)) {
+        u32 t = emitOrcVal(orcInfo[i->id]), m = reg(orcInfo[i->id].c80);
+        putR(ANDN, v(i), m, t);
+        break;
+      }
+      if (packInfo.n && packInfo[i->id].op) {
+        u32 ra = reg(packInfo[i->id].lo), rb = reg(packInfo[i->id].hi);
+        putR(packInfo[i->id].op, v(i), ra, rb);
+        break;
+      }
       if (const Bit* r = bitAt(i))
         bitOp(i, *r);
       else if (!logicNot(x ? XNOR : ORN, i, a, b))
@@ -2519,6 +3064,23 @@ struct Sel : ISel {
       putI(thbb() ? TH_REV : REV8, t, reg(a), 0);
       if (i->imm < XL)
         putI(SRLI, v(i), t, XL - i->imm);
+      break;
+    }
+    case ::Op::BitRev: {
+      u32 bits = (u32)i->imm, ra = reg(a);
+      if (bits == 8) {
+        bool clean = (i->lowBits && i->lowBits <= 8) || (a->zeroAbove && a->zeroAbove <= 8);
+        u32 t = clean ? v(i) : newV();
+        putI(BREV8, t, ra, 0);
+        if (!clean)
+          putI(ANDI, v(i), t, 255);
+      } else {
+        u32 t = newV(), u = bits == XL ? v(i) : newV();
+        putI(BREV8, t, ra, 0);
+        putI(REV8, u, t, 0);
+        if (bits < XL)
+          putI(SRLI, v(i), u, XL - bits);
+      }
       break;
     }
     // n XLEN or with Zbb 32, narrower counts are expand.cc's
@@ -2618,7 +3180,7 @@ struct Sel : ISel {
     }
     case ::Op::Neg: putR(SUB, v(i), ZERO, reg(a)); break;
     case ::Op::Not:
-      if (zbb() && a->op == ::Op::Xor && !bitAt(a)) {
+      if ((zbb() || zbkb()) && a->op == ::Op::Xor && !bitAt(a)) {
         u32 ra = reg(a->args[0]), rb = reg(a->args[1]);
         putR(XNOR, v(i), ra, rb);
       } else {
@@ -2637,6 +3199,18 @@ struct Sel : ISel {
     case ::Op::SExt: ext(i, a, true); break;
     case ::Op::ZExt: ext(i, a, false); break;
     case ::Op::Load:
+      if (zfaMove.n && zfaMove[i->id].kind) {
+        const ZfaMove& zm = zfaMove[i->id];
+        if (zm.kind == 1)
+          putI(FMV_XF, v(i), reg(zm.a), FMT_S);
+        else if (zm.kind == 2)
+          putI(FMVH_X_D, v(i), reg(zm.a), FMT_D);
+        else {
+          u32 rlo = reg(zm.a), rhi = reg(zm.b);
+          putRI(FMVP_D_X, v(i), rlo, rhi, FMT_D);
+        }
+        break;
+      }
       // lw has a compressed form, lwu none
       if (w64 && i->ty == IT_W && i->size == 4 && i->lowBits && i->lowBits <= 32)
         i->sign = true;
@@ -2749,6 +3323,9 @@ RIVR_NOINLINE static void collectVecUses(Inst* i, const Sel& sel, const Vec<i32>
   // the multiply-accumulate, across the copy of the accumulator.
   if (Inst* mul = sel.vmacMul[i->id])
     for (Inst* a : mul->args)
+      addArg(a);
+  if (i->op == ::Op::Shl && sel.vwidenShl[i->id] == 3)
+    for (Inst* a : i->args[1]->args)
       addArg(a);
   for (Inst* a : i->args)
     addArg(a);
@@ -2900,8 +3477,9 @@ RIVR_NOINLINE static u32 vecMaxLive(IRFunc& f, const Sel& sel) {
       } else if (i->op == ::Op::VPack || i->op == ::Op::VSwap || (i->op == ::Op::VExtract && i->imm)) {
         extra = 1;
       }
-      bool overlap = i->op == ::Op::FMA || sel.vmacMul[i->id] || (i->op == ::Op::VLoad && i->imm >= 2) ||
-                     (i->op == ::Op::FMul && i->ty == IT_VF32);
+      bool overlap = i->op == ::Op::FMA || sel.vmacMul[i->id] || sel.vwidenMul[i->id] || sel.vwidenAdd[i->id] ||
+                     sel.vwidenShl[i->id] || (i->op == ::Op::VLoad && i->imm >= 2) ||
+                     (i->op == ::Op::FMul && (i->ty == IT_VF32 || i->ty == IT_VF64));
       u32 cur = 0;
       if (overlap) {
         for (u32 w = 0; w < W; w++)
@@ -3138,6 +3716,12 @@ void RISCV::isel(IRModule& m, IRFunc& f, MFunc& mf) {
   if (f.hasAlloca)
     reserveRegs(mf, RC_INT, S0);
   s.run();
+  for (u32 slot : s.zfaDeadSlots) {
+    mf.slots[slot].size = 0;
+    for (DbgVar& dv : f.dbgVars)
+      if (dv.slot == (i32)slot)
+        dv.slot = -1;
+  }
   if (s.usesVxrm && mf.blocks.n) {
     MInst vx = mI(CSRWI_VXRM, ZERO, ZERO, 0x00A);
     Vec<MInst>& e = mf.blocks[0].insts;

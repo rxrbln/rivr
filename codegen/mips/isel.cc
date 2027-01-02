@@ -75,11 +75,14 @@ static constexpr VecForm msaForms[] = {
     {::Op::UAddSat, VL_INT, VS_BIN, V_ADDS_U},
     {::Op::UAvg, VL_8 | VL_16, VS_BIN, V_AVER_U},
     {::Op::UAbd, VL_8 | VL_16 | VL_32, VS_BIN, V_ASUB_U},
+    {::Op::Clz, VL_INT, VS_UN, V_NLZC},
+    {::Op::Popcnt, VL_INT, VS_UN, V_PCNT},
     {::Op::FAdd, VL_FLOAT, VS_BIN, V_FADD},
     {::Op::FSub, VL_FLOAT, VS_BIN, V_FSUB},
     {::Op::FMul, VL_FLOAT, VS_BIN, V_FMUL},
     {::Op::FDiv, VL_FLOAT, VS_BIN, V_FDIV},
     {::Op::FSqrt, VL_FLOAT, VS_UN, V_FSQRT},
+    {::Op::FRound, VL_FLOAT, VS_UN, V_FRINT},
     {::Op::FMin, VL_FLOAT, VS_BIN, V_FMIN},
     {::Op::FMax, VL_FLOAT, VS_BIN, V_FMAX},
     {::Op::FEq, VL_FLOAT | VL_32 | VL_64, VS_BIN, V_FCEQ},
@@ -788,6 +791,27 @@ struct Sel : ISel {
     return bswapLanes(a, laneBytes(toTy), dst);
   }
 
+  // 16-byte nibble bit-reversal table for MSA BitRev, cached per module
+  RIVR_NOINLINE u32 brevTable() {
+    MIPS& T = *static_cast<MIPS*>(tgt);
+    Sym name = strtab.intern(".Lmsabrev");
+    if (T.brevMod != &M) {
+      T.brevMod = &M;
+      T.brevGlobal = ~0u;
+    }
+    if (T.brevGlobal < M.globals.n && M.globals[T.brevGlobal].name == name)
+      return T.brevGlobal;
+    static constexpr u8 lut[16] = {0x0, 0x8, 0x4, 0xc, 0x2, 0xa, 0x6, 0xe, 0x1, 0x9, 0x5, 0xd, 0x3, 0xb, 0x7, 0xf};
+    Global& gl = M.globals.add();
+    gl.name = name;
+    gl.align = 16;
+    gl.sect = Global::RODATA;
+    for (u8 b : lut)
+      gl.data.push(b);
+    T.brevGlobal = M.globals.n - 1;
+    return T.brevGlobal;
+  }
+
   RIVR_NOINLINE void vunpack(Inst* i) {
     u32 s = (u32)__builtin_ctz(i->size), L = vdf(i->ty);
     u32 x = reg(i->args[0]), z = i->sign ? 0 : vecZero();
@@ -1117,6 +1141,34 @@ struct Sel : ISel {
     case ::Op::VShuffle: putIA(V_SHF, v(i), reg(a), i->imm & 0xff, 2); break;
     case ::Op::VSwap: putIA(V_SHF, v(i), reg(a), 0x4e, 2); break;
     case ::Op::Bswap: bswapLanes(reg(a), laneBytes(t), v(i)); break;
+    case ::Op::Ctz: {
+      u32 df = vdf(t), ra = reg(a), one = vldi(df, 1);
+      u32 m1 = newV(RC_VEC), nx = newV(RC_VEC), tz = newV(RC_VEC);
+      putRI(V_SUBV, m1, ra, one, df);
+      putR(V_NOR, nx, ra, ra);
+      putR(V_AND, tz, m1, nx);
+      putI(V_PCNT, v(i), tz, df);
+      break;
+    }
+    case ::Op::BitRev: {
+      u32 ra = reg(a), addr = newV(), lut = newV(RC_VEC);
+      la(addr, brevTable());
+      putIA(V_LD, lut, addr, 0, 4);
+      u32 m0f = vldi(0, 0x0f), lo = newV(RC_VEC), hi = newV(RC_VEC);
+      u32 rlo = newV(RC_VEC), rhi = newV(RC_VEC), sh = newV(RC_VEC);
+      putR(V_AND, lo, ra, m0f);
+      putIA(V_SRLI, hi, ra, 4, 0);
+      putI(V_MV, rlo, lo, 0);
+      putR3(V_VSHF, rlo, lut, lut, rlo);
+      putI(V_MV, rhi, hi, 0);
+      putR3(V_VSHF, rhi, lut, lut, rhi);
+      putIA(V_SLLI, sh, rlo, 4, 0);
+      u32 b8 = laneBytes(t) == 1 ? v(i) : newV(RC_VEC);
+      putR(V_OR, b8, sh, rhi);
+      if (laneBytes(t) > 1)
+        bswapLanes(b8, laneBytes(t), v(i));
+      break;
+    }
     case ::Op::VPack: {
       if (isVecFloat(t)) {
         if (i->args.n == 2) {

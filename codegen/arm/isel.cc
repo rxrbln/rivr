@@ -71,6 +71,7 @@ static const VecForm neonForms[] = {
     {::Op::FLe, VL_FLOAT | VL_F16, VS_REV, VFCMGE},
     {::Op::Not, VL_INT | VL_FLOAT | VL_F16, VS_UN, VNOT},
     {::Op::Neg, VL_INT, VS_UN, VNEG},
+    {::Op::Clz, VL_8 | VL_16 | VL_32, VS_UN, VCLZ},
     {::Op::FNeg, VL_FLOAT | VL_F16, VS_UN, VFNEG},
     {::Op::FAbs, VL_FLOAT | VL_F16, VS_UN, VFABS},
     {::Op::FSqrt, VL_FLOAT | VL_F16, VS_UN, VFSQRT},
@@ -98,6 +99,10 @@ static const VecForm sveForms[] = {
     {::Op::FLe, VL_FLOAT | VL_F16, VS_REV, ZFCMGE},
     {::Op::Not, VL_INT | VL_FLOAT | VL_F16, VS_UN, ZNOT},
     {::Op::Neg, VL_INT, VS_UN, ZNEG},
+    {::Op::Clz, VL_INT, VS_UN, ZCLZ},
+    {::Op::Popcnt, VL_INT, VS_UN, ZCNT},
+    {::Op::BitRev, VL_INT, VS_UN, ZRBIT},
+    {::Op::Bswap, VL_16 | VL_32 | VL_64, VS_UN, ZREVB},
     {::Op::FNeg, VL_FLOAT | VL_F16, VS_UN, ZFNEG},
     {::Op::FAbs, VL_FLOAT | VL_F16, VS_UN, ZFABS},
     {::Op::Shl, VL_INT, VS_SHIFT, ZLSL},
@@ -124,7 +129,7 @@ static const MemOps memOpTable = {{{LDRB, LDRH, LDRW, LDRX}, {LDRSB, LDRSH, LDRS
 
 struct Sel : ISel {
   Sel(IRModule& m, IRFunc& fn, MFunc& out, u32 ext, bool abs)
-      : ISel(m, fn, out), sve(ext & EXT_SVE), sve2(ext & EXT_SVE2), fhm(ext & EXT_FHM), cssc(ext & EXT_CSSC), absTables(abs) {
+      : ISel(m, fn, out), sve(ext & EXT_SVE), sve2(ext & EXT_SVE2), fhm(ext & EXT_FHM), cssc(ext & EXT_CSSC), sha3(ext & EXT_SHA3), absTables(abs) {
     memOps = memOpTable;
     vec = sve ? sveForms : neonForms;
     nvec = sve ? countof(sveForms) : countof(neonForms);
@@ -142,16 +147,18 @@ struct Sel : ISel {
     findLoops();
   }
 
-  bool sve, sve2, fhm, cssc;  // SVE instead of NEON, SVE2, FEAT_FHM, FEAT_CSSC
-  bool absTables;             // jump tables of absolute addresses
+  bool sve, sve2, fhm, cssc, sha3;  // SVE instead of NEON, SVE2, FEAT_FHM, FEAT_CSSC, FEAT_SHA3
+  bool absTables;                   // jump tables of absolute addresses
   using Shrn = NeonShrn;
   struct StoreGrp {
     Inst* first = nullptr;
     u32 regs[4] = {};
     u32 tmp[4] = {};
   };
-  struct Bsl {
-    Inst *tv = nullptr, *ev = nullptr, *m = nullptr;
+  struct Bit3 {
+    u16 op = 0;
+    u8 imm = 0;
+    Inst *a = nullptr, *b = nullptr, *c = nullptr;
   };
   Vec<u8> vnarrow, wmul, wadd, vmulFused, vshrnSkip, vstoreGpos, vstoreGlen, vqSkip, vfhm;
   Vec<Inst*> vmlaMul, vqPair, vshrnBypass;
@@ -159,7 +166,7 @@ struct Sel : ISel {
   Vec<u8> ordered;  // by id: a load or store that is a load-acquire or store-release
   Vec<StoreGrp> vstoreGrps;
   Vec<Shrn> vshrnInfo;
-  Vec<Bsl> vbsl;
+  Vec<Bit3> vbit3;
 
   struct XtlEntry {
     u32 src, dst;
@@ -478,20 +485,151 @@ struct Sel : ISel {
           qopen.clear();
         }
       }
+    }
+  }
+  // Fuse 2/3-input bitwise trees: NEON bsl/bic (+sha3 eor3/bcax/xar/rax1) and SVE bic (SVE2 bsl*/eor3/bcax)
+  RIVR_NOINLINE void analyzeVecBit3(const Vec<u32>* epoch) {
+    auto sameEp = [&](Inst* x, Inst* y) { return !epoch || (*epoch)[x->id] == (*epoch)[y->id]; };
+    auto canSkip = [&](Inst* x, Block* b, Inst* root) {
+      return x->bb == b && realUsers(x) == 1 && !vshrnSkip[x->id] && sameEp(x, root);
+    };
+    for (Block* b : f.blocks)
       for (u32 k = b->insts.n; k-- > 0;) {
         Inst* i = b->insts[k];
-        BitMux bm;
-        if (i->dead || !isVecTy(i->ty) || vshrnSkip[i->id] || !matchBitMux(i, bm))
+        if (i->dead || !isVecTy(i->ty) || vshrnSkip[i->id] || xarOf(i))
           continue;
-        if (vshrnSkip[bm.s0->id] || vshrnSkip[bm.s1->id] || (bm.s2 && vshrnSkip[bm.s2->id]))
-          continue;
-        vbsl[i->id] = Bsl{bm.tv, bm.ev, bm.m};
-        vshrnSkip[bm.s0->id] = 1;
-        vshrnSkip[bm.s1->id] = 1;
-        if (bm.s2)
-          vshrnSkip[bm.s2->id] = 1;
+        if (sve2 && i->op == ::Op::Not) {
+          Inst* x = i->args[0];
+          if (canSkip(x, b, i)) {
+            BitMux bm;
+            if (x->op == ::Op::Select) {
+              vbit3[i->id] = Bit3{ZNBSL, 0, x->args[1], x->args[2], x->args[0]};
+              vshrnSkip[x->id] = 1;
+              continue;
+            }
+            if (matchBitMux(x, bm) && !vshrnSkip[bm.s0->id] && !vshrnSkip[bm.s1->id] &&
+                (!bm.s2 || !vshrnSkip[bm.s2->id]) && sameEp(bm.s0, i) && sameEp(bm.s1, i) &&
+                (!bm.s2 || sameEp(bm.s2, i))) {
+              vbit3[i->id] = Bit3{ZNBSL, 0, bm.tv, bm.ev, bm.m};
+              vshrnSkip[x->id] = vshrnSkip[bm.s0->id] = vshrnSkip[bm.s1->id] = 1;
+              if (bm.s2)
+                vshrnSkip[bm.s2->id] = 1;
+              continue;
+            }
+          }
+        }
+        if (sve2 && i->op == ::Op::Select) {
+          Inst *mk = i->args[0], *tv = i->args[1], *ev = i->args[2];
+          bool n1 = tv->op == ::Op::Not && tv != ev && tv != mk && canSkip(tv, b, i);
+          bool n2 = ev->op == ::Op::Not && tv != ev && ev != mk && canSkip(ev, b, i);
+          if (n1 || n2) {
+            vbit3[i->id] = Bit3{n1 && n2 ? ZNBSL : n1 ? ZBSL1N
+                                                      : ZBSL2N,
+                                0, n1 ? tv->args[0] : tv, n2 ? ev->args[0] : ev, mk};
+            if (n1)
+              vshrnSkip[tv->id] = 1;
+            if (n2)
+              vshrnSkip[ev->id] = 1;
+            continue;
+          }
+        }
+        if (!sve || sve2) {
+          BitMux bm;
+          if (matchBitMux(i, bm) && !vshrnSkip[bm.s0->id] && !vshrnSkip[bm.s1->id] &&
+              (!bm.s2 || !vshrnSkip[bm.s2->id]) && sameEp(bm.s0, i) && sameEp(bm.s1, i) &&
+              (!bm.s2 || sameEp(bm.s2, i))) {
+            vshrnSkip[bm.s0->id] = vshrnSkip[bm.s1->id] = 1;
+            if (bm.s2)
+              vshrnSkip[bm.s2->id] = 1;
+            if (!sve) {
+              vbit3[i->id] = Bit3{VBSL, 0, bm.m, bm.tv, bm.ev};
+            } else {
+              Inst *tv = bm.tv, *ev = bm.ev;
+              bool n1 = tv->op == ::Op::Not && tv != ev && tv != bm.m && canSkip(tv, b, i);
+              bool n2 = ev->op == ::Op::Not && tv != ev && ev != bm.m && canSkip(ev, b, i);
+              vbit3[i->id] = Bit3{n1 && n2 ? ZNBSL : n1 ? ZBSL1N
+                                                 : n2   ? ZBSL2N
+                                                        : ZBSL,
+                                  0, n1 ? tv->args[0] : tv, n2 ? ev->args[0] : ev, bm.m};
+              if (n1)
+                vshrnSkip[tv->id] = 1;
+              if (n2)
+                vshrnSkip[ev->id] = 1;
+            }
+            continue;
+          }
+        }
+        if (!sve && sha3 && (i->op == ::Op::RotL || i->op == ::Op::RotR) && i->ty == IT_V64 && isC(i->args[1])) {
+          Inst* x = i->args[0];
+          if (x->op == ::Op::Xor && canSkip(x, b, i)) {
+            u32 r = (u32)i->args[1]->imm & 63u;
+            if (i->op == ::Op::RotL)
+              r = (64u - r) & 63u;
+            vbit3[i->id] = Bit3{VXAR, (u8)r, x->args[0], x->args[1], nullptr};
+            vshrnSkip[x->id] = 1;
+            continue;
+          }
+        }
+        if (!sve && sha3 && i->op == ::Op::Xor && i->ty == IT_V64) {
+          bool hit = false;
+          for (u32 s = 0; s < 2 && !hit; s++) {
+            Inst *rot = i->args[s], *o = i->args[1 - s];
+            if ((rot->op == ::Op::RotL || rot->op == ::Op::RotR) && rot != o && canSkip(rot, b, i) &&
+                isC(rot->args[1]) &&
+                ((rot->op == ::Op::RotL && ((u32)rot->args[1]->imm & 63u) == 1) ||
+                 (rot->op == ::Op::RotR && ((u32)rot->args[1]->imm & 63u) == 63))) {
+              vbit3[i->id] = Bit3{VRAX1, 0, o, rot->args[0], nullptr};
+              vshrnSkip[rot->id] = 1;
+              hit = true;
+            }
+          }
+          if (hit)
+            continue;
+        }
+        if (((!sve && sha3) || sve2) && i->op == ::Op::Xor) {
+          bool hit = false;
+          for (u32 s = 0; s < 2 && !hit; s++) {
+            Inst *an = i->args[s], *o = i->args[1 - s];
+            if (an->op != ::Op::And || an == o || !canSkip(an, b, i))
+              continue;
+            for (u32 j = 0; j < 2 && !hit; j++) {
+              Inst *nt = an->args[j], *m = an->args[1 - j];
+              if (nt->op != ::Op::Not || nt == m || nt == o || vshrnSkip[nt->id] ||
+                  (sve && nt->bb == b && !sameEp(nt, i)) ||
+                  (sve && fusedEq(nt->args[0])) || (!sve && neonNotFused(nt)))
+                continue;
+              vbit3[i->id] = Bit3{sve ? ZBCAX : VBCAX, 0, o, m, nt->args[0]};
+              vshrnSkip[an->id] = 1;
+              if (canSkip(nt, b, i))
+                vshrnSkip[nt->id] = 1;
+              hit = true;
+            }
+          }
+          if (hit)
+            continue;
+          for (u32 s = 0; s < 2 && !hit; s++) {
+            Inst *x = i->args[s], *o = i->args[1 - s];
+            if (x->op == ::Op::Xor && x != o && canSkip(x, b, i)) {
+              vbit3[i->id] = Bit3{sve ? ZEOR3 : VEOR3, 0, o, x->args[0], x->args[1]};
+              vshrnSkip[x->id] = 1;
+              hit = true;
+            }
+          }
+          if (hit)
+            continue;
+        }
+        if (i->op == ::Op::And) {
+          for (u32 s = 0; s < 2; s++) {
+            Inst *nt = i->args[s], *o = i->args[1 - s];
+            if (nt->op == ::Op::Not && nt != o && canSkip(nt, b, i) &&
+                !(sve && fusedEq(nt->args[0])) && !(!sve && neonNotFused(nt))) {
+              vbit3[i->id] = Bit3{sve ? ZBIC : VBIC, 0, o, nt->args[0], nullptr};
+              vshrnSkip[nt->id] = 1;
+              break;
+            }
+          }
+        }
       }
-    }
   }
   RIVR_NOINLINE void analyzeNeon() {
     for (Vec<u8>* a : {&vnarrow, &wmul, &wadd, &vmulFused, &vshrnSkip, &vstoreGpos, &vstoreGlen, &vqSkip, &vfhm})
@@ -501,15 +639,18 @@ struct Sel : ISel {
     vqPair.resize(f.nextId);
     vshrnBypass.resize(f.nextId);
     vshrnInfo.resize(f.nextId);
-    vbsl.resize(f.nextId);
+    vbit3.resize(f.nextId);
     analyzeNeonShrn();
     analyzeNeonWide();
     analyzeNeonFhm();
     analyzeNeonMem();
+    analyzeVecBit3(nullptr);
   }
   RIVR_NOINLINE void analyzeSve() {
     vmulFused.resize(f.nextId);
+    vshrnSkip.resize(f.nextId);
     vmlaMul.resize(f.nextId);
+    vbit3.resize(f.nextId);
     Vec<u32> epoch;
     epoch.resize(f.nextId);
     for (Block* b : f.blocks) {
@@ -536,6 +677,7 @@ struct Sel : ISel {
         }
       }
     }
+    analyzeVecBit3(&epoch);
   }
   // fmsub, fnmadd, fnmsub; NEON fmls, SVE fmls, fnmla, fnmls
   u32 fmaNegs(u8 ty) override { return isVecTy(ty) && !sve ? 1 : 3; }
@@ -2212,7 +2354,7 @@ struct Sel : ISel {
       bindVec(i, reg(vshrnBypass[i->id]));
       return;
     }
-    if ((!sve && vshrnSkip.n && vshrnSkip[i->id]) || (vmulFused.n && vmulFused[i->id]))
+    if ((vshrnSkip.n && vshrnSkip[i->id]) || (vmulFused.n && vmulFused[i->id]))
       return;
     if (!sve)
       if (Inst* sh = neonSra(i, vshrnSkip)) {
@@ -2222,11 +2364,26 @@ struct Sel : ISel {
         }
         return;
       }
-    if (!sve && vbsl.n && vbsl[i->id].m) {
-      const Bsl& bs = vbsl[i->id];
-      u32 rm = reg(bs.m), rtv = reg(bs.tv), rev = reg(bs.ev);
-      vmove(v(i), rm);
-      putR3(VBSL, v(i), v(i), rtv, rev);
+    if (vbit3.n && vbit3[i->id].op) {
+      const Bit3& b3 = vbit3[i->id];
+      u32 ra = reg(b3.a), rb = reg(b3.b);
+      if (!b3.c) {
+        if (b3.op == VXAR)
+          putRI(VXAR, v(i), ra, rb, b3.imm);
+        else
+          putR(b3.op, v(i), ra, rb);
+      } else {
+        u32 rc = reg(b3.c);
+        if (b3.op == VEOR3 || b3.op == VBCAX) {
+          putR3(b3.op, v(i), ra, rb, rc);
+        } else if (b3.op == VBSL) {
+          vmove(v(i), ra);
+          putR3(VBSL, v(i), v(i), rb, rc);
+        } else {
+          vmove(v(i), ra);
+          putR3(b3.op, v(i), v(i), rc, rb);
+        }
+      }
       return;
     }
     if (!sve && wmul.n && i->op == ::Op::Mul && wmul[i->id]) {
@@ -2542,6 +2699,84 @@ struct Sel : ISel {
                                                 : VREV64,
            v(i), reg(a), 0);
       break;
+    case ::Op::Popcnt: {
+      u32 cur = sz == 0 ? v(i) : newV(RC_VEC);
+      putI(VCNTQ, cur, reg(a), 0);
+      for (u32 k = 0; k < sz; k++) {
+        u32 d = k + 1 == sz ? v(i) : newV(RC_VEC);
+        putI(VUADDLP, d, cur, k);
+        cur = d;
+      }
+      break;
+    }
+    case ::Op::BitRev: {
+      static const u16 rev[] = {0, VREV16, VREV32, VREV64};
+      if (!sz) {
+        putI(VRBIT, v(i), reg(a), 0);
+      } else {
+        u32 t = newV(RC_VEC);
+        putI(VRBIT, t, reg(a), 0);
+        putI(rev[sz], v(i), t, 0);
+      }
+      break;
+    }
+    case ::Op::Clz: {
+      // 64-bit NEON clz: clz.4s gives (clz32(hi) << 32) | clz32(lo); bit 5 of clz32(hi) is 1 iff hi == 0
+      u32 c = newV(RC_VEC), hi = newV(RC_VEC), m1 = newV(RC_VEC), m2 = newV(RC_VEC), m3 = newV(RC_VEC), lo = newV(RC_VEC);
+      putI(VCLZ, c, reg(a), 2);
+      putI(VUSHR, hi, c, 32).aux = 64;
+      putI(VSHL, m1, c, 26).aux = 64;
+      putI(VSSHR, m2, m1, 63).aux = 64;
+      putI(VUSHR, m3, m2, 32).aux = 64;
+      putR(VAND, lo, c, m3);
+      putVm(VADD, v(i), hi, lo, 3);
+      break;
+    }
+    case ::Op::Ctz: {
+      u32 ra = reg(a);
+      if (sve) {
+        u32 t = newV(RC_VEC);
+        putI(ZRBIT, t, ra, sz);
+        putI(ZCLZ, v(i), t, sz);
+        break;
+      }
+      if (sz == 3) {
+        // ctz64(x) = popcnt64((x - 1) & ~x)
+        u32 m1 = newV(RC_VEC), xm1 = newV(RC_VEC), mask = newV(RC_VEC), c1 = newV(RC_VEC), c2 = newV(RC_VEC), c3 = newV(RC_VEC);
+        putVm(VCMEQ, m1, ra, ra, 3);
+        putVm(VADD, xm1, ra, m1, 3);
+        putR(VBIC, mask, xm1, ra);
+        putI(VCNTQ, c1, mask, 0);
+        putI(VUADDLP, c2, c1, 0);
+        putI(VUADDLP, c3, c2, 1);
+        putI(VUADDLP, v(i), c3, 2);
+        break;
+      }
+      u32 r = newV(RC_VEC);
+      putI(VRBIT, r, ra, 0);
+      if (sz) {
+        u32 s = newV(RC_VEC);
+        putI(sz == 1 ? VREV16 : VREV32, s, r, 0);
+        r = s;
+      }
+      putI(VCLZ, v(i), r, sz);
+      break;
+    }
+    case ::Op::Clmul:
+    case ::Op::ClmulH: {
+      u32 ra = reg(a), rb = reg(b), lo = newV(RC_VEC), hi = newV(RC_VEC);
+      bool high = i->op == ::Op::ClmulH;
+      if (sve) {
+        putR(ZPMULLB, lo, ra, rb);
+        putR(ZPMULLT, hi, ra, rb);
+        putVm(high ? ZTRN2 : ZTRN1, v(i), lo, hi, 3);
+      } else {
+        putR(VPMULL, lo, ra, rb);
+        putR(VPMULL2, hi, ra, rb);
+        putVm(high ? VUZP2 : VUZP1, v(i), lo, hi, 3);
+      }
+      break;
+    }
     case ::Op::VReverse:
     case ::Op::VSwap: {
       u32 ra = reg(a);
@@ -2595,12 +2830,14 @@ struct Sel : ISel {
       if (!sve) {
         vmove(v(i), rm);
         putR3(VBSL, v(i), v(i), rtv, rev);
+      } else if (sve2) {
+        vmove(v(i), rtv);
+        putR3(ZBSL, v(i), v(i), rm, rev);
       } else {
-        u32 t1 = newV(RC_VEC), t2 = newV(RC_VEC), nm = newV(RC_VEC);
-        putVm(ZAND, t1, rtv, rm, 0);
-        putI(ZNOT, nm, rm, 0);
-        putVm(ZAND, t2, rev, nm, 0);
-        putVm(ZORR, v(i), t1, t2, 0);
+        u32 t1 = newV(RC_VEC), t2 = newV(RC_VEC);
+        putR(ZAND, t1, rtv, rm);
+        putR(ZBIC, t2, rev, rm);
+        putR(ZORR, v(i), t1, t2);
       }
       break;
     }

@@ -1,0 +1,177 @@
+// Copyright (C) 2026 René Rebe <rene@exactco.de>
+// SPDX-License-Identifier: GPL-2.0-only
+// exit: 0
+// modes: cpu ext
+// AltiVec/VSX VReverse and VZip (interleave and even/odd unzip) across lane widths
+// ir-target: ppc64
+// ir-flags: --cpu power8
+// ir: :v8 = vreverse
+// ir: :v16 = vreverse
+// ir: :v32 = vreverse
+// ir: :v64 = vreverse
+// ir: :v8 = vzip
+// ir: :v16 = vzip
+// ir: :v32 = vzip
+// ir: :v64 = vzip
+// asm: vmrghb
+// asm: vmrglb
+// asm: vmrghh
+// asm: vmrglh
+// asm: vmrghw
+// asm: vmrglw
+// asm: vpkuhum
+// asm: vpkuwum
+// asm: vpkudum
+
+pub fn rev8(*u8 d, *u8 s, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        d[i] = s[n - 1 - i] ^ 1;
+}
+
+pub fn rev16(*u16 d, *u16 s, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        d[i] = s[n - 1 - i] + 2;
+}
+
+pub fn rev32(*u32 d, *u32 s, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        d[i] = s[n - 1 - i] + 3;
+}
+
+pub fn rev64(*u64 d, *u64 s, isize n) {
+    for (isize i = 0; i < n; i += 1)
+        d[i] = s[n - 1 - i] + 4;
+}
+
+pub fn zip8(*u8 d, *u8 a, *u8 b, isize n) {
+    for (isize i = 0; i < n; i += 1) {
+        d[2 * i] = a[i] + 1;
+        d[2 * i + 1] = b[i] + 2;
+    }
+}
+
+pub fn unzip8(*u8 a, *u8 b, *u8 s, isize n) {
+    for (isize i = 0; i < n; i += 1) {
+        a[i] = s[2 * i] + 1;
+        b[i] = s[2 * i + 1] + 2;
+    }
+}
+
+pub fn zip16(*u16 d, *u16 a, *u16 b, isize n) {
+    for (isize i = 0; i < n; i += 1) {
+        d[2 * i] = a[i] + 1;
+        d[2 * i + 1] = b[i] + 2;
+    }
+}
+
+pub fn unzip16(*u16 a, *u16 b, *u16 s, isize n) {
+    for (isize i = 0; i < n; i += 1) {
+        a[i] = s[2 * i] + 1;
+        b[i] = s[2 * i + 1] + 2;
+    }
+}
+
+pub fn zip32(*u32 d, *u32 a, *u32 b, isize n) {
+    for (isize i = 0; i < n; i += 1) {
+        d[2 * i] = a[i] + 1;
+        d[2 * i + 1] = b[i] + 2;
+    }
+}
+
+pub fn unzip32(*u32 a, *u32 b, *u32 s, isize n) {
+    for (isize i = 0; i < n; i += 1) {
+        a[i] = s[2 * i] + 1;
+        b[i] = s[2 * i + 1] + 2;
+    }
+}
+
+pub fn zip64(*u64 d, *u64 a, *u64 b, isize n) {
+    for (isize i = 0; i < n; i += 1) {
+        d[2 * i] = a[i] + 1;
+        d[2 * i + 1] = b[i] + 2;
+    }
+}
+
+pub fn unzip64(*u64 a, *u64 b, *u64 s, isize n) {
+    for (isize i = 0; i < n; i += 1) {
+        a[i] = s[2 * i] + 1;
+        b[i] = s[2 * i + 1] + 2;
+    }
+}
+
+fn isize main() {
+    const isize N = 35;
+    [N]u8 a8, b8, o8;
+    [2 * N]u8 p8;
+    [N]u16 a16, b16, o16;
+    [2 * N]u16 p16;
+    [N]u32 a32, b32, o32;
+    [2 * N]u32 p32;
+    [N]u64 a64, b64, o64;
+    [2 * N]u64 p64;
+
+    for (isize i = 0; i < N; i += 1) {
+        a8[i] = (i * 7 + 3) as u8;
+        b8[i] = (i * 11 + 5) as u8;
+        a16[i] = (i * 257 + 13) as u16;
+        b16[i] = (i * 521 + 29) as u16;
+        a32[i] = (i * 65537 + 101) as u32;
+        b32[i] = (i * 131071 + 211) as u32;
+        a64[i] = (i as u64) * 0x0102030405060708 + 17;
+        b64[i] = (i as u64) * 0x1112131415161718 + 31;
+    }
+
+    fn (*u8, *u8, isize) fr8 = rev8;
+    fn (*u16, *u16, isize) fr16 = rev16;
+    fn (*u32, *u32, isize) fr32 = rev32;
+    fn (*u64, *u64, isize) fr64 = rev64;
+    fr8(&o8[0], &a8[0], N);
+    fr16(&o16[0], &a16[0], N);
+    fr32(&o32[0], &a32[0], N);
+    fr64(&o64[0], &a64[0], N);
+    for (isize i = 0; i < N; i += 1) {
+        if (o8[i] != (a8[N - 1 - i] ^ 1))
+            return 1;
+        if (o16[i] != a16[N - 1 - i] + 2)
+            return 2;
+        if (o32[i] != a32[N - 1 - i] + 3)
+            return 3;
+        if (o64[i] != a64[N - 1 - i] + 4)
+            return 4;
+    }
+
+    fn (*u8, *u8, *u8, isize) fz8 = zip8, fu8 = unzip8;
+    fn (*u16, *u16, *u16, isize) fz16 = zip16, fu16 = unzip16;
+    fn (*u32, *u32, *u32, isize) fz32 = zip32, fu32 = unzip32;
+    fn (*u64, *u64, *u64, isize) fz64 = zip64, fu64 = unzip64;
+    fz8(&p8[0], &a8[0], &b8[0], N);
+    fz16(&p16[0], &a16[0], &b16[0], N);
+    fz32(&p32[0], &a32[0], &b32[0], N);
+    fz64(&p64[0], &a64[0], &b64[0], N);
+    for (isize i = 0; i < N; i += 1) {
+        if (p8[2 * i] != a8[i] + 1 || p8[2 * i + 1] != b8[i] + 2)
+            return 5;
+        if (p16[2 * i] != a16[i] + 1 || p16[2 * i + 1] != b16[i] + 2)
+            return 6;
+        if (p32[2 * i] != a32[i] + 1 || p32[2 * i + 1] != b32[i] + 2)
+            return 7;
+        if (p64[2 * i] != a64[i] + 1 || p64[2 * i + 1] != b64[i] + 2)
+            return 8;
+    }
+
+    fu8(&o8[0], &b8[0], &p8[0], N);
+    fu16(&o16[0], &b16[0], &p16[0], N);
+    fu32(&o32[0], &b32[0], &p32[0], N);
+    fu64(&o64[0], &b64[0], &p64[0], N);
+    for (isize i = 0; i < N; i += 1) {
+        if (o8[i] != p8[2 * i] + 1 || b8[i] != p8[2 * i + 1] + 2)
+            return 9;
+        if (o16[i] != p16[2 * i] + 1 || b16[i] != p16[2 * i + 1] + 2)
+            return 10;
+        if (o32[i] != p32[2 * i] + 1 || b32[i] != p32[2 * i + 1] + 2)
+            return 11;
+        if (o64[i] != p64[2 * i] + 1 || b64[i] != p64[2 * i + 1] + 2)
+            return 12;
+    }
+    0
+}
