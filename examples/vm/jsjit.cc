@@ -92461,8 +92461,9 @@ const T = {
   evals: () => { const f = () => eval("1 + f()"); return f(); },
   fnCtor: () => { globalThis.ff = new Function("return 1 + ff()"); return ff(); },
   stackProp: () => { Error.prepareStackTrace = (e, s) => { return String(new Error("x").stack); }; try { return typeof new Error("y").stack; } finally { delete Error.prepareStackTrace; } },
-  // One of them has the error. They are kept without a call, which could have no stack any more
-  thenable: () => { let all = null; const o = { get then() { all = { p: Promise.resolve(o), all }; return all.p; } }; all = { p: Promise.resolve(o), all }; for (let a = all; a; a = a.all) a.p.catch(() => 0); return 1; },
+  // One of them has the error. They are kept without a call, which could have no stack any more; catch() alone would pass on `o`,
+  // whose getter then goes to the end of the stack again
+  thenable: () => { let all = null; const o = { get then() { all = { p: Promise.resolve(o), all }; return all.p; } }; all = { p: Promise.resolve(o), all }; for (let a = all; a; a = a.all) a.p.then(() => 0, () => 0); return 1; },
   async: () => { const f = async () => 1 + await f(); f().catch(() => 0); return 1; },
   ropes: () => { let s = "x".repeat(50); for (let i = 0; i < N; i++) s = i & 1 ? s + "ab".repeat(20) : "cd".repeat(20) + s; return s.charCodeAt(77) && s.length; },
   gcDeep: () => { let o = mk(N * 5, p => ({ p, a: [p] })); for (let i = 0; i < 2e5; i++) o = { o }; return typeof o; },
