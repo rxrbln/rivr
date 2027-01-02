@@ -40041,7 +40041,8 @@ static constexpr int
     T_ESC_KW = 210,  // a keyword with an escape in it: only good as the name of a property
     T_BAD = 211, T_DEBUGGER = 212;
 
-struct Lexer {
+// Where the lexer is, to go back to
+struct LexState {
   std::string_view src;
   size_t pos = 0, tokStart = 0, prevEnd = 0, lineStart = 0, prevLineStart = 0;
   u32 line = 1, tokLine = 1, tokCol = 1, prevLine = 1;
@@ -40049,8 +40050,23 @@ struct Lexer {
   bool hadNewline = false, allowRegex = true;
   bool legacy = false;     // the token has an octal number or escape that strict code must not have
   bool badEscape = false;  // in the last part of a template
-  std::string text, rawText, flagsStr;
+  bool module = false;     // without HTML-like comments, and `await` is no name
+  std::string_view text, rawText, flagsStr;  // parts of `src`, or of Lexer::cooked
   double num = 0.0;
+};
+struct Lexer : LexState {
+  std::deque<std::string> cooked;  // tokens that are not written as they read
+  std::string buf, rawBuf;
+
+  Lexer(const Lexer&) = delete;
+  Lexer& operator=(const LexState& s) {
+    static_cast<LexState&>(*this) = s;
+    return *this;
+  }
+  std::string_view keep(const std::string& s, size_t from) {
+    const std::string_view here = src.substr(from, s.size());
+    return here == s ? here : std::string_view(cooked.emplace_back(s));
+  }
 
   bool isLineTermAt(size_t i) const {
     if (i >= src.size())
@@ -40061,16 +40077,23 @@ struct Lexer {
     return (unsigned char)c == 0xe2 && i + 2 < src.size() && (unsigned char)src[i + 1] == 0x80 &&
            ((unsigned char)src[i + 2] == 0xa8 || (unsigned char)src[i + 2] == 0xa9);
   }
-  bool module = false;  // without HTML-like comments, and `await` is no name
-
-  explicit Lexer(std::string_view s, bool isModule = false) : src(s), module(isModule) {
+  explicit Lexer(std::string_view s, bool isModule = false) {
+    src = s;
+    module = isModule;
     if (src.size() >= 2 && src[0] == '#' && src[1] == '!')
       while (pos < src.size() && !isLineTermAt(pos))
         pos++;
     next();
   }
   // Starts within a source
-  Lexer(std::string_view s, size_t pos_, u32 line_, size_t lineStart_, bool isModule) : src(s), pos(pos_), lineStart(lineStart_), line(line_), module(isModule) { next(); }
+  Lexer(std::string_view s, size_t pos_, u32 line_, size_t lineStart_, bool isModule) {
+    src = s;
+    pos = pos_;
+    line = line_;
+    lineStart = lineStart_;
+    module = isModule;
+    next();
+  }
   static bool canStartRegexAfter(int k) {
     return !(k == T_ID || k == T_PRIV_ID || k == T_NUM || k == T_BIGINT || k == T_STR || k == T_REGEX ||
              k == T_TRUE || k == T_FALSE || k == T_NULL || k == T_UNDEF || k == T_THIS ||
@@ -40080,21 +40103,23 @@ struct Lexer {
     if (cp <= 0x10ffff)
       utf8::append(out, cp);
   }
-  int peekPast() const {
-    Lexer l = *this;
-    return l.next();
+  int peekPast() {
+    const LexState here = *this;
+    const int k = next();
+    *this = here;
+    return k;
   }
   char peek(size_t o = 0) const { return pos + o < src.size() ? src[pos + o] : '\0'; }
   static bool idChar(u32 c, bool first) {
     return c < 128 ? (first ? id0Ascii((u8)c) : id1Ascii((u8)c))
                    : utf8::has(c, first ? utf8::Property::ID_Start : utf8::Property::ID_Continue) || (!first && (c == 0x200c || c == 0x200d));
   }
-  // The characters of an identifier from here on go to `text`, which has `skip` bytes that do not belong to it
+  // The characters of an identifier from here on go to `buf`, which has `skip` bytes that do not belong to it
   int readIdent(size_t skip, int kw) {
     bool esc = false;
     while (pos < src.size()) {
       const u8 *p = (const u8*)src.data() + pos, *end = (const u8*)src.data() + src.size();
-      const bool first = text.size() == skip;
+      const bool first = buf.size() == skip;
       if (*p == '\\') {
         std::string ch;
         pos++;
@@ -40103,21 +40128,21 @@ struct Lexer {
         size_t next = 0;
         if (ch.empty() || !idChar(vmTakeChar(ch, next), first) || next != ch.size())
           return T_BAD;
-        text += ch;
+        buf += ch;
         esc = true;
         continue;
       }
       const u8* q = p;
       if (!idChar(reTakeChar(q, end), first))
         break;
-      text.append((const char*)p, (const char*)q);
+      buf.append((const char*)p, (const char*)q);
       pos += (size_t)(q - p);
     }
-    if (text.size() == skip)
+    if (buf.size() == skip)
       return T_BAD;
     if (kw != T_ID)
       return kw;
-    const int k = matchKeyword(text.data(), text.size());
+    const int k = matchKeyword(buf.data(), buf.size());
     return !esc ? k : k == T_ID || k == T_LET || k == T_OF || k == T_UNDEF ? T_ID
                                                                            : T_ESC_KW;
   }
@@ -40213,7 +40238,7 @@ struct Lexer {
     return ok;
   }
   void templateEscape() {
-    badEscape |= !readEscape(text, &rawText) || legacy;
+    badEscape |= !readEscape(buf, &rawBuf) || legacy;
     legacy = false;
   }
 
@@ -40247,16 +40272,17 @@ struct Lexer {
     if (const int base = x == 'x' ? 16 : x == 'o' ? 8
                                      : x == 'b'   ? 2
                                                   : 0) {
-      text.assign({'0', x});
+      const size_t s = pos;
+      buf.assign({'0', x});
       pos += 2;
-      if (!digits(base, text) || text.size() == 2)
+      if (!digits(base, buf) || buf.size() == 2)
         return T_BAD;
       if (peek() == 'n') {
         pos++;
+        text = keep(buf, s);
         return numberEnd(T_BIGINT);
       }
-      num = strToNum(text);
-      text.clear();
+      num = strToNum(buf);
       return numberEnd(T_NUM);
     }
     // Up to 15 digits are exact in a double
@@ -40277,12 +40303,13 @@ struct Lexer {
       return T_NUM;
     }
     pos = s;
-    std::string clean;
+    std::string& clean = buf;
+    clean.clear();
     if (!digits(10, clean) || (c == '0' && src.substr(s + 1, 1) == "_") || (legacy && pos - s != clean.size()))
       return T_BAD;
     if (peek() == 'n' && !legacy) {
       pos++;
-      text = std::move(clean);
+      text = keep(clean, s);
       return numberEnd(T_BIGINT);
     }
     if (peek() == '.') {
@@ -40302,41 +40329,40 @@ struct Lexer {
     return numberEnd(T_NUM);
   }
 
-  int scanTemplateTail() {
-    hadNewline = legacy = badEscape = false;
-    text.clear();
-    rawText.clear();
-    while (pos < src.size()) {
-      char c = src[pos];
+  // A part of a template from here on
+  int scanTemplate(int atEnd, int atHole) {
+    const size_t from = pos;
+    buf.clear();
+    rawBuf.clear();
+    int k = T_BAD;
+    while (pos < src.size() && k == T_BAD) {
+      const char c = src[pos++];
       if (c == '`') {
+        k = atEnd;
+      } else if (c == '$' && peek() == '{') {
         pos++;
-        allowRegex = false;
-        return kind = T_TPL_TAIL;
-      }
-      if (c == '$' && peek(1) == '{') {
-        pos += 2;
-        allowRegex = true;
-        return kind = T_TPL_MID;
-      }
-      if (c == '\\') {
-        pos++;
+        k = atHole;
+      } else if (c == '\\') {
         templateEscape();
-      } else if (c == '\r') {
-        pos++;
-        if (pos < src.size() && src[pos] == '\n')
-          pos++;
-        nextLine();
-        text.push_back('\n');
-        rawText.push_back('\n');
       } else {
-        text.push_back(c);
-        rawText.push_back(c);
-        pos++;
-        if (c == '\n')
+        if (c == '\r' && peek() == '\n')
+          pos++;
+        buf.push_back(c == '\r' ? '\n' : c);
+        rawBuf.push_back(c == '\r' ? '\n' : c);
+        if (c == '\r' || c == '\n')
           nextLine();
       }
     }
-    return kind = T_BAD;
+    text = keep(buf, from);
+    rawText = keep(rawBuf, from);
+    return k;
+  }
+  int scanTemplateTail() {
+    hadNewline = legacy = badEscape = false;
+    kind = scanTemplate(T_TPL_TAIL, T_TPL_MID);
+    if (kind != T_BAD)
+      allowRegex = kind == T_TPL_MID;
+    return kind;
   }
 
   static inline bool id0Ascii(unsigned char uc) {
@@ -40525,9 +40551,7 @@ struct Lexer {
     tokStart = pos;
     tokLine = line;
     tokCol = (u32)(pos - lineStart + 1);
-    text.clear();
-    rawText.clear();
-    flagsStr.clear();
+    text = rawText = flagsStr = {};
     legacy = badEscape = false;
     auto finish = [&](int k) {
       // Property names after `.` or `?.` (including keywords like `obj.default / 60`)
@@ -40545,12 +40569,13 @@ struct Lexer {
       while (pos < sz && id1Ascii((unsigned char)data[pos]))
         pos++;
       if (pos >= sz || (data[pos] != '\\' && (unsigned char)data[pos] < 0x80)) {
-        size_t len = pos - s;
-        text.assign(data + s, len);
-        return finish(matchKeyword(data + s, len));
+        text = src.substr(s, pos - s);
+        return finish(matchKeyword(data + s, pos - s));
       }
-      text.assign(data + s, pos - s);
-      return finish(readIdent(0, T_ID));
+      buf.assign(data + s, pos - s);
+      const int k = readIdent(0, T_ID);
+      text = keep(buf, s);
+      return finish(k);
     }
     if (c == '/' && allowRegex && peek(1) != '/' && peek(1) != '*') {
       pos++;
@@ -40559,8 +40584,7 @@ struct Lexer {
       while (pos < sz && !isLineTermAt(pos)) {
         char ch = data[pos++];
         if (ch == '\\' && pos < sz && !isLineTermAt(pos)) {
-          text.push_back(ch);
-          text.push_back(data[pos++]);
+          pos++;
           continue;
         }
         if (ch == '[')
@@ -40571,21 +40595,27 @@ struct Lexer {
           closed = true;
           break;
         }
-        text.push_back(ch);
       }
       if (!closed)
         return finish(T_BAD);
+      text = src.substr(tokStart + 1, pos - tokStart - 2);
+      const size_t flags = pos;
       while (pos < sz && ((data[pos] >= 'a' && data[pos] <= 'z') || (data[pos] >= 'A' && data[pos] <= 'Z')))
-        flagsStr.push_back(data[pos++]);
+        pos++;
+      flagsStr = src.substr(flags, pos - flags);
       return finish(T_REGEX);
     }
     if (c == '#' && (id0Ascii((u8)peek(1)) || peek(1) == '\\' || (u8)peek(1) > 127)) {
       pos++;
-      text = '#';
-      return finish(readIdent(1, T_PRIV_ID));
+      buf = '#';
+      const int k = readIdent(1, T_PRIV_ID);
+      text = keep(buf, tokStart);
+      return finish(k);
     }
     if (c == '\\' || (u8)c > 127) {
+      buf.clear();
       const int k = readIdent(0, T_ID);
+      text = keep(buf, tokStart);
       pos = std::max(pos, tokStart + 1);
       return finish(k);
     }
@@ -40596,22 +40626,25 @@ struct Lexer {
     if (c == '"' || c == '\'') {
       char q = data[pos++];
       size_t seg = pos;
-      bool bad = false;
+      bool bad = false, escaped = false;
       while (pos < sz && data[pos] != q) {
         if (data[pos] == '\n' || data[pos] == '\r')
           return finish(T_BAD);
         if (data[pos] == '\\') {
-          if (pos > seg)
-            text.append(data + seg, pos - seg);
+          if (!escaped)
+            buf.clear();
+          escaped = true;
+          buf.append(data + seg, pos - seg);
           pos++;
-          bad |= !readEscape(text);
+          bad |= !readEscape(buf);
           seg = pos;
         } else {
           pos++;
         }
       }
-      if (pos > seg)
-        text.append(data + seg, pos - seg);
+      if (escaped)
+        buf.append(data + seg, pos - seg);
+      text = escaped ? std::string_view(cooked.emplace_back(buf)) : src.substr(seg, pos - seg);
       if (pos >= sz)
         return finish(T_BAD);
       pos++;
@@ -40619,35 +40652,7 @@ struct Lexer {
     }
     if (c == '`') {
       pos++;
-      while (pos < src.size()) {
-        char ch = src[pos];
-        if (ch == '`') {
-          pos++;
-          return finish(T_TPL_FULL);
-        }
-        if (ch == '$' && peek(1) == '{') {
-          pos += 2;
-          return finish(T_TPL_HEAD);
-        }
-        if (ch == '\\') {
-          pos++;
-          templateEscape();
-        } else if (ch == '\r') {
-          pos++;
-          if (pos < src.size() && src[pos] == '\n')
-            pos++;
-          nextLine();
-          text.push_back('\n');
-          rawText.push_back('\n');
-        } else {
-          text.push_back(ch);
-          rawText.push_back(ch);
-          pos++;
-          if (ch == '\n')
-            nextLine();
-        }
-      }
-      return finish(T_BAD);
+      return finish(scanTemplate(T_TPL_FULL, T_TPL_HEAD));
     }
     if (c == '.' && peek(1) == '.' && peek(2) == '.') {
       pos += 3;
@@ -41652,7 +41657,7 @@ struct Parser {
         continue;
       bool isStatic = false;
       if (lex.kind == T_ID && lex.text == "static") {
-        OnFrame<Lexer> save(rt, lex);
+        const LexState save = lex;
         lex.next();
         if (lex.kind == '{') {
           const ClassCode code(*this, true);
@@ -41668,7 +41673,7 @@ struct Parser {
       size_t mStart = lex.tokStart;
       bool mAsync = false;
       if (lex.kind == T_ID && lex.text == "async") {
-        OnFrame<Lexer> save(rt, lex);
+        const LexState save = lex;
         lex.next();
         if (!lex.hadNewline && lex.kind != '(' && lex.kind != '=' && lex.kind != ';' && lex.kind != '}')
           mAsync = true;
@@ -41678,7 +41683,7 @@ struct Parser {
       bool mGen = match('*');
       u8 accKind = 0;
       if (!mAsync && !mGen && lex.kind == T_ID && (lex.text == "get" || lex.text == "set")) {
-        OnFrame<Lexer> save(rt, lex);
+        const LexState save = lex;
         u8 ak = lex.text == "get" ? 1 : 2;
         lex.next();
         if (lex.kind != '(' && lex.kind != '=' && lex.kind != ';' && lex.kind != '}')
@@ -41855,7 +41860,7 @@ struct Parser {
       for (const auto& a : from.attributes)
         if (a.first == key)
           err("Import attributes has a duplicate key");
-      from.attributes.push_back({std::move(key), lex.text});
+      from.attributes.push_back({std::move(key), std::string(lex.text)});
       lex.next();
       if (!match(','))
         break;
@@ -41870,7 +41875,7 @@ struct Parser {
   std::string importLocal() {
     if (lex.kind != T_ID && lex.kind != T_OF && lex.kind != T_UNDEF)
       err("unexpected token");
-    std::string name = lex.text;
+    std::string name(lex.text);
     lex.next();
     return name;
   }
@@ -41905,7 +41910,7 @@ struct Parser {
     Ast* n = mk(AstKind::Import);
     if (lex.kind != T_STR) {
       if (lex.kind == T_ID && (lex.text == "defer" || lex.text == "source")) {
-        OnFrame<Lexer> sv(rt, lex);
+        const LexState sv = lex;
         lex.next();
         if (lex.kind != '*' && (lex.kind != T_ID || lex.text == "from"))
           lex = sv;
@@ -41931,7 +41936,7 @@ struct Parser {
       n->flag = true;   // default export
       n->flag2 = true;  // of a declaration
       size_t fStart = lex.tokStart;
-      OnFrame<Lexer> save(rt, lex);
+      const LexState save = lex;
       if (match(T_FN))
         n->a = parseFunc(false, false, fStart);
       else if (match(T_CLASS))
@@ -41992,7 +41997,7 @@ struct Parser {
       return n;
     }
     if (lex.kind == T_ID && lex.text == "async") {
-      OnFrame<Lexer> save(rt, lex);
+      const LexState save = lex;
       lex.next();
       if (!lex.hadNewline && match(T_FN)) {
         n->a = parseFunc(true, true, fStart);
@@ -42013,7 +42018,7 @@ struct Parser {
                    Label };  // where a function can stand without a block in sloppy code
   Ast* parseSubStmt(Sub where = Sub::Loop) {
     if (lex.kind == T_LET) {
-      const OnFrame<Lexer> save(rt, lex);
+      const LexState save = lex;
       if (lex.next() == '[')
         fail("Lexical declaration cannot appear in a single-statement context");
       lex = save;
@@ -42063,7 +42068,7 @@ struct Parser {
     if (match(';'))
       return mk(AstKind::Block);
     if (lex.kind == T_IMPORT) {
-      OnFrame<Lexer> save(rt, lex);
+      const LexState save = lex;
       lex.next();
       if (lex.kind != '(' && lex.kind != '.') {
         if (!top || inEval)
@@ -42081,7 +42086,7 @@ struct Parser {
     if (lex.kind == T_CONST || lex.kind == T_VAR)
       return parseVarDecl(true);
     if (lex.kind == T_LET) {
-      OnFrame<Lexer> save(rt, lex);
+      const LexState save = lex;
       lex.next();
       const bool isDecl = (inList || !lex.hadNewline) && (lex.kind == T_ID || lex.kind == T_LET || lex.kind == '[' || lex.kind == '{');
       lex = save;
@@ -42096,14 +42101,14 @@ struct Parser {
       return mk(AstKind::Block);
     }
     if (lex.kind == T_ID && lex.text == "using") {
-      OnFrame<Lexer> save(rt, lex);
+      const LexState save = lex;
       lex.next();
       if (!lex.hadNewline && lex.kind == T_ID && !(top && inEval))
         return parseVarDecl(true, T_USING);
       lex = save;
     }
     if (allowAwait() && lex.kind == T_ID && lex.text == "await") {
-      OnFrame<Lexer> save(rt, lex);
+      const LexState save = lex;
       lex.next();
       if (!lex.hadNewline && lex.kind == T_ID && lex.text == "using") {
         lex.next();
@@ -42118,7 +42123,7 @@ struct Parser {
       return parseFunc(true, false, st);
     }
     if (lex.kind == T_ID && lex.text == "async") {
-      OnFrame<Lexer> save(rt, lex);
+      const LexState save = lex;
       size_t st = lex.tokStart;
       lex.next();
       if (!lex.hadNewline && match(T_FN))
@@ -42168,7 +42173,7 @@ struct Parser {
       return n;
     }
     if (lex.kind == T_ID && lex.text == "with") {
-      OnFrame<Lexer> save(rt, lex);
+      const LexState save = lex;
       lex.next();
       if (match('(')) {
         if (strict)
@@ -42182,8 +42187,8 @@ struct Parser {
       lex = save;
     }
     if (lex.kind == T_ID || lex.kind == T_LET) {
-      OnFrame<Lexer> save(rt, lex);
-      std::string lbl = lex.text;
+      const LexState save = lex;
+      std::string lbl(lex.text);
       lex.next();
       if (match(':')) {
         Ast* n = mk(AstKind::Labeled);
@@ -42250,7 +42255,7 @@ struct Parser {
       expect('(');
       // Detect for..of / for..in (including destructuring patterns and using / await using!)
       int usingDecl = 0;
-      OnFrame<Lexer> forSave(rt, lex);
+      const LexState forSave = lex;
       if (lex.kind == T_ID && lex.text == "using") {
         lex.next();
         if (!lex.hadNewline && lex.kind == T_ID)
@@ -42268,8 +42273,8 @@ struct Parser {
           lex = forSave;
       }
       if (usingDecl) {
-        OnFrame<Lexer> afterUsing(rt, lex);
-        std::string vname = lex.text;
+        const LexState afterUsing = lex;
+        std::string vname(lex.text);
         lex.next();
         if (lex.kind == T_ID && lex.text == "of") {
           lex.next();
@@ -42300,7 +42305,7 @@ struct Parser {
       }
       bool isDecl = lex.kind == T_CONST || lex.kind == T_VAR;
       if (lex.kind == T_LET) {
-        const OnFrame<Lexer> save(rt, lex);
+        const LexState save = lex;
         const int k = lex.next();
         isDecl = k == T_ID || k == T_LET || k == '[' || k == '{';
         lex = save;
@@ -42523,13 +42528,13 @@ struct Parser {
         break;
       }
       // ECMA-262 CoverParenthesizedExpressionAndArrowParameterList: read as an expression first
-      std::optional<Lexer> paren;
+      std::optional<LexState> paren;
       const bool isAsync = lex.kind == T_ID && lex.text == "async";
       if (isAsync) {
-        const OnFrame<Lexer> save(rt, lex);
+        const LexState save = lex;
         lex.next();
         if (!lex.hadNewline && (lex.kind == T_ID || lex.kind == T_LET)) {
-          const std::string name = lex.text;
+          const std::string name(lex.text);
           if (lex.next() == T_ARROW && !lex.hadNewline) {
             cur = parseArrow(true, start, line, col, &name);
             break;
@@ -42717,7 +42722,7 @@ struct Parser {
         return n;
       }
       if (allowAwait() && k == T_ID && lex.text == "await") {
-        OnFrame<Lexer> save(rt, lex);
+        const LexState save = lex;
         lex.next();
         if (inAsync || (lex.kind != '=' && lex.kind != ';' && lex.kind != ',' && lex.kind != ')' &&
                         lex.kind != ']' && lex.kind != '}' && lex.kind != ':' && lex.kind != T_EOF)) {
@@ -42978,7 +42983,7 @@ struct Parser {
       Ast* n = mk(AstKind::Regex);
       n->str = text(lex.text);
       if (!reread)
-        if (std::string e = regexError(lex.text, lex.flagsStr); !e.empty())
+        if (std::string e = regexError(std::string(lex.text), std::string(lex.flagsStr)); !e.empty())
           fail(std::move(e));
       if (!lex.flagsStr.empty())
         extOf(n).str2 = text(lex.flagsStr);
@@ -43072,7 +43077,7 @@ struct Parser {
       return parseFunc(false, false, st);
     }
     if (k == T_ID && lex.text == "async") {
-      OnFrame<Lexer> save(rt, lex);
+      const LexState save = lex;
       size_t st = lex.tokStart;
       lex.next();
       if (!lex.hadNewline && match(T_FN))
@@ -43117,7 +43122,7 @@ struct Parser {
         onlyArrow = true;
         parseAssign(true);
       }
-      const OnFrame<Lexer> close(rt, lex);
+      const LexState close = lex;
       expect(')');
       if (lex.kind == T_ARROW && !lex.hadNewline) {
         arrowSeen = at;
@@ -43176,7 +43181,7 @@ struct Parser {
         size_t omStart = lex.tokStart;
         bool mAsync = false, mGen = false;
         if (lex.kind == T_ID && lex.text == "async") {
-          OnFrame<Lexer> save(rt, lex);
+          const LexState save = lex;
           lex.next();
           if (!lex.hadNewline && lex.kind != ':' && lex.kind != ',' && lex.kind != '}' && lex.kind != '(' && lex.kind != '=')
             mAsync = true;
@@ -43186,7 +43191,7 @@ struct Parser {
         if (match('*'))
           mGen = true;
         if (!mAsync && !mGen && lex.kind == T_ID && (lex.text == "get" || lex.text == "set")) {
-          OnFrame<Lexer> save(rt, lex);
+          const LexState save = lex;
           u8 ak = lex.text == "get" ? 1 : 2;
           lex.next();
           if (lex.kind != ':' && lex.kind != ',' && lex.kind != '}' && lex.kind != '(' && lex.kind != '=') {
