@@ -1283,30 +1283,129 @@ struct SwitchTable {
 };
 
 struct ReEngine;
+// Strings of a source, each of them once
+struct AstName {
+  std::string text;
+  size_t hash = 0;
+  u32 id = ~0u;
+};
+struct NameTable {
+  std::deque<AstName> names;
+  std::vector<u32> table;  // by hash: id + 1
+  size_t slotOf(std::string_view s, size_t hash) const {
+    size_t i = hash & (table.size() - 1);
+    while (table[i] && (names[table[i] - 1].hash != hash || names[table[i] - 1].text != s))
+      i = (i + 1) & (table.size() - 1);
+    return i;
+  }
+  const AstName* add(std::string_view s) {
+    const size_t hash = std::hash<std::string_view>()(s);
+    if (names.size() * 2 >= table.size()) {
+      table.assign(std::max<size_t>(table.size() * 2, 16), 0);
+      for (const AstName& n : names)
+        table[slotOf(n.text, n.hash)] = n.id + 1;
+    }
+    u32& t = table[slotOf(s, hash)];
+    if (!t) {
+      names.push_back({std::string(s), hash, (u32)names.size()});
+      t = (u32)names.size();
+    }
+    return &names[t - 1];
+  }
+};
+// A string of the syntax tree, which one of its tables holds
+struct AstStr {
+  const AstName* n = &kNone;
+  static const AstName kNone;
+  const std::string& s() const { return n->text; }
+  operator const std::string&() const { return n->text; }
+  operator std::string_view() const { return n->text; }
+  bool empty() const { return n->text.empty(); }
+  size_t size() const { return n->text.size(); }
+  char operator[](size_t i) const { return n->text[i]; }
+  friend bool operator==(const AstStr& a, const AstStr& b) { return a.n == b.n || a.n->text == b.n->text; }
+  friend bool operator!=(const AstStr& a, const AstStr& b) { return !(a == b); }
+  friend bool operator==(const AstStr& a, std::string_view b) { return a.n->text == b; }
+  friend bool operator!=(const AstStr& a, std::string_view b) { return a.n->text != b; }
+  friend bool operator==(std::string_view a, const AstStr& b) { return a == b.n->text; }
+  friend bool operator!=(std::string_view a, const AstStr& b) { return a != b.n->text; }
+};
+const AstName AstStr::kNone = {std::string(), std::hash<std::string_view>()(std::string_view()), ~0u};
+// The memory of a syntax tree, which is given back in one step
+struct AstArena {
+  struct Block {
+    std::unique_ptr<char[]> mem;
+    size_t size;
+  };
+  struct Mark {
+    size_t block = 0, used = 0;
+  } at;
+  std::vector<Block> blocks;
+  void* alloc(size_t n) {
+    n = (n + alignof(std::max_align_t) - 1) & ~(alignof(std::max_align_t) - 1);
+    while (at.block < blocks.size() && at.used + n > blocks[at.block].size)
+      at = {at.block + 1, 0};
+    if (at.block == blocks.size()) {
+      const size_t size = std::max(n, blocks.empty() ? (size_t)4096 : std::min<size_t>(blocks.back().size * 2, 1 << 20));
+      blocks.push_back({std::unique_ptr<char[]>(new char[size]), size});
+    }
+    void* const p = blocks[at.block].mem.get() + at.used;
+    at.used += n;
+    return p;
+  }
+  template <typename T>
+  T* make() {
+    static_assert(std::is_trivially_destructible_v<T>, "nothing destroys it");
+    return new (alloc(sizeof(T))) T();
+  }
+};
+template <typename T>
+struct AstVec {
+  T* data = nullptr;
+  u32 n = 0, cap = 0;
+  AstVec() = default;
+  AstVec(T* one, u32 count) : data(one), n(count), cap(count) {}
+  void add(AstArena& mem, const T& v) {
+    static_assert(std::is_trivially_copyable_v<T> && std::is_trivially_destructible_v<T>, "nothing destroys it");
+    if (n == cap) {
+      T* const to = (T*)mem.alloc(sizeof(T) * (cap = cap ? cap * 2 : 4));
+      if (n)
+        memcpy((void*)to, (const void*)data, sizeof(T) * n);
+      data = to;
+    }
+    new (data + n++) T(v);
+  }
+  size_t size() const { return n; }
+  bool empty() const { return !n; }
+  T* begin() const { return data; }
+  T* end() const { return data + n; }
+  T& operator[](size_t i) const { return data[i]; }
+  T& front() const { return data[0]; }
+  T& back() const { return data[n - 1]; }
+};
+
 // Names of a source and what LazyScan knows of them at its current position
-struct LazyNames {
+struct LazyNames : NameTable {
   std::string hiddenPrefix;  // see Parser
   bool hostScript = false, module = false;
-  std::deque<std::string> names;
-  std::unordered_map<std::string_view, u32> ids;
   std::vector<u32> declared;           // number of open scopes with the name
   std::vector<u32> lexFunc, lexScope;  // function and scope of the innermost let, const or class
   std::vector<u32> fnScope;            // last scope with a function of that name
   std::vector<u8> freeUse;             // 1=used, 2=assigned
   u32 serial = 0;
-  u32 id(const std::string& s) {
-    if (auto it = ids.find(s); it != ids.end())
-      return it->second;
-    u32 n = (u32)names.size();
-    names.push_back(s);
-    ids.emplace(names.back(), n);
-    declared.push_back(0);
-    lexFunc.push_back(0);
-    lexScope.push_back(0);
-    fnScope.push_back(0);
-    freeUse.push_back(0);
-    return n;
+  u32 known(u32 id) {
+    if (id >= declared.size()) {
+      const size_t n = std::max(names.size(), declared.size() * 2);
+      declared.resize(n);
+      lexFunc.resize(n);
+      lexScope.resize(n);
+      fnScope.resize(n);
+      freeUse.resize(n);
+    }
+    return id;
   }
+  u32 id(const std::string& s) { return known(add(s)->id); }
+  u32 id(const AstStr& s) { return s.n->id < names.size() && &names[s.n->id] == s.n ? known(s.n->id) : id(s.s()); }
 };
 // A function body that was parsed for its errors and free names only, the first call compiles it
 struct LazyBody {
@@ -40631,13 +40730,13 @@ struct ImportSource {
   bool star = false;  // export * from
 };
 struct Param {
-  std::string name;
+  AstStr name;
   struct Ast* pat = nullptr;
   struct Ast* def = nullptr;
   bool isRest = false;
 };
 struct ObjProp {
-  std::string key;
+  AstStr key;
   struct Ast* keyExpr = nullptr;
   struct Ast* val = nullptr;
   bool isSpread = false;
@@ -40646,12 +40745,12 @@ struct ObjProp {
   u8 accKind = 0;  // 0=normal, 1=get, 2=set
 };
 struct VarItem {
-  std::string name;
+  AstStr name;
   struct Ast* pat = nullptr;
   struct Ast* init = nullptr;
 };
 struct MethodDef {
-  std::string name;
+  AstStr name;
   struct Ast* keyExpr = nullptr;
   struct Ast* fn = nullptr;
   bool isStatic = false;
@@ -40663,30 +40762,25 @@ struct MethodDef {
 
 struct NameUses;
 struct AstExtra {
-  std::string str2;  // also the name that an anonymous function or class gets from its context
+  AstStr str2;  // also the name that an anonymous function or class gets from its context
   u32 nameOff = 0;   // see JSProto
-  std::shared_ptr<const std::string> srcBuf;
+  const std::shared_ptr<const std::string>* src = nullptr;
   u32 srcOff = 0, srcLen = 0;
   bool hostScript = false;
-  bool evaluatedOften = false;           // a class with private names in a function or a loop
-  const NameUses* uses = nullptr;        // of a function: where it has the numbers from `fnFirst` to `fnLast`
+  bool evaluatedOften = false;                            // a class with private names in a function or a loop
+  const NameUses* uses = nullptr;                         // of a function: where it has the numbers from `fnFirst` to `fnLast`
   u32 fnFirst = 0, fnLast = 0;
-  std::shared_ptr<const LazyBody> lazy;  // instead of the body
-  std::vector<std::string> strList, rawList;
-  std::vector<bool> notCooked;  // of a tagged template: parts with a wrong escape
-  std::vector<Param> params;
-  std::vector<ObjProp> props;
-  std::vector<VarItem> vars;
-  std::vector<MethodDef> methods;
-  std::vector<ImportSpec> imports;
+  const std::shared_ptr<const LazyBody>* lazy = nullptr;  // instead of the body
+  AstVec<AstStr> strList, rawList;
+  AstVec<bool> notCooked;  // of a tagged template: parts with a wrong escape
+  AstVec<Param> params;
+  AstVec<ObjProp> props;
+  AstVec<VarItem> vars;
+  AstVec<MethodDef> methods;
+  std::vector<ImportSpec>* imports = nullptr;
 };
-static const std::string kEmptyAstStr;
-static const std::vector<std::string> kEmptyAstStrList;
-static const std::vector<Param> kEmptyAstParams;
-static const std::vector<ObjProp> kEmptyAstProps;
-static const std::vector<VarItem> kEmptyAstVars;
-static const std::vector<MethodDef> kEmptyAstMethods;
 static const std::vector<ImportSpec> kEmptyAstImports;
+static const std::shared_ptr<const std::string> kNoSource;
 
 struct Ast {
   AstKind kind;
@@ -40698,20 +40792,21 @@ struct Ast {
   u32 startLine = 1, startCol = 1;  // of a call: offsets of start and end of the callee
   u32 pos = ~0u;                    // offset that an error in it is reported at
   double num = 0.0;
-  std::string str;
+  AstStr str;
   Ast *a = nullptr, *b = nullptr, *c = nullptr, *d = nullptr;
-  std::vector<Ast*> list;
+  AstVec<Ast*> list;
   AstExtra* ext = nullptr;
 
-  const std::string& str2() const { return ext ? ext->str2 : kEmptyAstStr; }
-  const std::vector<std::string>& strList() const { return ext ? ext->strList : kEmptyAstStrList; }
-  const std::vector<std::string>& rawList() const { return ext ? ext->rawList : kEmptyAstStrList; }
-  const std::vector<Param>& params() const { return ext ? ext->params : kEmptyAstParams; }
-  const std::vector<ObjProp>& props() const { return ext ? ext->props : kEmptyAstProps; }
-  const std::vector<VarItem>& vars() const { return ext ? ext->vars : kEmptyAstVars; }
-  const std::vector<MethodDef>& methods() const { return ext ? ext->methods : kEmptyAstMethods; }
-  const std::vector<ImportSpec>& imports() const { return ext ? ext->imports : kEmptyAstImports; }
-  const LazyBody* lazy() const { return ext ? ext->lazy.get() : nullptr; }
+  AstStr str2() const { return ext ? ext->str2 : AstStr(); }
+  AstVec<AstStr> strList() const { return ext ? ext->strList : AstVec<AstStr>(); }
+  AstVec<AstStr> rawList() const { return ext ? ext->rawList : AstVec<AstStr>(); }
+  AstVec<Param> params() const { return ext ? ext->params : AstVec<Param>(); }
+  AstVec<ObjProp> props() const { return ext ? ext->props : AstVec<ObjProp>(); }
+  AstVec<VarItem> vars() const { return ext ? ext->vars : AstVec<VarItem>(); }
+  AstVec<MethodDef> methods() const { return ext ? ext->methods : AstVec<MethodDef>(); }
+  const std::vector<ImportSpec>& imports() const { return ext && ext->imports ? *ext->imports : kEmptyAstImports; }
+  const LazyBody* lazy() const { return ext && ext->lazy ? ext->lazy->get() : nullptr; }
+  const std::shared_ptr<const std::string>& srcBuf() const { return ext && ext->src ? *ext->src : kNoSource; }
 };
 
 // Walks over the syntax tree end where the stack does; the compiler then gives up with a RangeError
@@ -40894,8 +40989,9 @@ struct Parser {
   size_t arrowSeen = SIZE_MAX;        // the last one that did
   std::unordered_set<size_t> arrows;  // all that did, so that nested ones are not tried again
   int fnDepth = 0;
-  std::deque<Ast> pool;
-  std::deque<AstExtra> extraPool;
+  AstArena mem;
+  NameTable texts;                                 // property names and literals
+  std::deque<std::vector<ImportSpec>> importLists;
   std::shared_ptr<const std::string> sharedSrc;
   size_t lazyMinSource = 4096;
   std::shared_ptr<LazyNames> lazyNames;
@@ -40907,18 +41003,33 @@ struct Parser {
   bool keepBody = false;                                               // (function, it is probably called at once
   size_t arrowCalled = SIZE_MAX;                                       // the same for an arrow function that starts here
   AstExtra& extOf(Ast* n) {
-    if (!n->ext) {
-      extraPool.emplace_back();
-      n->ext = &extraPool.back();
-    }
+    if (!n->ext)
+      n->ext = mem.make<AstExtra>();
     return *n->ext;
+  }
+  AstStr text(std::string_view s) { return {texts.add(s)}; }
+  // Names of variables are also known to the functions that are compiled later
+  AstStr ident(std::string_view s) {
+    if (!lazyNames) {
+      lazyNames = std::make_shared<LazyNames>();
+      lazyNames->hiddenPrefix = hiddenPrefix;
+      lazyNames->hostScript = hostScript;
+      lazyNames->module = lex.module;
+    }
+    return {lazyNames->add(s)};
+  }
+  std::vector<ImportSpec>& importsOf(Ast* n) {
+    AstExtra& ex = extOf(n);
+    if (!ex.imports)
+      ex.imports = &importLists.emplace_back();
+    return *ex.imports;
   }
   void setFuncSource(Ast* fn, size_t st, size_t en) {
     if (en > st && en <= lex.src.size()) {
       if (!sharedSrc)
         sharedSrc = std::make_shared<const std::string>(lex.src);
       AstExtra& ex = extOf(fn);
-      ex.srcBuf = sharedSrc;
+      ex.src = &sharedSrc;
       ex.srcOff = (u32)st;
       ex.hostScript = hostScript;
       ex.srcLen = (u32)(en - st);
@@ -40959,8 +41070,7 @@ struct Parser {
       lazyKnown.emplace(i->off, i);
   }
   Ast* mk(AstKind k) {
-    pool.emplace_back();
-    Ast* n = &pool.back();
+    Ast* n = mem.make<Ast>();
     n->kind = k;
     n->pos = (u32)lex.tokStart;
     return n;
@@ -41157,7 +41267,7 @@ struct Parser {
       octal |= str && lex.legacy;
       listItem = true;
       atTop = top;
-      blk->list.push_back(parseStmt());
+      blk->list.add(mem, parseStmt());
       const Ast* st = blk->list.back();
       directives = str && st->kind == AstKind::ExprStmt && st->a->kind == AstKind::Str && !st->a->paren;
       if (directives && raw == "use strict")
@@ -41185,24 +41295,24 @@ struct Parser {
       err("the key is no name");
   }
   // The property behind a name in the source; functions keep the name of the source
-  std::string memberName(std::string name) const {
-    return !hiddenPrefix.empty() && name.size() > 1 && name[0] == '_' && name[1] != '_' ? hiddenPrefix + name : name;
+  AstStr memberName(const AstStr& name) {
+    return !hiddenPrefix.empty() && name.size() > 1 && name[0] == '_' && name[1] != '_' ? text(hiddenPrefix + name.s()) : name;
   }
-  std::string eatPropName() {
+  AstStr eatPropName() {
     if (isPropName() || lex.kind == T_STR) {
       checkLegacy();
-      std::string s = lex.text;
+      const AstStr s = text(lex.text);
       lex.next();
       return s;
     }
     if (lex.kind == T_NUM) {
       checkLegacy();
-      std::string s = JSRuntime::jsNumToStr(lex.num);
+      const AstStr s = text(JSRuntime::jsNumToStr(lex.num));
       lex.next();
       return s;
     }
     if (lex.kind == T_BIGINT) {
-      std::string s = lex.text;
+      const AstStr s = text(lex.text);
       lex.next();
       return s;
     }
@@ -41214,7 +41324,7 @@ struct Parser {
     parseBody(blk, T_EOF);
     if (!sharedSrc)
       sharedSrc = std::make_shared<const std::string>(lex.src);
-    extOf(blk).srcBuf = sharedSrc;
+    extOf(blk).src = &sharedSrc;
     return blk;
   }
 
@@ -41225,14 +41335,14 @@ struct Parser {
       Ast* p = mk(AstKind::ArrPat);
       while (lex.kind != ']' && lex.kind != T_EOF) {
         if (lex.kind == ',') {
-          p->list.push_back(nullptr);
+          p->list.add(mem, nullptr);
           lex.next();
           continue;
         }
         if (match(T_DOT3)) {
           Ast* rp = mk(AstKind::RestPat);
           rp->a = parsePattern();
-          p->list.push_back(rp);
+          p->list.add(mem, rp);
           break;
         }
         Ast* el = parsePattern();
@@ -41243,7 +41353,7 @@ struct Parser {
           nameAnon(ap->b, el->str);
           el = ap;
         }
-        p->list.push_back(el);
+        p->list.add(mem, el);
         if (!match(','))
           break;
       }
@@ -41253,11 +41363,11 @@ struct Parser {
     if (match('{')) {
       Ast* p = mk(AstKind::ObjPat);
       while (lex.kind != '}' && lex.kind != T_EOF) {
-        OnFrame<ObjProp> pr(rt);
+        ObjProp pr;
         if (match(T_DOT3)) {
           pr.isSpread = true;
           pr.val = parsePattern();
-          extOf(p).props.push_back(pr);
+          extOf(p).props.add(mem, pr);
           break;
         }
         if (match('[')) {
@@ -41274,7 +41384,7 @@ struct Parser {
             keyIsName(kind, pr.key);
             checkBinding(pr.key);
             Ast* id = mk(AstKind::Ident);
-            id->str = pr.key;
+            id->str = ident(pr.key);
             pr.val = id;
           }
           pr.key = memberName(pr.key);
@@ -41286,7 +41396,7 @@ struct Parser {
           nameAnon(ap->b, pr.val->str);
           pr.val = ap;
         }
-        extOf(p).props.push_back(pr);
+        extOf(p).props.add(mem, pr);
         if (!match(','))
           break;
       }
@@ -41294,7 +41404,7 @@ struct Parser {
       return p;
     }
     Ast* id = mk(AstKind::Ident);
-    id->str = lex.text;
+    id->str = ident(lex.text);
     if (lex.kind != T_ID && lex.kind != T_LET)
       expect(T_ID);
     checkBinding(id->str);
@@ -41302,19 +41412,18 @@ struct Parser {
     return id;
   }
 
-  std::vector<Param> parseParamList() {
+  AstVec<Param> parseParamList() {
     const AllowIn in(*this);
-    OnFrame<std::vector<Param>> ps(rt);
+    AstVec<Param> ps;
     expect('(');
     while (lex.kind != ')' && lex.kind != T_EOF) {
-      OnFrame<Param> p(rt);
+      Param p;
       if (match(T_DOT3))
         p.isRest = true;
       if (lex.kind == '[' || lex.kind == '{') {
         p.pat = parsePattern();
-        p.name = "";
       } else {
-        p.name = lex.text;
+        p.name = ident(lex.text);
         if (lex.kind != T_ID && lex.kind != T_LET)
           expect(T_ID);
         checkBinding(p.name);
@@ -41324,7 +41433,7 @@ struct Parser {
         p.def = parseAssign();
         nameAnon(p.def, p.name);
       }
-      ps.push_back(std::move(p));
+      ps.add(mem, p);
       if (p.isRest || !match(','))
         break;
     }
@@ -41337,14 +41446,14 @@ struct Parser {
     expect('{');
     while (lex.kind != '}' && lex.kind != T_EOF) {
       listItem = true;
-      blk->list.push_back(parseStmt());
+      blk->list.add(mem, parseStmt());
     }
     expect('}');
     return blk;
   }
 
   // ECMA-262 NamedEvaluation: an anonymous function or class takes the name of its binding or property
-  void nameAnon(Ast* v, const std::string& name) {
+  void nameAnon(Ast* v, const AstStr& name) {
     if (!v || (v->kind != AstKind::Func && v->kind != AstKind::Class) || (!v->str.empty() && !v->flag) || !v->str2().empty())
       return;
     extOf(v).str2 = name;
@@ -41354,7 +41463,7 @@ struct Parser {
   }
 
   void skipKnownBody(Ast* fn, const std::shared_ptr<const LazyBody>& b) {
-    extOf(fn).lazy = b;
+    extOf(fn).lazy = &b;
     lazyInner.push_back(b);
     lex.pos = b->end;
     lex.line = b->endLine;
@@ -41376,25 +41485,19 @@ struct Parser {
     u32 off = (u32)lex.tokStart, line = lex.tokLine;
     size_t lineStart = lex.lineStart;
     if (auto it = lazyKnown.find(off); it != lazyKnown.end()) {
-      auto b = it->second;
-      skipKnownBody(fn, b);
+      skipKnownBody(fn, it->second);
       return;
     }
-    const size_t poolSz = pool.size(), extSz = extraPool.size(), innerSz = lazyInner.size();
+    const AstArena::Mark before = mem.at;
+    const size_t innerSz = lazyInner.size();
     fn->a = parseFuncBody();
     auto b = std::make_shared<LazyBody>();
-    if (!lazyNames) {
-      lazyNames = std::make_shared<LazyNames>();
-      lazyNames->hiddenPrefix = hiddenPrefix;
-      lazyNames->hostScript = hostScript;
-      lazyNames->module = lex.module;
-    }
+    ident({});
     b->names = lazyNames;
     if (!scanLazyBody(fn, *b))
       return;
     fn->a = nullptr;
-    pool.resize(poolSz);
-    extraPool.resize(extSz);
+    mem.at = before;
     b->off = off;
     b->line = line;
     b->lineStart = lineStart;
@@ -41404,8 +41507,7 @@ struct Parser {
     b->inner.assign(std::make_move_iterator(lazyInner.begin() + (ptrdiff_t)innerSz), std::make_move_iterator(lazyInner.end()));
     lazyInner.resize(innerSz);
     lazyInner.push_back(b);
-    lazyKnown.emplace(off, b);
-    extOf(fn).lazy = std::move(b);
+    extOf(fn).lazy = &lazyKnown.emplace(off, std::move(b)).first->second;
   }
   static bool scanLazyBody(const Ast* fn, LazyBody& b);
   static bool bindsLet(const Ast* pat);
@@ -41419,7 +41521,7 @@ struct Parser {
     fn->isAsync = isAsync;
     fn->isGen = match('*');
     if (lex.kind == T_ID || lex.kind == T_LET) {
-      fn->str = lex.text;
+      fn->str = ident(lex.text);
       checkBinding(fn->str);
       lex.next();
     } else if (needName)
@@ -41449,7 +41551,7 @@ struct Parser {
     cl->flag2 = hostScript;
     size_t st = srcStart != SIZE_MAX ? srcStart : lex.tokStart;
     if (lex.kind == T_ID) {
-      cl->str = lex.text;
+      cl->str = ident(lex.text);
       const bool prev = std::exchange(strict, true);
       checkBinding(cl->str);
       strict = prev;
@@ -41472,7 +41574,7 @@ struct Parser {
         if (lex.kind == '{') {
           const ClassCode code(*this, true);
           Ast* blk = parseBlock();
-          extOf(cl).methods.push_back(MethodDef{"", nullptr, blk, true, 0, 2, false});
+          extOf(cl).methods.add(mem, MethodDef{AstStr(), nullptr, blk, true, 0, 2, false});
           continue;
         }
         if (lex.kind != '(' && lex.kind != '=' && lex.kind != ';' && lex.kind != '}')
@@ -41502,10 +41604,10 @@ struct Parser {
           lex = save;
       }
       Ast* keyExpr = nullptr;
-      OnFrame<std::string> mname(rt);
+      AstStr mname;
       bool isPrivate = false;
       if (lex.kind == T_PRIV_ID) {
-        mname = lex.text;
+        mname = text(lex.text);
         isPrivate = true;
         lex.next();
       } else if (match('[')) {
@@ -41519,7 +41621,7 @@ struct Parser {
         const u8 kind = (u8)((accKind ? accKind : 3) | (isStatic ? 4 : 0));
         const auto [it, added] = privates.emplace(mname, kind);
         if (!added && ((it->second & kind & 3) || ((it->second ^ kind) & 4)))
-          fail("Identifier '" + mname + "' has already been declared");
+          fail("Identifier '" + mname.s() + "' has already been declared");
         it->second |= kind;
         if (mname == "#constructor")
           fail("Classes may not have a private field named '#constructor'");
@@ -41544,7 +41646,7 @@ struct Parser {
         eatSemi();
         if (!keyExpr)
           nameAnon(init, mname);
-        extOf(cl).methods.push_back(MethodDef{isPrivate || keyExpr ? mname : memberName(mname), keyExpr, init, isStatic, 0, 1, isPrivate});
+        extOf(cl).methods.add(mem, MethodDef{isPrivate || keyExpr ? AstStr(mname) : memberName(mname), keyExpr, init, isStatic, 0, 1, isPrivate});
         continue;
       }
       Ast* fn = mk(AstKind::Func);
@@ -41556,10 +41658,10 @@ struct Parser {
         fn->str = cl->str;
       } else {
         fn->flag2 = true;
-        std::string prefix = cl->str.empty() ? "" : cl->str + ".";
-        fn->str = prefix + (accKind == 1 ? "get " : accKind == 2 ? "set "
-                                                                 : "") +
-                  (keyExpr ? std::string("<method>") : mname);
+        std::string prefix = cl->str.empty() ? "" : cl->str.s() + ".";
+        fn->str = text(prefix + (accKind == 1 ? "get " : accKind == 2 ? "set "
+                                                                      : "") +
+                       (keyExpr ? std::string("<method>") : mname.s()));
         extOf(fn).nameOff = (u32)(keyExpr ? fn->str.size() : prefix.size());
       }
       bool prevA = inAsync, prevG = inGen;
@@ -41575,11 +41677,11 @@ struct Parser {
         expect('(');
         if (lex.kind == ')' || lex.kind == T_DOT3)
           err("Setter must have exactly one formal parameter");
-        OnFrame<Param> p(rt);
+        Param p;
         if (lex.kind == '[' || lex.kind == '{')
           p.pat = parsePattern();
         else {
-          p.name = lex.text;
+          p.name = ident(lex.text);
           checkBinding(p.name);
           expect(T_ID);
         }
@@ -41587,7 +41689,7 @@ struct Parser {
           p.def = parseAssign();
           nameAnon(p.def, p.name);
         }
-        extOf(fn).params.push_back(std::move(p));
+        extOf(fn).params.add(mem, p);
         expect(')');
       } else {
         extOf(fn).params = parseParamList();
@@ -41599,7 +41701,7 @@ struct Parser {
       allowed = prev;
       inAsync = prevA;
       inGen = prevG;
-      extOf(cl).methods.push_back(MethodDef{isPrivate || keyExpr ? mname : memberName(mname), keyExpr, fn, isStatic, accKind, 0, isPrivate});
+      extOf(cl).methods.add(mem, MethodDef{isPrivate || keyExpr ? AstStr(mname) : memberName(mname), keyExpr, fn, isStatic, accKind, 0, isPrivate});
     }
     strict = prevS;
     expect('}');
@@ -41622,13 +41724,13 @@ struct Parser {
     return n;
   }
   VarItem parseVarTarget(int op) {
-    OnFrame<VarItem> vi(rt);
+    VarItem vi;
     if (lex.kind == '[' || lex.kind == '{') {
       vi.pat = parsePattern();
       if (op != T_VAR && bindsLet(vi.pat))
         fail("let is disallowed as a lexically bound name");
     } else if (lex.kind == T_ID || lex.kind == T_LET) {
-      vi.name = lex.text;
+      vi.name = ident(lex.text);
       lex.next();
       checkBinding(vi.name);
       if (op != T_VAR && vi.name == "let")
@@ -41645,7 +41747,7 @@ struct Parser {
     } else if (!vi.init && (vi.pat || (n->op != T_VAR && n->op != T_LET))) {
       fail(vi.pat ? "Missing initializer in destructuring declaration" : "Missing initializer in const declaration");
     }
-    extOf(n).vars.push_back(std::move(vi));
+    extOf(n).vars.add(mem, vi);
   }
 
   std::unordered_map<const Ast*, ImportSource> importSources;
@@ -41655,7 +41757,7 @@ struct Parser {
       err("expected module path string");
     ImportSource& from = importSources[n];
     from.pos = (u32)lex.tokStart;
-    n->str = lex.text;
+    n->str = ident(lex.text);
     n->num = 1;  // the address may be empty
     lex.next();
     if (lex.kind != T_ID || (lex.text != "with" && (lex.text != "assert" || lex.hadNewline)))
@@ -41696,7 +41798,7 @@ struct Parser {
       if (!(lex.kind == T_ID && lex.text == "as"))
         err("unexpected token");
       lex.next();
-      extOf(n).imports.push_back(ImportSpec{"*", importLocal(), false, true, pos});
+      importsOf(n).push_back(ImportSpec{"*", importLocal(), false, true, pos});
       return;
     }
     expect('{');
@@ -41709,7 +41811,7 @@ struct Parser {
         loc = importLocal();
       } else if (kind != T_ID && kind != T_OF && kind != T_UNDEF)
         err("unexpected token");
-      extOf(n).imports.push_back(ImportSpec{imp, loc, false, false, at});
+      importsOf(n).push_back(ImportSpec{imp, loc, false, false, at});
       if (!match(','))
         break;
     }
@@ -41728,7 +41830,7 @@ struct Parser {
       bool more = true;
       if (lex.kind != '*' && lex.kind != '{') {
         const u32 pos = (u32)lex.tokStart;
-        extOf(n).imports.push_back(ImportSpec{"default", importLocal(), true, false, pos});
+        importsOf(n).push_back(ImportSpec{"default", importLocal(), true, false, pos});
         more = match(',');
       }
       if (more)
@@ -41759,7 +41861,7 @@ struct Parser {
         n->a = parseAssign();
         eatSemi();
       }
-      nameAnon(n->a, "default");
+      nameAnon(n->a, text("default"));
       return n;
     }
     if (match('*')) {
@@ -41784,7 +41886,7 @@ struct Parser {
           lex.next();
           exp = eatPropName();
         }
-        extOf(n).imports.push_back(ImportSpec{exp, loc, false, false, pos});
+        importsOf(n).push_back(ImportSpec{exp, loc, false, false, pos});
         if (!match(','))
           break;
       }
@@ -41860,8 +41962,8 @@ struct Parser {
       }
     if (!ok)
       fail(n->str.empty() ? (cont ? "Illegal continue statement: no surrounding iteration statement" : "Illegal break statement")
-           : known        ? "Illegal continue statement: '" + n->str + "' does not denote an iteration statement"
-                          : "Undefined label '" + n->str + "'");
+           : known        ? "Illegal continue statement: '" + n->str.s() + "' does not denote an iteration statement"
+                          : "Undefined label '" + n->str.s() + "'");
   }
 
   [[gnu::noinline, gnu::cold]] Ast* parseStmt() {
@@ -41965,7 +42067,7 @@ struct Parser {
     if (match(T_BREAK)) {
       Ast* n = mk(AstKind::Break);
       if (!lex.hadNewline && lex.kind == T_ID) {
-        n->str = lex.text;
+        n->str = ident(lex.text);
         lex.next();
       }
       checkJump(n);
@@ -41975,7 +42077,7 @@ struct Parser {
     if (match(T_CONT)) {
       Ast* n = mk(AstKind::Continue);
       if (!lex.hadNewline && lex.kind == T_ID) {
-        n->str = lex.text;
+        n->str = ident(lex.text);
         lex.next();
       }
       checkJump(n);
@@ -42008,7 +42110,7 @@ struct Parser {
             fail("Label '" + lbl + "' has already been declared");
         jumps.labels.push_back({lbl, false});
         ownLabels = own + 1;
-        n->str = std::move(lbl);
+        n->str = ident(lbl);
         n->a = parseSubStmt(Sub::Label);
         jumps.labels.pop_back();
         return n;
@@ -42091,7 +42193,7 @@ struct Parser {
           Ast* n = mk(AstKind::ForOf);
           n->op = usingDecl;
           n->flag = isForAwait;
-          n->str = vname;
+          n->str = ident(vname);
           n->a = parseAssign();
           expect(')');
           n->b = parseLoopBody();
@@ -42121,7 +42223,7 @@ struct Parser {
         lex = save;
       }
       Ast *decl = nullptr, *head = nullptr;
-      OnFrame<VarItem> item(rt);
+      VarItem item;
       const bool outerCover = std::exchange(cover, false);
       const bool isLet = lex.kind == T_LET;
       const bool isAsync = !isForAwait && lex.kind == T_ID && lex.src.substr(lex.tokStart, lex.pos - lex.tokStart) == "async";
@@ -42219,9 +42321,9 @@ struct Parser {
           err("expected case or default");
         while (lex.kind != T_CASE && lex.kind != T_DEFAULT && lex.kind != '}' && lex.kind != T_EOF) {
           listItem = true;
-          cs->list.push_back(parseStmt());
+          cs->list.add(mem, parseStmt());
         }
-        n->list.push_back(cs);
+        n->list.add(mem, cs);
       }
       jumps.switches--;
       expect('}');
@@ -42235,7 +42337,7 @@ struct Parser {
           if (lex.kind == '[' || lex.kind == '{') {
             n->d = parsePattern();
           } else {
-            n->str = lex.text;
+            n->str = ident(lex.text);
             if (lex.kind == T_ID || lex.kind == T_LET)
               lex.next();
             else
@@ -42262,9 +42364,9 @@ struct Parser {
     if (lex.kind != ',')
       return e;
     Ast* seq = mk(AstKind::Seq);
-    seq->list.push_back(e);
+    seq->list.add(mem, e);
     while (match(',') && !(inLiteral && (lex.kind == ')' || lex.kind == T_DOT3)))
-      seq->list.push_back(parseAssign(inLiteral));
+      seq->list.add(mem, parseAssign(inLiteral));
     return seq;
   }
 
@@ -42274,7 +42376,7 @@ struct Parser {
     fn->startCol = col;
     fn->flag = true;  // isArrow
     fn->isAsync = isAsync;
-    fn->str = "<arrow>";
+    fn->str = text("<arrow>");
     extOf(fn).nameOff = (u32)fn->str.size();
     bool prevA = inAsync, prevG = inGen;
     inAsync = isAsync;
@@ -42282,7 +42384,7 @@ struct Parser {
     fnDepth++;
     if (name) {
       checkBinding(*name);
-      extOf(fn).params.push_back(Param{*name, nullptr, nullptr, false});
+      extOf(fn).params.add(mem, Param{ident(*name), nullptr, nullptr, false});
     } else
       extOf(fn).params = parseParamList();
     if (lex.hadNewline)
@@ -42295,7 +42397,7 @@ struct Parser {
       Ast* ret = mk(AstKind::Return);
       ret->a = parseAssign();
       Ast* blk = mk(AstKind::Block);
-      blk->list.push_back(ret);
+      blk->list.add(mem, ret);
       fn->a = blk;
     }
     allowed.ret = prevRet;
@@ -42531,7 +42633,7 @@ struct Parser {
       const size_t at = lex.tokStart;
       if (k == T_PRIV_ID && ops.empty()) {
         Ast* n = mk(AstKind::PrivIdent);
-        n->str = lex.text;
+        n->str = ident(lex.text);
         lex.next();
         return n;
       }
@@ -42571,15 +42673,15 @@ struct Parser {
     return cur;
   }
 
-  void parseArgList(std::vector<Ast*>& out, bool inLiteral = false) {
+  void parseArgList(AstVec<Ast*>& out, bool inLiteral = false) {
     expect('(');
     while (lex.kind != ')' && lex.kind != T_EOF) {
       if (match(T_DOT3)) {
         Ast* sp = mk(AstKind::Spread);
         sp->a = parseAssign(inLiteral);
-        out.push_back(sp);
+        out.add(mem, sp);
       } else
-        out.push_back(parseAssign(inLiteral));
+        out.add(mem, parseAssign(inLiteral));
       if (!match(','))
         break;
     }
@@ -42591,23 +42693,23 @@ struct Parser {
     tt->a = tag;
     AstExtra& ex = extOf(tt);
     if (lex.kind == T_TPL_FULL) {
-      ex.strList.push_back(lex.text);
-      ex.notCooked.push_back(lex.badEscape);
-      ex.rawList.push_back(lex.rawText);
+      ex.strList.add(mem, text(lex.text));
+      ex.notCooked.add(mem, lex.badEscape);
+      ex.rawList.add(mem, text(lex.rawText));
       lex.next();
     } else {
-      ex.strList.push_back(lex.text);
-      ex.notCooked.push_back(lex.badEscape);
-      ex.rawList.push_back(lex.rawText);
+      ex.strList.add(mem, text(lex.text));
+      ex.notCooked.add(mem, lex.badEscape);
+      ex.rawList.add(mem, text(lex.rawText));
       lex.next();
       for (;;) {
-        tt->list.push_back(parseExpr());
+        tt->list.add(mem, parseExpr());
         if (lex.kind != '}')
           err("expected '}' in tagged template literal");
         int tk = lex.scanTemplateTail();
-        ex.strList.push_back(lex.text);
-        ex.notCooked.push_back(lex.badEscape);
-        ex.rawList.push_back(lex.rawText);
+        ex.strList.add(mem, text(lex.text));
+        ex.notCooked.add(mem, lex.badEscape);
+        ex.rawList.add(mem, text(lex.rawText));
         lex.next();
         if (tk == T_TPL_TAIL)
           break;
@@ -42624,7 +42726,7 @@ struct Parser {
         m->a = callee;
         if (lex.kind == T_PRIV_ID) {
           m->flag2 = true;
-          m->str = lex.text;
+          m->str = text(lex.text);
           lex.next();
         } else {
           m->str = memberName(eatPropName());
@@ -42702,7 +42804,7 @@ struct Parser {
           m->flag = true;
           m->flag2 = true;
           m->a = e;
-          m->str = lex.text;
+          m->str = text(lex.text);
           lex.next();
           e = m;
         } else {
@@ -42717,7 +42819,7 @@ struct Parser {
         m->a = e;
         if (lex.kind == T_PRIV_ID) {
           m->flag2 = true;
-          m->str = lex.text;
+          m->str = text(lex.text);
           lex.next();
         } else {
           m->str = memberName(eatPropName());
@@ -42777,14 +42879,14 @@ struct Parser {
     }
     if (k == T_BIGINT) {
       Ast* n = mk(AstKind::BigInt);
-      n->str = lex.text;
+      n->str = text(lex.text);
       lex.next();
       return n;
     }
     if (k == T_STR) {
       checkLegacy();
       Ast* n = mk(AstKind::Str);
-      n->str = lex.text;
+      n->str = text(lex.text);
       lex.next();
       return n;
     }
@@ -42795,9 +42897,9 @@ struct Parser {
     }
     if (k == T_REGEX) {
       Ast* n = mk(AstKind::Regex);
-      n->str = lex.text;
+      n->str = text(lex.text);
       if (!lex.flagsStr.empty())
-        extOf(n).str2 = lex.flagsStr;
+        extOf(n).str2 = text(lex.flagsStr);
       lex.next();
       return n;
     }
@@ -42805,23 +42907,23 @@ struct Parser {
       err("Invalid escape sequence in template");
     if (k == T_TPL_FULL) {
       Ast* n = mk(AstKind::Str);
-      n->str = lex.text;
+      n->str = text(lex.text);
       lex.next();
       return n;
     }
     if (k == T_TPL_HEAD) {
       Ast* n = mk(AstKind::Template);
       AstExtra& ex = extOf(n);
-      ex.strList.push_back(lex.text);
+      ex.strList.add(mem, text(lex.text));
       lex.next();
       for (;;) {
-        n->list.push_back(parseExpr());
+        n->list.add(mem, parseExpr());
         if (lex.kind != '}')
           err("expected '}' in template literal");
         int tk = lex.scanTemplateTail();
         if (lex.badEscape)
           err("Invalid escape sequence in template");
-        ex.strList.push_back(lex.text);
+        ex.strList.add(mem, text(lex.text));
         lex.next();
         if (tk == T_TPL_TAIL)
           break;
@@ -42853,7 +42955,7 @@ struct Parser {
         if (lex.kind == T_ID && lex.text == "meta" && !inEval) {
           lex.next();
           Ast* m = mk(AstKind::Ident);
-          m->str = "__import_meta";
+          m->str = ident("__import_meta");
           return m;
         }
         if (lex.kind == T_ID && (lex.text == "defer" || lex.text == "source")) {
@@ -42902,7 +43004,7 @@ struct Parser {
     }
     if (k == T_ID || k == T_LET) {
       Ast* n = mk(AstKind::Ident);
-      n->str = lex.text;
+      n->str = ident(lex.text);
       checkName(n->str);
       if (!allowed.arguments && n->str == "arguments")
         fail(kNoArguments);
@@ -42954,21 +43056,21 @@ struct Parser {
       Ast* a = mk(AstKind::ArrLit);
       while (lex.kind != ']' && lex.kind != T_EOF) {
         if (lex.kind == ',') {
-          a->list.push_back(nullptr);
+          a->list.add(mem, nullptr);
           lex.next();
           continue;
         }
         if (match(T_DOT3)) {
           Ast* sp = mk(AstKind::Spread);
           sp->a = parseAssign(true);
-          a->list.push_back(sp);
+          a->list.add(mem, sp);
           if (match(',')) {
             a->flag = true;  // trailing comma after spread (disallowed in destructuring)
             continue;
           }
           break;
         } else
-          a->list.push_back(parseAssign(true));
+          a->list.add(mem, parseAssign(true));
         if (!match(','))
           break;
       }
@@ -42978,11 +43080,11 @@ struct Parser {
     if (match('{')) {
       Ast* o = mk(AstKind::ObjLit);
       while (lex.kind != '}' && lex.kind != T_EOF) {
-        OnFrame<ObjProp> p(rt);
+        ObjProp p;
         if (match(T_DOT3)) {
           p.isSpread = true;
           p.val = parseAssign(true);
-          extOf(o).props.push_back(p);
+          extOf(o).props.add(mem, p);
           if (match(',')) {
             o->flag = true;  // trailing comma after spread (disallowed in destructuring)
             continue;
@@ -43015,7 +43117,7 @@ struct Parser {
             }
             Ast* fn = mk(AstKind::Func);
             fn->flag2 = true;
-            fn->str = (ak == 1 ? "get " : "set ") + (p.keyExpr ? "<accessor>" : p.key);
+            fn->str = text((ak == 1 ? "get " : "set ") + (p.keyExpr ? std::string("<accessor>") : p.key.s()));
             p.key = memberName(p.key);
             if (p.keyExpr)
               extOf(fn).nameOff = (u32)fn->str.size();
@@ -43031,11 +43133,11 @@ struct Parser {
               expect('(');
               if (lex.kind == ')' || lex.kind == T_DOT3)
                 err("Setter must have exactly one formal parameter");
-              OnFrame<Param> sp(rt);
+              Param sp;
               if (lex.kind == '[' || lex.kind == '{')
                 sp.pat = parsePattern();
               else {
-                sp.name = lex.text;
+                sp.name = ident(lex.text);
                 checkBinding(sp.name);
                 expect(T_ID);
               }
@@ -43043,7 +43145,7 @@ struct Parser {
                 sp.def = parseAssign();
                 nameAnon(sp.def, sp.name);
               }
-              extOf(fn).params.push_back(std::move(sp));
+              extOf(fn).params.add(mem, sp);
               expect(')');
             }
             parseBodyOf(fn);
@@ -43053,7 +43155,7 @@ struct Parser {
             inAsync = prevA;
             inGen = prevG;
             p.val = fn;
-            extOf(o).props.push_back(p);
+            extOf(o).props.add(mem, p);
             if (!match(','))
               break;
             continue;
@@ -43069,7 +43171,7 @@ struct Parser {
             fn->flag2 = true;
             fn->isAsync = mAsync;
             fn->isGen = mGen;
-            fn->str = "<method>";
+            fn->str = text("<method>");
             extOf(fn).nameOff = (u32)fn->str.size();
             bool prevA = inAsync, prevG = inGen;
             inAsync = mAsync;
@@ -43123,7 +43225,7 @@ struct Parser {
             keyIsName(kind, p.key);
             Ast* ap = mk(AstKind::AssignPat);
             Ast* id = mk(AstKind::Ident);
-            id->str = p.key;
+            id->str = ident(p.key);
             ap->a = id;
             ap->b = parseAssign();
             nameAnon(ap->b, p.key);
@@ -43137,12 +43239,12 @@ struct Parser {
               fail(kNoArguments);
             p.isShorthand = true;
             Ast* id = mk(AstKind::Ident);
-            id->str = p.key;
+            id->str = ident(p.key);
             p.val = id;
           }
           p.key = memberName(p.key);
         }
-        extOf(o).props.push_back(p);
+        extOf(o).props.add(mem, p);
         if (!match(','))
           break;
       }
@@ -43344,6 +43446,9 @@ struct Compiler {
     std::unordered_set<const Ast*> blockFns;  // see noteBlockFns()
   };
   FnCtx* fc = nullptr;
+  AstArena mem;     // for the nodes that the compiler makes
+  NameTable texts;  // ... and their strings
+  AstStr text(std::string_view s) { return {texts.add(s)}; }
   std::vector<std::unique_ptr<NameUses>> nameUses;  // of the program, and of functions that are compiled by themselves
   std::vector<ClassScope> classScopes;
   u32 computedKeySeq = 0;
@@ -43424,8 +43529,8 @@ struct Compiler {
     JSProto* p = newProto(name);
     p->held = true;
     p->fileName = rt.currentParseFile;
-    if (prog->ext && prog->ext->srcBuf) {
-      p->sourceBuf = prog->ext->srcBuf;
+    if (prog->srcBuf()) {
+      p->sourceBuf = prog->srcBuf();
       noteCode(p->sourceBuf->size());
     }
     return p;
@@ -43721,7 +43826,7 @@ struct Compiler {
       merge(n->a, stopLex);
       if (const LazyBody* b = n->lazy(); b && !n->a && !stopLex)
         for (LazyBody::FreeName f : b->freeNames) {
-          const std::string& nm = b->names->names[f.id];
+          const std::string& nm = b->names->names[f.id].text;
           if (nm == "arguments")
             fl |= SF_ARGS;
           else if (nm == "<new.target>")
@@ -43795,7 +43900,7 @@ struct Compiler {
       }
       if (const LazyBody* b = n->lazy())
         for (LazyBody::FreeName f : b->freeNames)
-          uses.add(b->names->names[f.id], own);
+          uses.add(b->names->names[f.id].text, own);
       noteUses(n->a, uses, own);
       if (n->ext) {
         n->ext->uses = &uses;
@@ -43885,7 +43990,7 @@ struct Compiler {
       }
       if (const LazyBody* b = n->lazy())
         for (LazyBody::FreeName f : b->freeNames)
-          refs.insert(b->names->names[f.id]);
+          refs.insert(b->names->names[f.id].text);
       collectRefs(n->a, refs, true);
       return;
     }
@@ -45823,11 +45928,10 @@ struct Compiler {
 
     // What is left of the statements without import and export. Hoisted functions that others see are made by `init`
     OnFrame<std::deque<Ast>> made(&rt);
-    OnFrame<std::deque<AstExtra>> madeExt(&rt);
     OnFrame<std::vector<const Ast*>> fns(&rt);
     const bool waits = hasTopLevelAwait(prog);
     Ast rest = *prog;
-    rest.list.clear();
+    rest.list = {};
     for (Ast* st : prog->list) {
       Ast* d = st;
       if (st->kind == AstKind::Import)
@@ -45841,21 +45945,21 @@ struct Compiler {
           v.flag = v.flag2 = false;
           v.op = T_CONST;
           v.a = nullptr;
-          v.ext = &madeExt.emplace_back();
-          v.ext->vars.push_back(VarItem{"*default*", nullptr, d});
+          v.ext = mem.make<AstExtra>();
+          v.ext->vars.add(mem, VarItem{text("*default*"), nullptr, d});
           d = &v;
         }
       }
       if (d->kind == AstKind::Func && (st->flag || env.scopes[0].count(d->str)))
         fns.push_back(d);
       else
-        rest.list.push_back(d);
+        rest.list.add(mem, d);
     }
 
     init = newProto("<module init>");
     init->held = true;
     init->fileName = rt.currentParseFile;
-    init->sourceBuf = prog->ext->srcBuf;
+    init->sourceBuf = prog->srcBuf();
     init->isStrict = true;
     {
       OnFrame<FnCtx> ctx(&rt);
@@ -45865,7 +45969,7 @@ struct Compiler {
       fc = &ctx;
       for (const Ast* f : fns) {
         compileFuncExpr(f);
-        const std::string& name = f->str.empty() ? "*default*" : f->str;
+        const std::string& name = f->str.empty() ? "*default*" : f->str.s();
         emit(BcOp::StoreUpval, (u32)resolveUpvalIn(fc, name));
         emit(BcOp::Pop);
         moduleNameSet[env.scopes[0].at(name)] = true;
@@ -45878,14 +45982,14 @@ struct Compiler {
 
     Ast run = rest;
     run.kind = AstKind::Func;
-    run.list.clear();
+    run.list = {};
     run.flag = true;
     run.isAsync = waits;
     run.a = &rest;
     AstExtra runExt;
-    runExt.srcBuf = prog->ext->srcBuf;
-    runExt.srcLen = (u32)runExt.srcBuf->size();
-    runExt.str2 = "<module>";
+    runExt.src = prog->ext->src;
+    runExt.srcLen = (u32)prog->srcBuf()->size();
+    runExt.str2 = text("<module>");
     run.ext = &runExt;
     nextIsModuleBody = true;
     body = compileFuncBody(&run, false, {}, {}, false, true);
@@ -45922,7 +46026,7 @@ struct Compiler {
                                (fc->isGlobal && inBlockScope()))) ||
                        (lb->strictKeep && outerStrict);
       if (mustEager) {
-        Parser lp(fnAst->ext->srcBuf, *lb, &rt);
+        Parser lp(fnAst->srcBuf(), *lb, &rt);
         Ast* bodyBlk = lp.parseFuncBody();  // it knows "use strict"
         Ast syn = *fnAst;
         syn.a = bodyBlk;
@@ -45933,10 +46037,10 @@ struct Compiler {
         return p;
       }
       const std::string& ctxName = fnAst->str2();
-      JSProto* p = newProto(!ctxName.empty() ? ctxName : (fnAst->str.empty() ? "<anon>" : fnAst->str));
+      JSProto* p = newProto(!ctxName.empty() ? ctxName : (fnAst->str.empty() ? "<anon>" : fnAst->str.s()));
       if (ctxName.empty())
         p->nameOff = fnAst->str.empty() ? (u32)p->name.size() : (fnAst->ext ? fnAst->ext->nameOff : 0);
-      p->sourceBuf = fnAst->ext->srcBuf;
+      p->sourceBuf = fnAst->srcBuf();
       p->sourceOff = fnAst->ext->srcOff;
       p->isHostScript = fnAst->ext->hostScript;
       if (p->isHostScript)
@@ -45969,8 +46073,8 @@ struct Compiler {
       if (p->isStrict && !p->isMethod && !isCtor)
         checkStrictName(fnAst->str);
       auto li = std::make_unique<LazyFuncInfo>();
-      li->srcBuf = fnAst->ext->srcBuf;
-      li->body = fnAst->ext->lazy;
+      li->srcBuf = fnAst->srcBuf();
+      li->body = *fnAst->ext->lazy;
       li->hasRest = p->hasRest;
       li->isStrict = p->isStrict;
       li->paramNames.reserve(fnAst->params().size());
@@ -46090,11 +46194,11 @@ struct Compiler {
             }
           };
           for (LazyBody::FreeName f : lb->freeNames)
-            captureOuter(lb->names->names[f.id], f.assigned != 0);
+            captureOuter(lb->names->names[f.id].text, f.assigned != 0);
         }
       }
       for (LazyBody::FreeName f : lb->freeNames) {
-        const std::string& nm = lb->names->names[f.id];
+        const std::string& nm = lb->names->names[f.id].text;
         if (!f.assigned || std::find(li->upvalNames.begin(), li->upvalNames.end(), nm) != li->upvalNames.end())
           continue;
         if (u32 gid = rt.internScopeGlobal(nm); gid < rt.globalMutInFn.size() && !rt.globalMutInFn[gid])
@@ -46106,13 +46210,13 @@ struct Compiler {
     }
 
     const std::string& ctxName = fnAst->str2();
-    JSProto* p = reuseProto ? reuseProto : newProto(!ctxName.empty() ? ctxName : (fnAst->str.empty() ? "<anon>" : fnAst->str));
+    JSProto* p = reuseProto ? reuseProto : newProto(!ctxName.empty() ? ctxName : (fnAst->str.empty() ? "<anon>" : fnAst->str.s()));
     if (!reuseProto) {
       if (ctxName.empty())
         p->nameOff = fnAst->str.empty() ? (u32)p->name.size() : (fnAst->ext ? fnAst->ext->nameOff : 0);
       p->isIife = isIife && !hasDirectEval(fnAst);
-      if (fnAst->ext && fnAst->ext->srcBuf) {
-        p->sourceBuf = fnAst->ext->srcBuf;
+  if (fnAst->srcBuf()) {
+        p->sourceBuf = fnAst->srcBuf();
         p->sourceOff = fnAst->ext->srcOff;
         p->isHostScript = fnAst->ext->hostScript;
         if (p->isHostScript)
@@ -46219,7 +46323,7 @@ struct Compiler {
     for (size_t i = 0; i < fnAst->params().size(); i++) {
       bool cap = !fnAst->params()[i].pat &&
                  (mappedArgs || ctx.boxAllLocals || ctx.captures(fnAst->params()[i].name));
-      u32 s = allocLocal(fnAst->params()[i].pat ? "" : fnAst->params()[i].name, cap);
+      u32 s = allocLocal(fnAst->params()[i].pat ? "" : fnAst->params()[i].name.s(), cap);
       paramSlots.push_back({s, cap});
     }
     if (mappedArgs) {
@@ -46761,7 +46865,7 @@ struct Compiler {
     ret.kind = AstKind::Return;
     ret.a = const_cast<Ast*>(cl);
     blk.kind = AstKind::Block;
-    blk.list.push_back(&ret);
+    blk.list.add(mem, &ret);
     fn.kind = AstKind::Func;
     fn.flag = true;
     fn.isGen = gen;
@@ -46770,7 +46874,7 @@ struct Compiler {
     fn.startLine = cl->startLine;
     fn.startCol = cl->startCol;
     fn.ext = &ext;
-    ext.srcBuf = cl->ext->srcBuf;
+    ext.src = cl->ext->src;
     ext.srcOff = cl->ext->srcOff;
     ext.srcLen = cl->ext->srcLen;
     ext.hostScript = cl->ext->hostScript;
@@ -46864,7 +46968,7 @@ struct Compiler {
     for (const auto& m : cl->methods())
       if (m.isPrivate && !cscope.privPids.count(m.name)) {
         PrivName n;
-        const OnFrame<std::string> nm(&rt, cPrefix + "." + m.name);
+        const OnFrame<std::string> nm(&rt, cPrefix + "." + m.name.s());
         if (m.elemKind == 0) {
           u32& brand = privBrand[m.isStatic];
           if (!brand)
@@ -46944,25 +47048,25 @@ struct Compiler {
     OnFrame<Ast> synthBlk(&rt);
     if (!ctorAst) {
       synthCtor.kind = AstKind::Func;
-      synthCtor.str = clName.empty() ? "<ctor>" : clName;
+      synthCtor.str = text(clName.empty() ? "<ctor>" : clName);
       synthCtor.ext = &synthCtorExt;
       synthCtorExt.nameOff = clName.empty() ? (u32)synthCtor.str.size() : 0;
       synthBlk.kind = AstKind::Block;
       if (cl->a) {
         // Synthetic super(...args)
-        synthCtorExt.params.push_back(Param{"__args", nullptr, nullptr, true});
+        synthCtorExt.params.add(mem, Param{text("__args"), nullptr, nullptr, true});
         OnFrame<Ast> sup(&rt), call(&rt), sp(&rt), id(&rt), es(&rt);
         sup.kind = AstKind::Super;
         id.kind = AstKind::Ident;
-        id.str = "__args";
+        id.str = text("__args");
         sp.kind = AstKind::Spread;
         sp.a = &id;
         call.kind = AstKind::Call;
         call.a = &sup;
-        call.list.push_back(&sp);
+        call.list.add(mem, &sp);
         es.kind = AstKind::Return;
         es.a = &call;
-        synthBlk.list.push_back(&es);
+        synthBlk.list.add(mem, &es);
         synthCtor.a = &synthBlk;
         compileFuncExpr(&synthCtor, true, {}, derF, true);
         if (derF.empty() && !fc->proto->subProtos.empty())
@@ -46973,9 +47077,9 @@ struct Compiler {
       }
     } else
       compileFuncExpr(ctorAst, true, baseF, derF, cl->a != nullptr);
-    if (cl->ext && cl->ext->srcBuf && !fc->proto->subProtos.empty()) {
+    if (cl->srcBuf() && !fc->proto->subProtos.empty()) {
       JSProto* ctorProto = fc->proto->subProtos.back();
-      ctorProto->sourceBuf = cl->ext->srcBuf;
+      ctorProto->sourceBuf = cl->srcBuf();
       ctorProto->sourceOff = cl->ext->srcOff;
       ctorProto->isHostScript = cl->ext->hostScript;
       if (ctorProto->isHostScript)
@@ -47095,7 +47199,7 @@ struct Compiler {
         // static { ... } block
         OnFrame<Ast> blkFn(&rt);
         blkFn.kind = AstKind::Func;
-        blkFn.str = cPrefix + ".<static>";
+        blkFn.str = text(cPrefix + ".<static>");
         blkFn.a = m.fn;
         emit(BcOp::Dup);
         compileFuncExpr(&blkFn);
@@ -47112,9 +47216,9 @@ struct Compiler {
           retSt.kind = AstKind::Return;
           retSt.a = m.fn;
           blk.kind = AstKind::Block;
-          blk.list.push_back(&retSt);
+          blk.list.add(mem, &retSt);
           initFn.kind = AstKind::Func;
-          initFn.str = cPrefix + ".<sinit>";
+          initFn.str = text(cPrefix + ".<sinit>");
           initFn.a = &blk;
           // Push receiver `ctor` for initFn call
           if (m.keyExpr && isAnon(m.fn, AstKind::Class)) {
@@ -48686,7 +48790,7 @@ struct Compiler {
         bool hasAny = false;
         for (const Ast* cs : s->list) {
           for (const Ast* st : cs->list) {
-            synthBlk.list.push_back(const_cast<Ast*>(st));
+            synthBlk.list.add(mem, const_cast<Ast*>(st));
             if (st && ((st->kind == AstKind::VarDecl && st->op != T_VAR) ||
                        (st->kind == AstKind::Class && !st->str.empty()) ||
                        (st->kind == AstKind::Func && !st->str.empty())))
@@ -48865,7 +48969,7 @@ struct Compiler {
           return;
         }
       }
-      rt.throwSyntaxError(s->str.empty() ? "Illegal break statement" : ("Undefined label '" + s->str + "'"));
+      rt.throwSyntaxError(s->str.empty() ? "Illegal break statement" : ("Undefined label '" + s->str.s() + "'"));
     }
     case AstKind::Continue: {
       for (int i = (int)fc->loops.size() - 1; i >= 0; i--) {
@@ -48877,7 +48981,7 @@ struct Compiler {
           return;
         }
       }
-      rt.throwSyntaxError(s->str.empty() ? "Illegal continue statement" : ("Undefined label '" + s->str + "'"));
+      rt.throwSyntaxError(s->str.empty() ? "Illegal continue statement" : ("Undefined label '" + s->str.s() + "'"));
     }
     case AstKind::Try: {
       fc->proto->hasTry = true;
@@ -49032,7 +49136,7 @@ struct Compiler {
     }
   }
 
-  bool hasSpread(const std::vector<Ast*>& args) const {
+  bool hasSpread(const AstVec<Ast*>& args) const {
     for (const Ast* a : args)
       if (a && a->kind == AstKind::Spread)
         return true;
@@ -49211,7 +49315,7 @@ struct Compiler {
   }
 
   // An array of the items with spreads among them. `forCall`: it is only read, and can be what the program spreads
-  [[gnu::noinline, gnu::cold]] void compileSpreadArray(const std::vector<Ast*>& items, bool forCall = false) {
+  [[gnu::noinline, gnu::cold]] void compileSpreadArray(const AstVec<Ast*>& items, bool forCall = false) {
     size_t n = 0;
     while (n < items.size() && items[n] && items[n]->kind != AstKind::Spread)
       compileExpr(items[n++]);
@@ -49355,7 +49459,7 @@ struct Compiler {
       }
       return;
     case AstKind::PrivIdent:
-      rt.throwSyntaxError("Private field '" + e->str + "' cannot be used as a standalone expression");
+      rt.throwSyntaxError("Private field '" + e->str.s() + "' cannot be used as a standalone expression");
     case AstKind::TaggedTemplate: {
       // Build cached frozen template strings array with frozen .raw property (ES6 §12.2.9.3)
       u32 nStr = (u32)e->strList().size();
@@ -51511,7 +51615,7 @@ struct LazyScan {
     u32 loops = 0, switches = 0;
   } jumps;
   std::vector<std::unordered_set<std::string_view>> priv;
-  int depth = 0;
+  AstArena mem;
 
   explicit LazyScan(LazyNames& names) : t(names) {}
 
@@ -51720,11 +51824,11 @@ struct LazyScan {
     }
     Scope body(*this);
     hoistVars(f->a);
-    block(f->a ? f->a->list : std::vector<Ast*>{}, &params, true);
+    block(f->a ? f->a->list : AstVec<Ast*>(), &params, true);
   }
 
   // Functions of a block are visible in it only, the assignment to the variable around it counts as a use
-  void block(const std::vector<Ast*>& list, const std::vector<u32>* noLexical = nullptr, bool top = false) {
+  void block(const AstVec<Ast*>& list, const std::vector<u32>* noLexical = nullptr, bool top = false) {
     if (!top)
       for (const Ast* s : list)
         if (s && s->kind == AstKind::Func)
@@ -51940,7 +52044,7 @@ struct LazyScan {
       for (const Label& l : jumps.labels)
         if (*l.name == n->str)
           keep = true;
-      jumps.labels.push_back({&n->str, false});
+      jumps.labels.push_back({&n->str.s(), false});
       jumps.pending = pending + 1;
       subStmt(n->a);
       jumps.labels.pop_back();
@@ -51984,10 +52088,11 @@ struct LazyScan {
     }
     case AstKind::Switch: {
       visit(n->a);
-      std::vector<Ast*> all;
+      AstVec<Ast*> all;
       for (const Ast* c : n->list) {
         visit(c->a);
-        all.insert(all.end(), c->list.begin(), c->list.end());
+        for (Ast* st : c->list)
+          all.add(mem, st);
       }
       jumps.switches++;
       block(all);
@@ -52688,7 +52793,7 @@ template <typename F>
   Ast* bodyBlk = parser.parseBlock();
   double t1 = stats ? vmNowMs() : 0.0;
   Ast* syn = parser.mk(AstKind::Func);
-  syn->str = (p->name == "<anon>") ? "" : p->name;
+  syn->str = p->name == "<anon>" ? AstStr() : parser.text(p->name);
   syn->flag = p->isArrow;
   syn->flag2 = p->isMethod;
   syn->isAsync = p->isAsync;
@@ -52697,12 +52802,11 @@ template <typename F>
   syn->startCol = p->startCol;
   syn->a = bodyBlk;
   auto& pv = parser.extOf(syn).params;
-  pv.reserve(li->paramNames.size());
   for (size_t i = 0; i < li->paramNames.size(); i++) {
     Param pr;
-    pr.name = li->paramNames[i];
+    pr.name = parser.ident(li->paramNames[i]);
     pr.isRest = li->hasRest && (i + 1 == li->paramNames.size());
-    pv.push_back(std::move(pr));
+    pv.add(parser.mem, pr);
   }
   OnFrame<Compiler> comp(this, *this);
   {

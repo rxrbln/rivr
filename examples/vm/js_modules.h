@@ -277,7 +277,7 @@ struct ModuleLoader {
           return;
         if (s->flag) {
           const bool named = s->flag2 && !d->str.empty();
-          addExport("default", named ? d->str : "*default*", s->pos);
+          addExport("default", named ? std::string(d->str) : "*default*", s->pos);
           if (!named)
             return declare("*default*", true, true, s->pos, false, s->flag2 && d->kind == AstKind::Func);
         } else {
