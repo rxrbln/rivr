@@ -883,7 +883,9 @@ struct VmAsyncJob {
   Vec<JitSym> syms;
   std::vector<VmAsyncExport> exports;
   std::shared_ptr<void> user;  // what the host wants back with the code
-  void (*compiled)(const IRModule& M, Obj& o, void* user) = nullptr;  // called by the thread that compiled it
+  // Called by the thread that compiles it, before and after
+  void (*prepare)(IRModule& M, void* user) = nullptr;
+  void (*compiled)(const IRModule& M, Obj& o, void* user) = nullptr;
   // Runs in place of the compilation of M, and hands over what it made itself: nothing comes back by drainReady()
   std::function<void(Target& T)> run;
   std::shared_ptr<std::atomic<bool>> stop;  // of run: set when the threads have to end
@@ -1038,6 +1040,8 @@ private:
         res->user = std::move(job->user);
         StrBuf err;
         job->opt.stop = &stop_;
+        if (job->prepare)
+          job->prepare(*job->M, res->user.get());
         if (jitCompileIR(*job->M, *T, job->opt, res->img, res->obj, &err, &job->syms, nullptr, &cache)) {
           if (job->compiled)
             job->compiled(*job->M, res->obj, res->user.get());

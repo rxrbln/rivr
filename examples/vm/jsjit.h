@@ -1538,6 +1538,10 @@ struct JitCode {
     std::vector<std::pair<u32, u32>> rows;  // from this offset of the code on: place + 1, or 0
   };
   std::vector<CodePlace> lowered;    // until the code is made
+  // By function of the module: from which instruction on calls have which place + 1
+  std::vector<std::pair<IRFunc*, std::vector<std::pair<u32, u32>>>> marks;
+  std::array<u32, 2> toInterpreter{};  // helpers that go on with the activation of their caller
+  [[gnu::cold]] void finishIr(IRModule& M, bool verify);
   std::vector<const JSProto*> from;  // the functions of the places in `packed`: places, then rows, as varints
   std::vector<u8> packed;
   std::unique_ptr<Places> unpacked;  // for the first error
@@ -16461,6 +16465,7 @@ struct JitLower {
   std::vector<CodePlace> places;
   std::vector<std::pair<u32, u32>> pmOffs;
   std::vector<std::pair<u32, u32>> pmMarks;
+  decltype(JitCode::marks) marksOf;
   struct PlaceMarks {
     JitLower& jl;
     IRFunc* f;
@@ -16473,14 +16478,14 @@ struct JitLower {
     u32 lastOff = ~0u;
     u32 noneId = 0;     // place + 1 for off == ~0u
     SmallU32Map known;  // offset: place + 1 (inline up to 8 entries, zero heap allocs)
-    std::vector<std::pair<u32, u32>>& list() { return jl.pmMarks; }
+    std::vector<std::pair<u32, u32>> around;  // those of the function that is lowered meanwhile
     PlaceMarks(JitLower& jl, IRFunc* f, const JSProto* proto, bool inlined)
         : jl(jl), f(f), proto(proto), inlined(inlined), outer(jl.placeMarks),
           parent(inlined && !jl.pmMarks.empty() ? jl.pmMarks.back().second : 0),
           offsBase(jl.pmOffs.size()), offCur(offsBase) {
       jl.placeMarks = this;
       if (!inlined)
-        jl.pmMarks.clear();
+        around.swap(jl.pmMarks);
       u32 pc = 0, off = 0;
       for (size_t i = 0; i < proto->places.size();) {
         pc += getVarint(proto->places, i);
@@ -16491,7 +16496,16 @@ struct JitLower {
     }
     void mark(u32 off);
     void at(u32 pc);
-    ~PlaceMarks();
+    ~PlaceMarks() {
+      jl.pmOffs.resize(offsBase);
+      jl.placeMarks = outer;
+      if (inlined) {
+        jl.pmMarks.push_back({f->nextId, parent});
+        return;
+      }
+      jl.marksOf.emplace_back(f, std::move(jl.pmMarks));
+      jl.pmMarks = std::move(around);
+    }
   };
   PlaceMarks* placeMarks = nullptr;
 

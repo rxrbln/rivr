@@ -572,6 +572,8 @@ void JSRuntime::shutdownGcWorkers() {
 
 // The function that an address lies in, or null
 JSProto* JSRuntime::protoAt(uintptr_t a) {
+  if (protosSeen == protos.size() && (protosByAddr.empty() || a < (uintptr_t)protosByAddr.front() || a >= (uintptr_t)(protosByAddr.back() + 1)))
+    return nullptr;
   if (protosSeen != protos.size()) {
     const size_t mid = protosByAddr.size();
     for (; protosSeen < protos.size(); protosSeen++)

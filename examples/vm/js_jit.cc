@@ -352,39 +352,6 @@ void JitLower::PlaceMarks::at(u32 pc) {
     mark(off);
 }
 
-JitLower::PlaceMarks::~PlaceMarks() {
-  jl.pmOffs.resize(offsBase);
-  jl.placeMarks = outer;
-  if (inlined) {
-    jl.pmMarks.push_back({f->nextId, parent});
-    return;
-  }
-  const auto& marks = jl.pmMarks;
-  const size_t mn = marks.size();
-  if (!mn)
-    return;
-  size_t mi = 0;
-  for (Block* b : f->blocks)
-    for (Inst* i : b->insts)
-      if (i->op == Op::Call || i->op == Op::CallInd) {
-        u32 iid = i->id;
-        if (iid < marks[0].first)
-          continue;
-        if (iid < marks[mi].first) {
-          const auto it = std::upper_bound(marks.begin(), marks.end(), std::make_pair(iid, ~0u));
-          mi = (size_t)(it - marks.begin()) - 1;
-        } else {
-          while (mi + 1 < mn && marks[mi + 1].first <= iid)
-            mi++;
-        }
-        u32 id = marks[mi].second;
-        // The interpreter goes on with this activation: it has an entry of its own
-        if (i->op == Op::Call && ((u32)i->imm == jl.h[H_BAILOUT] || (u32)i->imm == jl.h[H_CALLINTERP]))
-          id = jl.places[id - 1].parent;
-        i->loc.line = id ? id + 1 : JitCode::NO_PLACE;
-      }
-}
-
 bool JitLower::isConstRetMethod(const JSProto* p, JSVal* outVal) {
   if (!p || p->isLazy || p->hasTry || p->isAsync || p->isGen || p->hasRest || p->hasArguments || p->usesNewTarget)
     return false;
@@ -5749,8 +5716,23 @@ std::vector<u64> JitLower::localsOfHandlers(const JSProto* jf) {
       return true;
     }
     bool chg = false;
-    for (u32 i = 0; i < nl; i++)
-      chg |= mergeLocal(db, i, cur[i], curB[i], curNN[i]);
+    const auto eight = [](const u8* p) {
+      u64 v;
+      memcpy(&v, p, 8);
+      return v;
+    };
+    for (u32 i = 0; i < nl; i++) {
+      // Most are as they were: eight at once, if no number of bits is above 50
+      for (; i + 8 <= nl; i += 8) {
+        const u64 bits = eight(&curB[i]);
+        if (((eight(&cur[i]) ^ eight(&st[off + i])) | (bits ^ eight(&stBits[off + i])) | (eight(&curNN[i]) ^ eight(&stNonNeg[off + i])) |
+             (((bits & 0x7f7f7f7f7f7f7f7fULL) + 0x4d4d4d4d4d4d4d4dULL) & 0x8080808080808080ULL)) != 0)
+          break;
+      }
+      for (const u32 end = std::min(nl, i + 8); i < end; i++)
+        chg |= mergeLocal(db, i, cur[i], curB[i], curNN[i]);
+      i--;
+    }
     if (!stStk[db].empty()) {
       if (stStk[db].size() != curStk.size()) {
         stStk[db].clear();
@@ -8297,33 +8279,47 @@ JitLower::FoldTrack::~FoldTrack() {
       w = i->op == Op::Load ? w | m : w & ~m;
     }
   };
-  std::unordered_map<const Block*, Bits> in;
+  // By number of the block, `words` each: what it reads before it writes it, what it does not write, and what is live in front of it
+  u32 ids = 0;
   for (const Block* b : f->blocks)
-    in.emplace(b, Bits(words));
-  const auto out = [&](const Block* b) {
-    Bits live(words);
+    ids = std::max(ids, b->id + 1);
+  Bits reads(ids * words), keeps(ids * words), in(ids * words);
+  Bits none(words), all(words, ~0ULL);
+  for (const Block* b : f->blocks) {
+    std::fill(none.begin(), none.end(), 0);
+    std::fill(all.begin(), all.end(), ~0ULL);
+    for (u32 j = b->insts.n; j-- > 0;) {
+      before(b->insts[j], none);
+      before(b->insts[j], all);
+    }
+    for (size_t w = 0; w < words; w++) {
+      reads[b->id * words + w] = none[w];
+      keeps[b->id * words + w] = all[w];
+    }
+  }
+  const auto out = [&](const Block* b, size_t w) {
+    u64 live = 0;
     for (const Block* to : b->succs)
-      for (size_t w = 0; w < words; w++)
-        live[w] |= in[to][w];
+      live |= in[to->id * words + w];
     return live;
   };
   for (bool more = true; more;) {
     more = false;
     for (u32 k = f->blocks.n; k-- > 0;) {
       const Block* b = f->blocks[k];
-      Bits live = out(b);
-      for (u32 j = b->insts.n; j-- > 0;)
-        before(b->insts[j], live);
-      if (live != in[b]) {
-        in[b] = std::move(live);
-        more = true;
+      for (size_t w = 0; w < words; w++) {
+        const u64 live = reads[b->id * words + w] | (keeps[b->id * words + w] & out(b, w));
+        more |= live != in[b->id * words + w];
+        in[b->id * words + w] = live;
       }
     }
   }
   for (Block* b : f->blocks) {
     if (b->isDeopt)
       continue;
-    Bits live = out(b);
+    Bits live(words);
+    for (size_t w = 0; w < words; w++)
+      live[w] = out(b, w);
     for (u32 j = b->insts.n; j-- > 0;) {
       const Inst* i = b->insts[j];
       before(i, live);
@@ -8569,6 +8565,36 @@ void JitLower::verifyIrTypes(const IRModule& M) {
       }
     }
   }
+}
+
+// What is left to do to the IR after the lowering needs nothing of the runtime: the thread that compiles it does this
+void JitCode::finishIr(IRModule& M, bool verify) {
+  for (const auto& [f, list] : marks) {
+    if (list.empty())
+      continue;
+    size_t at = 0;
+    for (Block* b : f->blocks)
+      for (Inst* i : b->insts) {
+        if ((i->op != Op::Call && i->op != Op::CallInd) || i->id < list[0].first)
+          continue;
+        if (i->id < list[at].first)
+          at = (size_t)(std::upper_bound(list.begin(), list.end(), std::make_pair(i->id, ~0u)) - list.begin()) - 1;
+        while (at + 1 < list.size() && list[at + 1].first <= i->id)
+          at++;
+        u32 id = list[at].second;
+        // The interpreter goes on with this activation: it has an entry of its own
+        if (i->op == Op::Call && ((u32)i->imm == toInterpreter[0] || (u32)i->imm == toInterpreter[1]))
+          id = lowered[id - 1].parent;
+        i->loc.line = id ? id + 1 : NO_PLACE;
+      }
+  }
+  marks = {};
+  for (IRFunc* f : M.funcs)
+    JitLower::cleanNaNs(f);
+  if (verify)
+    JitLower::verifyIrTypes(M);
+  for (IRFunc* f : M.funcs)
+    JitLower::expandToInt32(f);
 }
 
 [[gnu::cold]] bool JSRuntime::jitCompileBatch(JSProto* root, u32 osrPc, bool asyncOnly, u8 asyncTier, bool icRecompile, bool nonBlocking) {
@@ -10019,6 +10045,8 @@ void JitLower::verifyIrTypes(const IRModule& M) {
         code->made.push_back({std::get<0>(e), std::get<0>(e)->jitProtoEpoch});
     code->lowered = std::move(jl.places);
     code->genLoops = root->genLoops;
+    code->marks = std::move(jl.marksOf);
+    code->toInterpreter = {jl.h[JitLower::H_BAILOUT], jl.h[JitLower::H_CALLINTERP]};
     return code;
   };
   bool emittedAnyT2Counter = false;
@@ -10126,11 +10154,6 @@ void JitLower::verifyIrTypes(const IRModule& M) {
         for (const Inst* in : b->insts)
           if (in->op == Op::Call && (u64)in->imm < irOwner.size() && irOwner[in->imm] && irOwner[in->imm] != caller)
             addDepProto(irOwner[in->imm]->batchCallers, caller);
-
-  for (IRFunc* f : M.funcs)
-    JitLower::cleanNaNs(f);
-  if (verifyIr)
-    JitLower::verifyIrTypes(M);
 
   for (const auto& e : extJitSyms)
     holds.push_back(e.first);
@@ -10266,8 +10289,6 @@ void JitLower::verifyIrTypes(const IRModule& M) {
     opt.noLoopVec = true;
     opt.noSlp = true;
   }
-  for (IRFunc* g : M.funcs)
-    JitLower::expandToInt32(g);
   opt.strictAlias = 1;
   opt.contract = false;
   opt.assoc = 0;
@@ -10397,6 +10418,10 @@ void JitLower::verifyIrTypes(const IRModule& M) {
       job->addExport("js_gen_0", (u64)(uintptr_t)root, (u8)(64u | (canAlloc[root] ? 0u : 32u)), root->jitProtoEpoch);
     const std::shared_ptr<JitCode> code = makeCode();
     job->user = code;
+    if (verifyIr)
+      code->finishIr(M, true);
+    else
+      job->prepare = [](IRModule& m, void* user) { static_cast<JitCode*>(user)->finishIr(m, false); };
     job->compiled = [](const IRModule& m, Obj& o, void* user) { static_cast<JitCode*>(user)->packPlaces(m, o); };
     if (!asyncJit.enqueue(std::move(job))) {
       root->jitGenTried = false;
@@ -10440,6 +10465,8 @@ void JitLower::verifyIrTypes(const IRModule& M) {
   }
   if (opt.optLevel == 1)
     opt.noInline = true;
+  const std::shared_ptr<JitCode> code = makeCode();
+  code->finishIr(M, verifyIr);
   auto bundle = std::make_unique<JitBundle>();
   StrBuf err;
   double tJ0 = vmNowMs();
@@ -10500,7 +10527,6 @@ void JitLower::verifyIrTypes(const IRModule& M) {
       root->ensureOsr().osrEntries[osrPc] = (JitOsrFn)ptr;
   }
   indexJitPatchSites(bundle->img);
-  const std::shared_ptr<JitCode> code = makeCode();
   code->packPlaces(M, bundle->obj);
   placeJitCode(*code, bundle->img, bundle->obj);
   jitCode.push_back(code);
