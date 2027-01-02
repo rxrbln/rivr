@@ -1214,7 +1214,7 @@ __attribute__((noinline, cold)) static bool writeZipFile(const std::string& path
 }
 
 static int runJarTarget(const std::string& jarPath, const std::vector<std::string>& extraClassPaths,
-                        const std::vector<std::string>& cliArgs, bool useJit, bool verifyIr, bool dumpIr);
+                        const std::vector<std::string>& cliArgs, bool useJit, bool verifyIr, bool dumpIr, bool lazyJit);
 
 // Text of class files, streams and character sets; the results are those of OpenJDK
 static int runJvmTextTests() {
@@ -15994,7 +15994,215 @@ __attribute__((noinline, cold)) static int runJvmCore8Tests(bool verifyIr, bool 
   return 0;
 }
 
-__attribute__((noinline, cold)) static int runSelfTest(bool bench, bool verifyIr, bool dumpIr) {
+__attribute__((noinline, cold)) static int runJvmVrtlJitTests(bool verifyIr, bool dumpIr) {
+  // 1. Implicit zero-branch Op::LoadTrap (getfield, arraylength) & Op::StoreTrap (putfield) NPE test
+  {
+    JvmRuntime rt;
+    initRuntimeStreams(rt);
+    ClassWriter cw("VrtlTrapTest");
+    uint16_t cSelf = cw.addClass("VrtlTrapTest");
+    uint16_t cNpe = cw.addClass("java/lang/NullPointerException");
+    uint16_t fVal = cw.fref("VrtlTrapTest", "val", "I");
+    uint16_t mInit = cw.mref("VrtlTrapTest", "<init>", "()V");
+    uint16_t mObjInit = cw.mref("java/lang/Object", "<init>", "()V");
+    uint16_t mRead = cw.mref("VrtlTrapTest", "readField", "(LVrtlTrapTest;)I");
+    uint16_t mWrite = cw.mref("VrtlTrapTest", "writeField", "(LVrtlTrapTest;I)V");
+    uint16_t mLen = cw.mref("VrtlTrapTest", "arrLen", "([I)I");
+    cw.addField(0x0001, "val", "I");
+    {
+      ByteBuf c;
+      c.u1(0x2a);
+      c.isp(mObjInit);
+      c.u1(0xb1);
+      cw.addMethod(0x0001, "<init>", "()V", 1, 1, c);
+    }
+    {
+      // static int readField(VrtlTrapTest x) { return x.val; }
+      ByteBuf c;
+      c.u1(0x2a);
+      c.gf(fVal);
+      c.u1(0xac);
+      cw.addMethod(0x0009, "readField", "(LVrtlTrapTest;)I", 2, 1, c);
+    }
+    {
+      // static void writeField(VrtlTrapTest x, int v) { x.val = v; }
+      ByteBuf c;
+      c.put({0x2a, 0x1b});
+      c.pf(fVal);
+      c.u1(0xb1);
+      cw.addMethod(0x0009, "writeField", "(LVrtlTrapTest;I)V", 2, 2, c);
+    }
+    {
+      // static int arrLen(int[] a) { return a.length; }
+      ByteBuf c;
+      c.put({0x2a, 0xbe, 0xac});
+      cw.addMethod(0x0009, "arrLen", "([I)I", 2, 1, c);
+    }
+    {
+      // static int run()
+      ByteBuf c;
+      std::vector<ClassWriter::RawEx> ex;
+      c.put({0x03, 0x3b});  // loc 0 = mask
+      // +1: non-null writeField + readField == 42
+      c.nw(cSelf);
+      c.u1(0x59);
+      c.isp(mInit);
+      c.u1(0x4c);  // loc 1 = obj
+      c.put({0x2b, 0x10, 42});
+      c.is(mWrite);
+      c.u1(0x2b);
+      c.is(mRead);
+      c.put({0x10, 42});
+      size_t b0 = c.br(0xa0);
+      c.put({0x1a, 0x04, 0x80, 0x3b});
+      c.patchBrHere(b0);
+      // +2: non-null arrLen(new int[7]) == 7
+      c.put({0x10, 7, 0xbc, 10});
+      c.is(mLen);
+      c.put({0x10, 7});
+      size_t b1 = c.br(0xa0);
+      c.put({0x1a, 0x05, 0x80, 0x3b});
+      c.patchBrHere(b1);
+      // +4: readField(null) -> NPE (via Op::LoadTrap!)
+      uint16_t t1s = (uint16_t)c.pos();
+      c.u1(0x01);
+      c.is(mRead);
+      c.u1(0x57);
+      uint16_t t1e = (uint16_t)c.pos();
+      size_t g1 = c.br(0xa7);
+      uint16_t c1 = (uint16_t)c.pos();
+      c.put({0x57, 0x1a, 0x07, 0x80, 0x3b});
+      c.patchBrHere(g1);
+      ex.push_back({t1s, t1e, c1, cNpe});
+      // +8: writeField(null, 9) -> NPE (via Op::StoreTrap!)
+      uint16_t t2s = (uint16_t)c.pos();
+      c.put({0x01, 0x10, 9});
+      c.is(mWrite);
+      uint16_t t2e = (uint16_t)c.pos();
+      size_t g2 = c.br(0xa7);
+      uint16_t c2 = (uint16_t)c.pos();
+      c.put({0x57, 0x1a, 0x10, 8, 0x80, 0x3b});
+      c.patchBrHere(g2);
+      ex.push_back({t2s, t2e, c2, cNpe});
+      // +16: arrLen(null) -> NPE (via Op::LoadTrap!)
+      uint16_t t3s = (uint16_t)c.pos();
+      c.u1(0x01);
+      c.is(mLen);
+      c.u1(0x57);
+      uint16_t t3e = (uint16_t)c.pos();
+      size_t g3 = c.br(0xa7);
+      uint16_t c3 = (uint16_t)c.pos();
+      c.put({0x57, 0x1a, 0x10, 16, 0x80, 0x3b});
+      c.patchBrHere(g3);
+      ex.push_back({t3s, t3e, c3, cNpe});
+      c.put({0x1a, 0xac});
+      cw.addMethod(0x0009, "run", "()I", 4, 2, c, ex);
+    }
+    auto bytes = cw.finish();
+    JClass* cls = rt.loadBytes(bytes.data(), bytes.size());
+    if (!cls)
+      return fprintf(stderr, "FAIL VrtlTrapTest: loadBytes\n"), 1;
+    JvmJit jit;
+    if (!jit.compile(rt, verifyIr, dumpIr))
+      return fprintf(stderr, "FAIL VrtlTrapTest: jit.compile\n"), 1;
+    JMethod* mRun = rt.findMethod(cls, "run", "()I");
+    u64 trapsBefore = VmTrapRegistry::instance().trapsHandled();
+    int32_t res = invokeMethod(rt, *cls, *mRun, {}).i();
+    u64 trapsAfter = VmTrapRegistry::instance().trapsHandled();
+    if (res != 31)
+      return fprintf(stderr, "FAIL VrtlTrapTest: res=%d (expected 31)\n", res), 1;
+    if (VmTrapRegistry::supported() && trapsAfter < trapsBefore + 3)
+      return fprintf(stderr, "FAIL VrtlTrapTest: expected >=3 implicit traps, got %llu\n",
+                     (unsigned long long)(trapsAfter - trapsBefore)),
+             1;
+    gHeap.freeAll();
+  }
+
+  // 2. Op::PatchJmp (jitPatchBranch) CHA stub invalidation + CMS VmSpecSiteTracker adaptive fallback
+  {
+    JvmRuntime rt;
+    initRuntimeStreams(rt);
+    ClassWriter cwBase("PatchBase");
+    {
+      ByteBuf c;
+      c.put({0x10, 11, 0xac});
+      cwBase.addMethod(0x0001, "val", "()I", 2, 1, c);
+    }
+    auto bBase = cwBase.finish();
+    JClass* baseCls = rt.loadBytes(bBase.data(), bBase.size());
+    if (!baseCls)
+      return fprintf(stderr, "FAIL PatchJmp: load PatchBase\n"), 1;
+
+    static auto fastFn = +[](intptr_t x) -> intptr_t { return x + 100; };
+    static auto slowFn = +[](intptr_t x) -> intptr_t { return x + 200; };
+    u64 siteKey = VmSpecSiteTracker::makeSiteKey(baseCls, 12);
+    void* stub = rt.registerChaPatchStub(baseCls, "val", "()I", siteKey, IT_W, {IT_W}, (void*)fastFn, (void*)slowFn,
+                                         nullptr);
+    if (!stub)
+      return fprintf(stderr, "FAIL PatchJmp: registerChaPatchStub returned null\n"), 1;
+    auto callStub = (intptr_t (*)(intptr_t))stub;
+    intptr_t r1 = callStub(5);
+    if (r1 != 105)
+      return fprintf(stderr, "FAIL PatchJmp: pre-patch got %lld (expected 105)\n", (long long)r1), 1;
+
+    // Dynamically load an overriding subclass -> triggers CHA invalidation -> jitPatchBranch to slowFn!
+    ClassWriter cwSub("PatchSub", "PatchBase");
+    {
+      ByteBuf c;
+      c.put({0x10, 22, 0xac});
+      cwSub.addMethod(0x0001, "val", "()I", 2, 1, c);
+    }
+    auto bSub = cwSub.finish();
+    if (!rt.loadBytes(bSub.data(), bSub.size()))
+      return fprintf(stderr, "FAIL PatchJmp: load PatchSub\n"), 1;
+    intptr_t r2 = callStub(5);
+    if (r2 != 205)
+      return fprintf(stderr, "FAIL PatchJmp: post-patch got %lld (expected 205)\n", (long long)r2), 1;
+    if (rt.specTracker.faultCount(siteKey) != 1 || !rt.specTracker.canSpeculate(siteKey))
+      return fprintf(stderr, "FAIL CMS tracker: unexpected count=%u\n", rt.specTracker.faultCount(siteKey)), 1;
+    // Two more faults cross kDefaultMaxFaults (3) and disable speculation permanently
+    rt.specTracker.recordFault(siteKey);
+    bool crossed = rt.specTracker.recordFault(siteKey);
+    if (!crossed || rt.specTracker.canSpeculate(siteKey))
+      return fprintf(stderr, "FAIL CMS tracker: did not disable speculation at threshold\n"), 1;
+    gHeap.freeAll();
+  }
+
+  // 3. Lazy Tier-1 vmCompileSingleFunc (coldCodeCache) + async Tier-2 escalation (hotCodeCache)
+  {
+    JvmRuntime rt;
+    initRuntimeStreams(rt);
+    ClassWriter cw("LazyTier1Test");
+    {
+      // static int addMul(int a, int b) { return a * 3 + b; }
+      ByteBuf c;
+      c.put({0x1a, 0x06, 0x68, 0x1b, 0x60, 0xac});
+      cw.addMethod(0x0009, "addMul", "(II)I", 2, 2, c);
+    }
+    auto bytes = cw.finish();
+    JClass* cls = rt.loadBytes(bytes.data(), bytes.size());
+    JMethod* m = cls ? rt.findMethod(cls, "addMul", "(II)I") : nullptr;
+    if (!m)
+      return fprintf(stderr, "FAIL LazyTier1Test: missing method\n"), 1;
+    rt.jitEnabled = true;
+    rt.compileMethodTier1(m);
+    if (!m->jitFn || m->jitTier != 1)
+      return fprintf(stderr, "FAIL LazyTier1Test: tier1 compile failed (tier=%u)\n", m->jitTier), 1;
+    int32_t v1 = invokeMethod(rt, *cls, *m, {JVal::ofInt(7), JVal::ofInt(4)}).i();
+    if (v1 != 25)
+      return fprintf(stderr, "FAIL LazyTier1Test: tier1 res=%d (expected 25)\n", v1), 1;
+    rt.enqueueAsyncMethod(m, 2);
+    rt.asyncJit.flush();
+    rt.installAsyncJit();
+    int32_t v2 = invokeMethod(rt, *cls, *m, {JVal::ofInt(10), JVal::ofInt(5)}).i();
+    if (m->jitTier != 2 || v2 != 35)
+      return fprintf(stderr, "FAIL LazyTier1Test: tier2 res=%d tier=%u\n", v2, m->jitTier), 1;
+    gHeap.freeAll();
+  }
+  return 0;
+}
+
+static int runSelfTest(bool bench, bool verifyIr, bool dumpIr) {
   i64 rem = -1;
   if (vm_rt_detail::divmoddi4(INT64_MIN, -1, &rem) != INT64_MIN || rem != 0)
     return fprintf(stderr, "FAIL divmoddi4 overflow\n"), 1;
@@ -16188,6 +16396,9 @@ __attribute__((noinline, cold)) static int runSelfTest(bool bench, bool verifyIr
     if (runJvmCore8Tests(verifyIr, dumpIr) != 0)
       return 1;
     printf("CORE 8 & CORRECTNESS TESTS PASSED (JIT StackOverflowError/tail-rec/monitorenter-try/long-div0/multianewarray, ACC_VOLATILE fences+spin-wait, <clinit> non-RO/inherited-invokestatic, dynamic checkcast/instanceof, System.arraycopy ASE+covariance+inline-fast-path, indy poly/ctor/iface/array refs + jsr/ret, Enum.valueOf, Collections binarySearch/reverseOrder/checkedList, Arrays copyOfRange/mismatch/compareUnsigned/deep*/setAll/parallelPrefix/FP-sort, Double/Float canonical NaN+IEEE, BigInt modPow/modInverse/bits, BigDec stripTrailingZeros/MathContext, Path relativize/resolveSibling)\n");
+    if (runJvmVrtlJitTests(verifyIr, dumpIr) != 0)
+      return 1;
+    printf("VRTL/CMS JIT PRIMITIVES TESTS PASSED (Op::LoadTrap/StoreTrap implicit NPE, Op::PatchJmp CHA invalidation + CMS fault-counted fallback, lazy Tier-1 jitCompileFunc + hot/cold arenas)\n");
   }
   return 0;
 }

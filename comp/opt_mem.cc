@@ -101,10 +101,26 @@ void Opt::unreadSlots() {
 // address of). A store of an integer constant over whole fields (the
 // zeroing of a declaration) becomes one per field, of its bytes there.
 // Its debug variable becomes unavailable.
+static bool trapsTouchSlots(const IRFunc* f) {
+  if (!f->hasTraps)
+    return false;
+  for (const Block* b : f->blocks)
+    for (const Inst* i : b->insts)
+      if (!i->dead && (i->op == Op::LoadTrap || i->op == Op::StoreTrap) && i->tgt[0]) {
+        const Block* tb = i->tgt[0];
+        if (tb->succs.n)
+          return true;
+        for (const Inst* ti : tb->insts)
+          if (!ti->dead && (ti->op == Op::Slot || ti->op == Op::Load || ti->op == Op::Store))
+            return true;
+      }
+  return false;
+}
+
 void Opt::sroa() {
   if (f->slots.n)
     unreadSlots();
-  if (f->hasEh || f->hasTraps)
+  if (f->hasEh || trapsTouchSlots(f))
     return;
   struct Acc {
     Inst* u;
@@ -469,7 +485,7 @@ void Opt::sroa() {
 
 void Opt::promote() {
   u32 ns = f->slots.n;
-  if (f->hasEh || f->hasTraps || !ns)
+  if (f->hasEh || trapsTouchSlots(f) || !ns)
     return;
   Vec<u8>& bad = scrByte;
   Vec<u8>& kind = scrByte2;
@@ -1730,7 +1746,7 @@ void Opt::laneSums() {
 // other types are casts (VecUnit::casts).
 void Opt::promoteVectors() {
   u32 ns = f->slots.n;
-  if (f->hasEh || f->hasTraps || !ns)
+  if (f->hasEh || trapsTouchSlots(f) || !ns)
     return;
   auto zero = [](Inst* v) { return v->op == Op::VSplat && isC(v->args[0]) && !v->args[0]->imm; };
   // the accesses of each slot, all of one size or none
@@ -3536,9 +3552,19 @@ RIVR_NOINLINE bool Opt::walkLoads(bool apply, bool pre) {
     return true;
   };
 
+  Vec<u8> isTrapTgt;
+  if (f->hasTraps) {
+    isTrapTgt.assign(f->blocks.n, 0);
+    for (Block* tb : f->blocks)
+      for (Inst* ti : tb->insts)
+        if (!ti->dead && (ti->op == Op::LoadTrap || ti->op == Op::StoreTrap) && ti->tgt[0])
+          isTrapTgt[ti->tgt[0]->id] = 1;
+  }
+  auto isPadBlk = [&](const Block* bk) -> bool { return bk->isEhPad || (isTrapTgt.n && isTrapTgt[bk->id]); };
+
   auto visit = [&](Block* b) {
     // what the blocks between the dominator and b overwrite
-    if (b->isEhPad)
+    if (isPadBlk(b))
       pad();
     if (b->id && live) {
       Vec<Block*>& work = scrBlocks;
@@ -3553,7 +3579,7 @@ RIVR_NOINLINE bool Opt::walkLoads(bool apply, bool pre) {
       from(b);
       for (u32 k = 0; k < work.n && live; k++) {
         at = work[k];
-        if (at->isEhPad)
+        if (isPadBlk(at))
           pad();
         if (blkMem[at->id].flags & (BM_STORE | BM_CALL | BM_VOL | BM_SLOTEND))
           for (u32 q = first[at->id]; q < first[at->id + 1]; q++)
@@ -3565,7 +3591,7 @@ RIVR_NOINLINE bool Opt::walkLoads(bool apply, bool pre) {
     // Existing-phi load availability: if every predecessor of join block b
     // leaves a dominating address holding the corresponding incoming value of
     // an existing Phi p, then memory at that address holds p on entry to b.
-    if (apply && !b->isEhPad && b->preds.n >= 2 && b->preds.n <= 8 && b->insts.n && b->insts[0]->op == Op::Phi) {
+    if (apply && !isPadBlk(b) && b->preds.n >= 2 && b->preds.n <= 8 && b->insts.n && b->insts[0]->op == Op::Phi) {
       auto clobbersPhiLoad = [&](const MemOp& xm, Inst* l0, const MemOp& lm, Block* cur) -> bool {
         Inst* mi = xm.i;
         if (mi->dead || xm.noop)
@@ -3632,7 +3658,7 @@ RIVR_NOINLINE bool Opt::walkLoads(bool apply, bool pre) {
           bool edgeOk = false;
           Block* cur = pr;
           for (u32 hop = 0; hop < 4 && cur; hop++) {
-            if (cur->isEhPad)
+            if (isPadBlk(cur))
               break;
             bool found = false, clob = false;
             u32 q0 = first[cur->id], q1 = first[cur->id + 1];

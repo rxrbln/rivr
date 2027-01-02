@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
 #include "wasm_gc.h"
+#include "../vm_slab.h"
 
 #include <algorithm>
 #include <cstdlib>
@@ -76,7 +77,7 @@ GcHeap::GcHeap() {
 GcHeap::~GcHeap() {
   for (Cells& c : _cells)
     for (Block* b : c.blocks)
-      std::free(b);
+      vmFreeChunk(b, kBlockBytes);
   for (auto& [at, large] : _large)
     std::free(large.memory);
 }
@@ -143,7 +144,7 @@ void GcHeap::refill(size_t cls) {
     sweep(*c.blocks[c.next++]);
   if (_free[cls])
     return;
-  void* memory = std::aligned_alloc(kBlockBytes, kBlockBytes);
+  void* memory = vmAllocChunk(kBlockBytes, kBlockBytes);
   if (!memory)
     return;
   Block* b = new (memory) Block;
@@ -290,23 +291,8 @@ void GcHeap::finish() {
   _limit = std::max(kMinLimit, _live);
 }
 
-// Reads the stack from its own frame to `outer` as words, which are not all variables of this function. The addresses of
-// variables would not do: AddressSanitizer has these elsewhere
-__attribute__((noinline, no_sanitize("address"))) static void markWords(GcHeap& heap, uintptr_t outer) {
-  const uintptr_t inner = reinterpret_cast<uintptr_t>(__builtin_frame_address(0));
-  const uintptr_t mask = ~(sizeof(uintptr_t) - 1);
-  const auto* end = reinterpret_cast<const uintptr_t*>(std::max(inner, outer) & mask);
-  for (const auto* at = reinterpret_cast<const uintptr_t*>(std::min(inner, outer) & mask); at < end; at++)
-    heap.markWord(*at);
-}
-
 void GcHeap::markStack() {
-  const uintptr_t outer = outermostCall();
-  if (!outer)
-    return;
-  __builtin_unwind_init();  // saves the registers that belong to the callers
-  markWords(*this, outer);
-  __asm__ volatile("");  // no tail call, which would drop them
+  vmScanCStack(outermostCall(), [&](uintptr_t word) { markWord(word); });
 }
 
 }  // namespace rivr_wasm

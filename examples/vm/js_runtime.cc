@@ -887,6 +887,7 @@ void JSRuntime::markShapeObjSlotPoly(u32 sid, u32 slot) {
   }
   if (__builtin_expect(!victims.empty(), 0)) {
     protoEpoch++;
+    protoWatch.invalidate();
     invalidateProtos(victims);
   }
 }
@@ -908,6 +909,7 @@ void JSRuntime::invalidateObjSlotTarget(u32 targetSid) {
     objTargetProtoDeps.erase(pit);
     if (!victims.empty()) {
       protoEpoch++;
+      protoWatch.invalidate();
       invalidateProtos(victims);
     }
   }
@@ -1107,33 +1109,17 @@ void JSRuntime::invalidateAllJit(const char*) {
 }
 
 void JSRuntime::indexJitPatchSites(JitImage& img) {
-  auto addSym = [&](Sym s) {
+  patchIdx.index(img, [](Sym s) {
     const char* nm = S(s);
-    if (nm && nm[0] == 'j' && nm[1] == 's' && nm[2] == '_' && nm[3] == 'p' && (nm[4] == 'e' || nm[4] == 'f') && nm[5] == '_') {
-      auto& vec = extPatchIdx[s];
-      if (vec.empty() || vec.back() != &img)
-        vec.push_back(&img);
-    }
-  };
-  for (const auto& e : img.extGot)
-    addSym(e.first);
-  for (const auto& e : img.extRel32)
-    addSym(e.first);
+    return nm && nm[0] == 'j' && nm[1] == 's' && nm[2] == '_' && nm[3] == 'p' && (nm[4] == 'e' || nm[4] == 'f') && nm[5] == '_';
+  });
 }
 
 void JSRuntime::patchJitCallers(JSProto* p, void* entryPtr, void* fastPtr) {
-  if (entryPtr) {
-    Sym sym = strtab.internf("js_pe_%u", p->id);
-    if (auto it = extPatchIdx.find(sym); it != extPatchIdx.end())
-      for (JitImage* img : it->second)
-        img->patchCallSym(sym, entryPtr);
-  }
-  if (fastPtr) {
-    Sym sym = strtab.internf("js_pf_%u", p->id);
-    if (auto it = extPatchIdx.find(sym); it != extPatchIdx.end())
-      for (JitImage* img : it->second)
-        img->patchCallSym(sym, fastPtr);
-  }
+  if (entryPtr)
+    patchIdx.patchSym(strtab.internf("js_pe_%u", p->id), entryPtr);
+  if (fastPtr)
+    patchIdx.patchSym(strtab.internf("js_pf_%u", p->id), fastPtr);
 }
 
 [[gnu::noinline, gnu::cold]] bool JSRuntime::jitPaceReady() {
@@ -1220,9 +1206,14 @@ void JSRuntime::patchJitCallers(JSProto* p, void* entryPtr, void* fastPtr) {
       } else if (ek == 0) {
         if (!forceInst && res->tier < p->jitTier)
           continue;
+        if (p->jitEntry && p->jitTier == 1 && res->tier >= 2)
+          p->preserveBaseline(jitInvalidEpoch);
         p->jitEntry = (JitEntryFn)ex.ptr;
         p->jitTried = true;
         p->jitTier = (ex.kind & 128u) ? std::min<u8>(res->tier, 2u) : res->tier;
+        p->deoptState.resetForTierUp();
+        if (res->tier == 1 || (p->noSpecDeopt && !p->baselineEntry))
+          p->preserveBaseline(jitInvalidEpoch);
         if (res->tier == 2 && p->jitTier2Ms == 0)
           p->jitTier2Ms = (u32)std::max(1.0, vmNowMs() - startTimeMs);
         if (res->tier >= 2)
@@ -1256,6 +1247,10 @@ void JSRuntime::patchJitCallers(JSProto* p, void* entryPtr, void* fastPtr) {
         p->jitFast = ex.ptr;
         p->jitFastFixed = true;
         p->jitCanAlloc = (ex.kind & 32u) == 0;
+        if (p->baselineEntry == p->jitEntry && p->deoptState.baselineEpoch == jitInvalidEpoch) {
+          p->baselineFast = ex.ptr;
+          p->baselineFastFixed = true;
+        }
         p->updateJitFastKey();
         patchJitCallers(p, nullptr, ex.ptr);
       } else if (ek == 2) {
@@ -3646,10 +3641,10 @@ void JSRuntime::sweepLazyBackground(u32 budget) {
   if (shortStrCacheDirty && shortStrCache) {
     bool anyLive = false;
     for (auto& e : shortStrCache->entries) {
-      if (e.s) {
-        if (!(e.s->flags & GC_PIN) && !StrSlabPool::isMarkedBit(e.s)) {
+      if (e.val) {
+        if (!(e.val->flags & GC_PIN) && !StrSlabPool::isMarkedBit(e.val)) {
           e.key = 0;
-          e.s = nullptr;
+          e.val = nullptr;
         } else {
           anyLive = true;
         }
@@ -4319,6 +4314,7 @@ void JSRuntime::markShapeNonNum(u32 sid, u64 bits) {
       shapeGuardEpoch++;
     if (__builtin_expect(!numVictims.empty(), 0)) {
       protoEpoch++;
+      protoWatch.invalidate();
       invalidateProtos(numVictims);
     }
     bumpObjMetaEpoch();
@@ -4360,6 +4356,7 @@ void JSRuntime::markShapeNonNumExt(u32 sid, u32 wi, u64 bits) {
     numFieldEpoch++;
     if (__builtin_expect(!numVictims.empty(), 0)) {
       protoEpoch++;
+      protoWatch.invalidate();
       invalidateProtos(numVictims);
     }
     bumpObjMetaEpoch();
@@ -4410,6 +4407,7 @@ void JSRuntime::markShapeNonBool(u32 sid, u64 bits) {
   if (bumped) {
     if (__builtin_expect(!boolVictims.empty(), 0)) {
       protoEpoch++;
+      protoWatch.invalidate();
       invalidateProtos(boolVictims);
     }
     bumpObjMetaEpoch();
@@ -4823,6 +4821,8 @@ void JSRuntime::markProtoValChain(JSVal pv) {
     return objBump++;
   if (objPool.freeList)
     return objPool.popFree();
+  if (objPool.takeBumpTail(objBumpStart, objBump, objEnd))
+    return objBump++;
   if (objPool.nEmpty()) {
     JSObject* mem = objPool.allocChunk();
     objBump = objBumpStart = mem;
@@ -4840,6 +4840,8 @@ void JSRuntime::markProtoValChain(JSVal pv) {
     }
     if (objPool.freeList)
       return objPool.popFree();
+    if (objPool.takeBumpTail(objBumpStart, objBump, objEnd))
+      return objBump++;
   }
   for (u32 tries = 0; tries < 4u && objPool.hasUnswept(); tries++) {
     objPool.selectSparsestUnswept();
@@ -4856,6 +4858,8 @@ void JSRuntime::markProtoValChain(JSVal pv) {
     }
     if (objPool.freeList)
       return objPool.popFree();
+    if (objPool.takeBumpTail(objBumpStart, objBump, objEnd))
+      return objBump++;
   }
   if (gcSweepRunning.load(std::memory_order_acquire)) {
     ConcSweepJob job{};
@@ -4898,10 +4902,12 @@ void JSRuntime::markProtoValChain(JSVal pv) {
       }
       if (objPool.freeList)
         return objPool.popFree();
+      if (objPool.takeBumpTail(objBumpStart, objBump, objEnd))
+        return objBump++;
     }
   }
-  if (refillFromHoles(objPool, [&] { return sweepOneObjChunk(true); }))
-    return objPool.popFree();
+  if (JSObject* h = takeFromHoles(objPool, objBumpStart, objBump, objEnd, [&] { return sweepOneObjChunk(true); }))
+    return h;
   sweepLazyBackground(2);
   JSObject* mem = objPool.allocChunk();
   if (!mem)
@@ -4961,6 +4967,8 @@ void JSRuntime::setProtoOfNew(JSObject* o, JSVal proto) {
     return arrBump++;
   if (arrPool.freeList)
     return arrPool.popFree();
+  if (arrPool.takeBumpTail(arrBumpStart, arrBump, arrEnd))
+    return arrBump++;
   if (arrPool.nEmpty()) {
     JSArray* mem = arrPool.allocChunk();
     arrBump = arrBumpStart = mem;
@@ -4978,6 +4986,8 @@ void JSRuntime::setProtoOfNew(JSObject* o, JSVal proto) {
     }
     if (arrPool.freeList)
       return arrPool.popFree();
+    if (arrPool.takeBumpTail(arrBumpStart, arrBump, arrEnd))
+      return arrBump++;
   }
   for (u32 tries = 0; tries < 4u && arrPool.hasUnswept(); tries++) {
     arrPool.selectSparsestUnswept();
@@ -4994,9 +5004,11 @@ void JSRuntime::setProtoOfNew(JSObject* o, JSVal proto) {
     }
     if (arrPool.freeList)
       return arrPool.popFree();
+    if (arrPool.takeBumpTail(arrBumpStart, arrBump, arrEnd))
+      return arrBump++;
   }
-  if (refillFromHoles(arrPool, [&] { return sweepOneArrChunk(true); }))
-    return arrPool.popFree();
+  if (JSArray* h = takeFromHoles(arrPool, arrBumpStart, arrBump, arrEnd, [&] { return sweepOneArrChunk(true); }))
+    return h;
   sweepLazyBackground(2);
   JSArray* mem = arrPool.allocChunk();
   if (!mem)
@@ -5228,7 +5240,7 @@ void JSRuntime::arrDefineElem(JSArray* a, u32 idx, JSVal v) {
   ArraySlabPool::markDirty(a);
 }
 
-void JSRuntime::arrEnsure(JSArray* a, u32 need) {
+void JSRuntime::arrEnsure(JSArray* a, u32 need, bool mayCollect) {
   if (need <= a->cap)
     return;
   if (need > kMaxDenseArr)
@@ -5241,10 +5253,15 @@ void JSRuntime::arrEnsure(JSArray* a, u32 need) {
       JSVal* nd = nullptr;
       if (newPooled) {
         u32 vcap = 0;
-        nd = buffer([&] { return arrDataPool.alloc((ncap + 1) >> 1, vcap); });
+        nd = buffer([&] {
+          if (JSVal* p = arrDataPool.alloc((ncap + 1) >> 1, vcap))
+            return p;
+          return (JSVal*)nullptr;
+        },
+                    mayCollect);
         ncap = vcap * 2;
       } else {
-        nd = mallocBuffer<JSVal>((size_t)ncap * sizeof(int32_t));
+        nd = mallocBuffer<JSVal>((size_t)ncap * sizeof(int32_t), mayCollect);
       }
       noteGrown(a, (size_t)ncap * sizeof(int32_t));
       if (copyN)
@@ -5258,7 +5275,7 @@ void JSRuntime::arrEnsure(JSArray* a, u32 need) {
       a->data = nd;
       ArraySlabPool::markDirty(a);
     } else {
-      JSVal* nd = (JSVal*)buffer([&] { return std::realloc(a->data, (size_t)ncap * sizeof(int32_t)); });
+      JSVal* nd = (JSVal*)buffer([&] { return std::realloc(a->data, (size_t)ncap * sizeof(int32_t)); }, mayCollect);
       noteGrown(a, (size_t)ncap * sizeof(int32_t));
       a->data = nd;
     }
@@ -5269,7 +5286,8 @@ void JSRuntime::arrEnsure(JSArray* a, u32 need) {
   u32 copyN = std::min(a->len, a->cap);
   if (a->data == a->inlineData || (a->flags & ARR_POOLED_DATA)) {
     bool newPooled = (ncap <= SmallArrDataPool::kMaxCap);
-    JSVal* nd = newPooled ? buffer([&] { return arrDataPool.alloc(ncap, ncap); }) : mallocBuffer<JSVal>((size_t)ncap * sizeof(JSVal));
+    JSVal* nd = newPooled ? buffer([&] { return arrDataPool.alloc(ncap, ncap); }, mayCollect)
+                          : mallocBuffer<JSVal>((size_t)ncap * sizeof(JSVal), mayCollect);
     noteGrown(a, (size_t)ncap * sizeof(JSVal));
     if (copyN)
       memcpy(nd, a->data, copyN * sizeof(JSVal));
@@ -5282,7 +5300,7 @@ void JSRuntime::arrEnsure(JSArray* a, u32 need) {
     a->data = nd;
     ArraySlabPool::markDirty(a);
   } else {
-    JSVal* nd = (JSVal*)buffer([&] { return std::realloc(a->data, (size_t)ncap * sizeof(JSVal)); });
+    JSVal* nd = (JSVal*)buffer([&] { return std::realloc(a->data, (size_t)ncap * sizeof(JSVal)); }, mayCollect);
     noteGrown(a, (size_t)ncap * sizeof(JSVal));
     a->data = nd;
   }
@@ -5391,6 +5409,8 @@ JSTypedArray* JSRuntime::newTypedView(JSTypedArray* base, u32 off, u32 len) {
     return strBump++;
   if (strPool.freeList)
     return strPool.popFree();
+  if (strPool.takeBumpTail(strBumpStart, strBump, strEnd))
+    return strBump++;
   if (strPool.nEmpty()) {
     JSString* mem = strPool.allocChunk();
     strBump = strBumpStart = mem;
@@ -5408,6 +5428,8 @@ JSTypedArray* JSRuntime::newTypedView(JSTypedArray* base, u32 off, u32 len) {
     }
     if (strPool.freeList)
       return strPool.popFree();
+    if (strPool.takeBumpTail(strBumpStart, strBump, strEnd))
+      return strBump++;
   }
   for (u32 tries = 0; tries < 4u && strPool.hasUnswept(); tries++) {
     strPool.selectSparsestUnswept();
@@ -5424,9 +5446,11 @@ JSTypedArray* JSRuntime::newTypedView(JSTypedArray* base, u32 off, u32 len) {
     }
     if (strPool.freeList)
       return strPool.popFree();
+    if (strPool.takeBumpTail(strBumpStart, strBump, strEnd))
+      return strBump++;
   }
-  if (refillFromHoles(strPool, [&] { return sweepOneStrChunk(true); }))
-    return strPool.popFree();
+  if (JSString* h = takeFromHoles(strPool, strBumpStart, strBump, strEnd, [&] { return sweepOneStrChunk(true); }))
+    return h;
   sweepLazyBackground(2);
   JSString* mem = strPool.allocChunk();
   if (!mem)
@@ -5942,6 +5966,8 @@ JSString* JSRuntime::newShortAscii(std::string_view a, std::string_view b, std::
   uvBump = uvEnd = uvBumpStart = nullptr;
   if (uvPool.freeList)
     return uvPool.popFree();
+  if (uvPool.takeBumpTail(uvBumpStart, uvBump, uvEnd))
+    return uvBump++;
   if (uvPool.nEmpty()) {
     Upval* mem = uvPool.allocChunk();
     uvBump = uvBumpStart = mem;
@@ -5960,9 +5986,11 @@ JSString* JSRuntime::newShortAscii(std::string_view a, std::string_view b, std::
     }
     if (uvPool.freeList)
       return uvPool.popFree();
+    if (uvPool.takeBumpTail(uvBumpStart, uvBump, uvEnd))
+      return uvBump++;
   }
-  if (refillFromHoles(uvPool, [&] { return sweepOneUvChunk(true); }))
-    return uvPool.popFree();
+  if (Upval* h = takeFromHoles(uvPool, uvBumpStart, uvBump, uvEnd, [&] { return sweepOneUvChunk(true); }))
+    return h;
   Upval* mem = uvPool.allocChunk();
   if (!mem)
     return cellWithoutChunk(uvPool, uvBumpStart, uvBump, uvEnd, false);
@@ -5994,6 +6022,8 @@ JSString* JSRuntime::newShortAscii(std::string_view a, std::string_view b, std::
     return clBump++;
   if (clPool.freeList)
     return clPool.popFree();
+  if (clPool.takeBumpTail(clBumpStart, clBump, clEnd))
+    return clBump++;
   if (clPool.nEmpty()) {
     JSClosure* mem = clPool.allocChunk();
     clBump = clBumpStart = mem;
@@ -6012,9 +6042,11 @@ JSString* JSRuntime::newShortAscii(std::string_view a, std::string_view b, std::
     }
     if (clPool.freeList)
       return clPool.popFree();
+    if (clPool.takeBumpTail(clBumpStart, clBump, clEnd))
+      return clBump++;
   }
-  if (refillFromHoles(clPool, [&] { return sweepOneClChunk(true); }))
-    return clPool.popFree();
+  if (JSClosure* h = takeFromHoles(clPool, clBumpStart, clBump, clEnd, [&] { return sweepOneClChunk(true); }))
+    return h;
   JSClosure* mem = clPool.allocChunk();
   if (!mem)
     return cellWithoutChunk(clPool, clBumpStart, clBump, clEnd, true);

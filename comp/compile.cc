@@ -2231,7 +2231,7 @@ RIVR_NOINLINE static void hookArrays(IRModule& M, Obj& o) {
   o.finiArray = make(fini, "__rivr_fini_array");
 }
 
-static void fillDefaultAbi(const IRModule& M, IRFunc* f);
+static bool fillDefaultAbi(const IRModule& M, IRFunc* f);
 
 // a function of the C library by name, of words
 static IRFunc* cFunction(IRModule& M, const char* name, u32 nparams, u8 ret) {
@@ -2923,9 +2923,9 @@ RIVR_NOINLINE static void wrapMain(IRModule& M, bool libc, bool libcExit) {
   M.mainIdx = w->index;
 }
 
-static void fillDefaultAbi(const IRModule& M, IRFunc* f) {
+static bool fillDefaultAbi(const IRModule& M, IRFunc* f) {
   if (f->abi.locFirst.n >= f->nparams && (!f->retVal || f->abi.rets.n))
-    return;
+    return false;
   auto scalarArg = [&](AbiArg& a, u8 ty) {
     a.ty = ty;
     if (ty == IT_VOID)
@@ -2949,9 +2949,13 @@ static void fillDefaultAbi(const IRModule& M, IRFunc* f) {
   scalarArg(ret, f->retTy);
   AbiSig sig;
   abiSignature(M, params, ret, sig, f->variadic, f->abi.cc);
+  bool floatAsWord = false;
   for (u32 k = 0; k < f->nparams; k++)
-    if (const Vec<AbiPiece>& x = sig.params[k].pieces; isFloatTy(f->paramTy[k]) && x.n == 1)
+    if (const Vec<AbiPiece>& x = sig.params[k].pieces; isFloatTy(f->paramTy[k]) && x.n == 1) {
+      if (!isFloatTy(x[0].ty))
+        floatAsWord = true;
       f->paramTy[k] = x[0].ty;
+    }
   f->abi.locs = std::move(sig.locs);
   f->abi.rets = std::move(sig.rets);
   f->abi.locFirst = std::move(sig.locFirst);
@@ -2960,13 +2964,36 @@ static void fillDefaultAbi(const IRModule& M, IRFunc* f) {
     f->abi.retTy.push(f->retTy);
   f->abi.argStack = sig.argStack;
   f->abi.pop = sig.pop;
+  return floatAsWord;
 }
 
 // floats that the default signatures pass as words (MIPS o32 after an integer, SPARC V8, RISC-V after the eighth)
 static void floatsAsWords(IRModule& M, IRFunc* f) {
   auto word = [](u8 ty, u8 param) { return isFloatTy(ty) && !isFloatTy(param); };
   for (Block* b : f->blocks) {
+    bool need = false;
+    for (Inst* i : b->insts) {
+      if (i->dead)
+        continue;
+      if (i->op == Op::Arg && (u32)i->imm < f->paramTy.n && word(i->ty, f->paramTy[(u32)i->imm])) {
+        need = true;
+        break;
+      }
+      if (i->op == Op::Call) {
+        const Vec<u8>& params = M.funcs[(u32)i->imm]->paramTy;
+        for (u32 k = 0; k < i->args.n && k < params.n; k++)
+          if (word(i->args[k]->ty, params[k])) {
+            need = true;
+            break;
+          }
+        if (need)
+          break;
+      }
+    }
+    if (!need)
+      continue;
     Vec<Inst*> out;
+    out.reserve(b->insts.n + 4);
     for (Inst* i : b->insts) {
       if (i->op == Op::Arg && !i->dead && (u32)i->imm < f->paramTy.n && word(i->ty, f->paramTy[(u32)i->imm])) {
         Inst* w = f->newInst(Op::Arg, f->paramTy[(u32)i->imm], b, i->loc);
@@ -3006,10 +3033,29 @@ void compileIR(IRModule& M, Target& T, const CompileOptions& opt, Obj& o, bool c
   bool lib = opt.object || opt.shared || !M.hasMain;
   if (!configured) {
     configureIRModule(M, T, opt, features, false);
-    for (IRFunc* f : M.funcs)
-      fillDefaultAbi(M, f);
-    for (IRFunc* f : M.funcs)
-      floatsAsWords(M, f);
+    bool anyFloatWord = false;
+    if (opt.dumpIr) {
+      for (IRFunc* f : M.funcs)
+        anyFloatWord |= fillDefaultAbi(M, f);
+    } else {
+      for (IRFunc* f : M.funcs) {
+        if (!f->blocks.n && !f->exported && f->index != M.mainIdx)
+          continue;
+        anyFloatWord |= fillDefaultAbi(M, f);
+        for (Block* b : f->blocks)
+          for (Inst* i : b->insts)
+            if (!i->dead && (i->op == Op::Call || i->op == Op::Func) && (u32)i->imm < M.funcs.n)
+              anyFloatWord |= fillDefaultAbi(M, M.funcs[(u32)i->imm]);
+      }
+      for (const Global& g : M.globals)
+        for (const GlobalRef& r : g.refs)
+          if (r.func && r.index < M.funcs.n)
+            anyFloatWord |= fillDefaultAbi(M, M.funcs[r.index]);
+    }
+    if (anyFloatWord)
+      for (IRFunc* f : M.funcs)
+        if (f->blocks.n)
+          floatsAsWords(M, f);
   }
   M.wholeProgram = M.hasMain && !opt.object && !opt.shared && !opt.dynamic && !M.interpose && !M.dynamic && !T.jit;
   if (opt.profileGen && opt.profileUse)
@@ -3243,8 +3289,9 @@ bool jitCompileFunc(IRModule& M, IRFunc* f, Target& T, Obj& out, int optLevel) {
   configureIRModule(M, T, opt, features, false);
   M.wholeProgram = false;
   M.hostHelpers = true;
+  bool anyFloatWord = false;
   auto prepFn = [&](IRFunc* g) {
-    fillDefaultAbi(M, g);
+    anyFloatWord |= fillDefaultAbi(M, g);
     g->imported = !g->blocks.n && g->text < 0;
   };
   auto prepRefs = [&]() {
@@ -3255,7 +3302,8 @@ bool jitCompileFunc(IRModule& M, IRFunc* f, Target& T, Obj& out, int optLevel) {
   };
   prepFn(f);
   prepRefs();
-  floatsAsWords(M, f);
+  if (anyFloatWord)
+    floatsAsWords(M, f);
 
   lowerVec16(M, f);
   if (f->slots.n)

@@ -495,45 +495,158 @@ static void* BLOCK_CALL tlsBlock(const JitTls* t) {
 }
 #endif
 
-// The symbols of the host, of several with one name the first; many of them are sorted
-struct HostSyms {
-  Vec<const JitSym*> syms;
-  bool sorted = false;
+void JitSymTable::clear() {
+  syms.clear();
+  keys.clear();
+  buckets.clear();
+  mask = 0;
+}
 
-  explicit HostSyms(const Vec<JitSym>* from) {
-    if (from)
-      for (const JitSym& s : *from)
-        if (s.name)
-          syms.push(&s);
-    sorted = syms.n > 32;
-    if (sorted)
-      std::sort(syms.p, syms.p + syms.n, [](const JitSym* a, const JitSym* b) {
-        const int c = strcmp(a->name, b->name);
-        return c ? c < 0 : a < b;
-      });
-  }
-  const JitSym* find(const char* name) const {
-    u32 lo = 0, hi = sorted ? syms.n : 0;
-    while (lo < hi) {
-      const u32 mid = lo + (hi - lo) / 2;
-      if (strcmp(syms[mid]->name, name) < 0)
-        lo = mid + 1;
-      else
-        hi = mid;
+void JitSymTable::reserve(u32 n) {
+  syms.reserve(n);
+  keys.reserve(n);
+  if (n * 2 > buckets.n) {
+    u32 cap = 16;
+    while (cap < n * 2)
+      cap <<= 1;
+    buckets.assign(cap, 0);
+    mask = cap - 1;
+    for (u32 i = 0; i < keys.n; i++) {
+      u32 h = (keys[i] * 2654435761u) & mask;
+      while (buckets[h])
+        h = (h + 1) & mask;
+      buckets[h] = i + 1;
     }
-    for (const u32 end = sorted ? std::min(lo + 1, syms.n) : syms.n; lo < end; lo++)
-      if (!strcmp(syms[lo]->name, name))
-        return syms[lo];
+  }
+}
+
+void JitSymTable::add(const char* name, void* addr, bool fixed) {
+  if (!name)
+    return;
+  Sym sym = strtab.intern(name);
+  if (buckets.n) {
+    u32 h = (sym * 2654435761u) & mask;
+    while (buckets[h]) {
+      if (keys[buckets[h] - 1] == sym)
+        return;  // first wins
+      h = (h + 1) & mask;
+    }
+  }
+  u32 idx = syms.n;
+  syms.push(JitSym{name, addr, fixed});
+  keys.push(sym);
+  if ((syms.n + 1) * 2 > buckets.n) {
+    u32 cap = buckets.n ? buckets.n * 2 : 32;
+    buckets.assign(cap, 0);
+    mask = cap - 1;
+    for (u32 i = 0; i < keys.n; i++) {
+      u32 h = (keys[i] * 2654435761u) & mask;
+      while (buckets[h])
+        h = (h + 1) & mask;
+      buckets[h] = i + 1;
+    }
+  } else {
+    u32 h = (sym * 2654435761u) & mask;
+    while (buckets[h])
+      h = (h + 1) & mask;
+    buckets[h] = idx + 1;
+  }
+}
+
+void JitSymTable::build(const Vec<JitSym>& from) {
+  clear();
+  if (!from.n)
+    return;
+  reserve(from.n);
+  for (const JitSym& s : from)
+    add(s.name, s.addr, s.fixed);
+}
+
+const JitSym* JitSymTable::find(Sym sym) const {
+  if (!buckets.n)
     return nullptr;
+  for (u32 h = (sym * 2654435761u) & mask; buckets[h]; h = (h + 1) & mask)
+    if (keys[buckets[h] - 1] == sym)
+      return &syms[buckets[h] - 1];
+  return nullptr;
+}
+
+const JitSym* JitSymTable::find(const char* name) const {
+  return name && buckets.n ? find(strtab.intern(name)) : nullptr;
+}
+
+// Host symbol lookup: checks optional per-bundle Vec<JitSym> (first wins, O(N) hashed when
+// worthwhile) and optional reusable pre-hashed JitSymTable (O(1) by Sym, zero rebuild).
+struct HostSyms {
+  const Vec<JitSym>* raw = nullptr;
+  const JitSymTable* tab = nullptr;
+  Vec<u32> buckets;  // open addressing: index + 1 into *raw (0 = empty)
+  Vec<u32> hashes;
+  u32 mask = 0;
+
+  static u32 fnvHash(std::string_view sv) {
+    u32 h = 2166136261u;
+    for (char c : sv)
+      h = (h ^ (u8)c) * 16777619u;
+    return h;
+  }
+
+  HostSyms(const Vec<JitSym>* from, const JitSymTable* prebuilt, u32 nQueries) : raw(from), tab(prebuilt) {
+    if (!from || from->n <= 16 || nQueries <= 2)
+      return;
+    u32 cap = 32;
+    while (cap < from->n * 2)
+      cap <<= 1;
+    buckets.assign(cap, 0);
+    hashes.resize(from->n);
+    mask = cap - 1;
+    for (u32 i = 0; i < from->n; i++) {
+      const char* name = (*from)[i].name;
+      if (!name)
+        continue;
+      std::string_view sv(name);
+      u32 h = fnvHash(sv);
+      hashes[i] = h;
+      for (u32 b = h & mask;; b = (b + 1) & mask) {
+        u32 cur = buckets[b];
+        if (!cur) {
+          buckets[b] = i + 1;
+          break;
+        }
+        if (hashes[cur - 1] == h && std::string_view((*from)[cur - 1].name) == sv)
+          break;  // first wins
+      }
+    }
+  }
+  const JitSym* find(Sym sym, const char* name) const {
+    if (raw && raw->n) {
+      std::string_view sv(name);
+      if (buckets.n) {
+        u32 h = fnvHash(sv);
+        for (u32 b = h & mask;; b = (b + 1) & mask) {
+          u32 cur = buckets[b];
+          if (!cur)
+            break;
+          if (hashes[cur - 1] == h && std::string_view((*raw)[cur - 1].name) == sv)
+            return &(*raw)[cur - 1];
+        }
+      } else {
+        for (const JitSym& s : *raw)
+          if (s.name && std::string_view(s.name) == sv)
+            return &s;
+      }
+    }
+    return tab ? tab->find(sym) : nullptr;
   }
 };
 
-static void* resolveExt(const HostSyms& hostSyms, const Vec<void*>& libs, const char* name, bool weak = false) {
+static void* resolveExt(const HostSyms& hostSyms, const Vec<void*>& libs, Sym sym, bool weak = false) {
+  const char* name = S(sym);
 #ifdef TLS_BLOCKS
   if (std::string_view(name) == JIT_TLS_BLOCK)
     return (void*)tlsBlock;
 #endif
-  if (const JitSym* s = hostSyms.find(name); s && s->addr)
+  if (const JitSym* s = hostSyms.find(sym, name); s && s->addr)
     return s->addr;
   if (const HostHelper* h = hostHelper(name))  // libgcc's pass floats in integer registers on ARM
     return h->addr;
@@ -551,50 +664,108 @@ static void* resolveExt(const HostSyms& hostSyms, const Vec<void*>& libs, const 
   fatal("%s: undefined external symbol in JIT", name);
 }
 
-struct JitDualMapNode {
-  u8* rxBase;
+// Lock-free sorted snapshot table of dual-mapped RX -> RW regions for O(log N) patch lookup
+struct JitDualMapEntry {
+  uintptr_t rxBase;
+  uintptr_t rxEnd;
   u8* rwBase;
-  u64 size;
-  JitDualMapNode* next;
+};
+struct JitDualMapTable {
+  u32 n;
+  JitDualMapTable* prev;
+  JitDualMapEntry entries[1];
 };
 static std::atomic_flag jitDualMapLock = ATOMIC_FLAG_INIT;
-static JitDualMapNode* jitDualMapHead = nullptr;
+static std::atomic<JitDualMapTable*> jitDualMapTable{nullptr};
+
+static struct JitDualMapCleanup {
+  ~JitDualMapCleanup() {
+    JitDualMapTable* t = jitDualMapTable.exchange(nullptr, std::memory_order_acq_rel);
+    while (t) {
+      JitDualMapTable* prev = t->prev;
+      free(t);
+      t = prev;
+    }
+  }
+} jitDualMapCleanup;
+
+static JitDualMapTable* allocDualMapTable(u32 n) {
+  size_t bytes = offsetof(JitDualMapTable, entries) + (size_t)(n ? n : 1) * sizeof(JitDualMapEntry);
+  JitDualMapTable* t = (JitDualMapTable*)malloc(bytes);
+  if (!t)
+    fatal("out of memory");
+  t->n = n;
+  t->prev = nullptr;
+  return t;
+}
 
 #ifdef MFD_CLOEXEC
 static void registerDualMap(u8* rxBase, u8* rwBase, u64 size) {
-  JitDualMapNode* n = new JitDualMapNode{rxBase, rwBase, size, nullptr};
+  uintptr_t rx = (uintptr_t)rxBase;
   SpinLock hold(jitDualMapLock);
-  n->next = jitDualMapHead;
-  jitDualMapHead = n;
+  JitDualMapTable* old = jitDualMapTable.load(std::memory_order_relaxed);
+  u32 n = old ? old->n : 0;
+  JitDualMapTable* nt = allocDualMapTable(n + 1);
+  u32 pos = 0;
+  while (pos < n && old->entries[pos].rxBase < rx) {
+    nt->entries[pos] = old->entries[pos];
+    pos++;
+  }
+  nt->entries[pos] = JitDualMapEntry{rx, rx + (uintptr_t)size, rwBase};
+  for (u32 i = pos; i < n; i++)
+    nt->entries[i + 1] = old->entries[i];
+  nt->prev = old;
+  jitDualMapTable.store(nt, std::memory_order_release);
 }
 #endif
 
 static void unregisterDualMap(u8* rxBase, u8* rwBase) {
+  uintptr_t rx = (uintptr_t)rxBase;
   SpinLock hold(jitDualMapLock);
-  JitDualMapNode** pp = &jitDualMapHead;
-  while (*pp) {
-    JitDualMapNode* cur = *pp;
-    if (cur->rxBase == rxBase && cur->rwBase == rwBase) {
-      *pp = cur->next;
-      delete cur;
-      return;
+  JitDualMapTable* old = jitDualMapTable.load(std::memory_order_relaxed);
+  if (!old || !old->n)
+    return;
+  u32 found = old->n;
+  for (u32 i = 0; i < old->n; i++)
+    if (old->entries[i].rxBase == rx && old->entries[i].rwBase == rwBase) {
+      found = i;
+      break;
     }
-    pp = &cur->next;
-  }
+  if (found == old->n)
+    return;
+  JitDualMapTable* nt = allocDualMapTable(old->n - 1);
+  for (u32 i = 0, w = 0; i < old->n; i++)
+    if (i != found)
+      nt->entries[w++] = old->entries[i];
+  nt->prev = old;
+  jitDualMapTable.store(nt, std::memory_order_release);
 }
 
 static void* lookupDualMapRw(const void* rx) {
+  const JitDualMapTable* t = jitDualMapTable.load(std::memory_order_acquire);
+  if (!t || !t->n)
+    return nullptr;
   uintptr_t a = (uintptr_t)rx;
-  SpinLock hold(jitDualMapLock);
-  for (JitDualMapNode* n = jitDualMapHead; n; n = n->next) {
-    uintptr_t b = (uintptr_t)n->rxBase;
-    if (a >= b && a < b + n->size)
-      return n->rwBase + (a - b);
+  u32 lo = 0, hi = t->n;
+  while (lo < hi) {
+    u32 mid = lo + (hi - lo) / 2;
+    if (t->entries[mid].rxEnd <= a)
+      lo = mid + 1;
+    else
+      hi = mid;
   }
+  if (lo < t->n && a >= t->entries[lo].rxBase && a < t->entries[lo].rxEnd)
+    return t->entries[lo].rwBase + (a - t->entries[lo].rxBase);
   return nullptr;
 }
 
 JitCodeCache::~JitCodeCache() {
+  if (live) {
+    live->alive.store(false, std::memory_order_release);
+    if (live->refs.fetch_sub(1, std::memory_order_acq_rel) == 1)
+      delete live;
+    live = nullptr;
+  }
   for (const Chunk& c : chunks) {
     if (c.rwBase) {
       unregisterDualMap(c.base, c.rwBase);
@@ -683,6 +854,7 @@ u8* JitCodeCache::reserve(u64 bytes, u8** outRw) {
       if (rx != MAP_FAILED && rw != MAP_FAILED) {
         registerDualMap((u8*)rx, (u8*)rw, sz);
         chunks.push(Chunk{(u8*)rx, (u8*)rw, sz, 0});
+        hintBase.store((u8*)rx, std::memory_order_release);
         if (outRw)
           *outRw = (u8*)rw;
         return (u8*)rx;
@@ -703,6 +875,7 @@ u8* JitCodeCache::reserve(u64 bytes, u8** outRw) {
     fatal("cannot map %llu bytes for JIT code cache", (unsigned long long)sz);
   }
   chunks.push(Chunk{(u8*)p, nullptr, sz, 0});
+  hintBase.store((u8*)p, std::memory_order_release);
   if (outRw)
     *outRw = nullptr;
   return (u8*)p;
@@ -711,6 +884,127 @@ u8* JitCodeCache::reserve(u64 bytes, u8** outRw) {
 void JitCodeCache::commit(u64 bytes) {
   Chunk& c = chunks.back();
   c.used = alignUp(c.used, c.rwBase ? 64 : hostPageSize()) + alignUp(bytes, 64);
+}
+
+u8* JitCodeCache::ensureHintBase(u64 estBytes) {
+  if (u8* h = hintBase.load(std::memory_order_acquire))
+    return h;
+  SpinLock hold(lock);
+  if (chunks.n) {
+    hintBase.store(chunks.back().base, std::memory_order_release);
+    return chunks.back().base;
+  }
+  reserve(estBytes);
+  return chunks.back().base;
+}
+
+u8* JitCodeCache::alloc(u64 bytes, u8** outRw, u64* outSize) {
+  u64 page = hostPageSize();
+  u64 req = std::max<u64>(bytes, 64);
+  u32 best = ~0u;
+  u64 bestNeed = 0;
+  for (u32 i = 0; i < freeList.n; i++) {
+    const FreeBlock& fb = freeList[i];
+    u64 need = fb.rwBase ? alignUp(req, 64) : alignUp(req, page);
+    if (fb.size >= need && (best == ~0u || fb.size < freeList[best].size)) {
+      best = i;
+      bestNeed = need;
+      if (fb.size == need)
+        break;
+    }
+  }
+  if (best != ~0u) {
+    FreeBlock fb = freeList[best];
+    u64 minSplit = fb.rwBase ? 64 : page;
+    u64 rem = fb.size - bestNeed;
+    if (rem >= minSplit) {
+      freeList[best].base += bestNeed;
+      if (freeList[best].rwBase)
+        freeList[best].rwBase += bestNeed;
+      freeList[best].size = rem;
+      if (outSize)
+        *outSize = bestNeed;
+    } else {
+      freeList.erase(best);
+      if (outSize)
+        *outSize = fb.size;
+    }
+    if (outRw)
+      *outRw = fb.rwBase;
+    return fb.base;
+  }
+  u8* dst = reserve(req, outRw);
+  Chunk& c = chunks.back();
+  u64 al = c.rwBase ? 64 : page;
+  u64 at = alignUp(c.used, al);
+  u64 need = alignUp(req, al);
+  c.used = at + need;
+  if (outSize)
+    *outSize = need;
+  return dst;
+}
+
+void JitCodeCache::release(u8* rx, u8* rw, u64 bytes) {
+  if (!rx || !bytes)
+    return;
+  SpinLock hold(lock);
+  u32 ci = ~0u;
+  uintptr_t a = (uintptr_t)rx;
+  for (u32 k = 0; k < chunks.n; k++) {
+    uintptr_t b = (uintptr_t)chunks[k].base;
+    if (a >= b && a + bytes <= b + chunks[k].size) {
+      ci = k;
+      break;
+    }
+  }
+  if (ci == ~0u)
+    return;
+  Chunk& ch = chunks[ci];
+  uintptr_t chLo = (uintptr_t)ch.base, chHi = chLo + ch.size;
+  u32 lo = 0, hi = freeList.n;
+  while (lo < hi) {
+    u32 mid = lo + (hi - lo) / 2;
+    if (freeList[mid].base < rx)
+      lo = mid + 1;
+    else
+      hi = mid;
+  }
+  FreeBlock blk{rx, rw, bytes};
+  bool mergedPrev = false;
+  if (lo > 0) {
+    FreeBlock& prev = freeList[lo - 1];
+    if ((uintptr_t)prev.base >= chLo && prev.base + prev.size == blk.base &&
+        (!prev.rwBase ? !blk.rwBase : (prev.rwBase + prev.size == blk.rwBase))) {
+      prev.size += blk.size;
+      lo--;
+      mergedPrev = true;
+    }
+  }
+  if (!mergedPrev)
+    freeList.insert(lo, blk);
+  if (lo + 1 < freeList.n) {
+    FreeBlock& cur = freeList[lo];
+    FreeBlock& next = freeList[lo + 1];
+    if ((uintptr_t)(next.base + next.size) <= chHi && cur.base + cur.size == next.base &&
+        (!cur.rwBase ? !next.rwBase : (cur.rwBase + cur.size == next.rwBase))) {
+      cur.size += next.size;
+      freeList.erase(lo + 1);
+    }
+  }
+  FreeBlock& cur = freeList[lo];
+  if (cur.base + cur.size == ch.base + ch.used) {
+    ch.used = (u64)(cur.base - ch.base);
+    freeList.erase(lo);
+    // Unmap completely idle older chunks while keeping the active tail chunk warm
+    if (ch.used == 0 && chunks.n > 1 && ci + 1 < chunks.n) {
+      if (ch.rwBase) {
+        unregisterDualMap(ch.base, ch.rwBase);
+        munmap(ch.rwBase, ch.size);
+      }
+      munmap(ch.base, ch.size);
+      chunks.erase(ci);
+    }
+  }
 }
 
 u8* JitCodeCache::rwFor(const void* rx) const {
@@ -724,7 +1018,7 @@ u8* JitCodeCache::rwFor(const void* rx) const {
 }
 
 void JitImage::load(Obj& o, ObjTarget& T, bool debug, const Vec<const char*>* needed, const Vec<JitSym>* hostSyms,
-                    JitCodeCache* cache) {
+                    JitCodeCache* cache, const JitSymTable* symTab) {
   if (base)
     fatal("internal: JitImage already loaded");
   if (hasTlsData(o))
@@ -850,20 +1144,21 @@ void JitImage::load(Obj& o, ObjTarget& T, bool debug, const Vec<const char*>* ne
 #else
     (void)needed;
 #endif
-    const HostSyms host(hostSyms);
+    u32 nQueries = extFns.n + (hasExtWords ? o.dataRelocs.n : 0u);
+    const HostSyms host(hostSyms, symTab, nQueries);
     extFnAddrs.resize(extFns.n);
     slotFixed.assign(extFns.n, 0);
     for (u32 k = 0; k < extFns.n; k++) {
-      const char* name = S(o.funcs[extFns[k]].name);
-      extFnAddrs[k] = resolveExt(host, dlHandles, name);
-      if (const JitSym* s = host.find(name))
+      Sym sym = o.funcs[extFns[k]].name;
+      extFnAddrs[k] = resolveExt(host, dlHandles, sym);
+      if (const JitSym* s = host.find(sym, S(sym)))
         slotFixed[k] = s->fixed;
     }
     if (hasExtWords)
       for (const DataReloc& r : o.dataRelocs)
         extWords.push(!extWord(r)          ? nullptr
-                      : r.skind == RS_DATA ? resolveExt(host, dlHandles, S(o.dataName[r.sym]), o.dataExport[r.sym] == 2)
-                                           : resolveExt(host, dlHandles, S(o.funcs[r.sym].name)));
+                      : r.skind == RS_DATA ? resolveExt(host, dlHandles, o.dataName[r.sym], o.dataExport[r.sym] == 2)
+                                           : resolveExt(host, dlHandles, o.funcs[r.sym].name));
   };
   auto finishExtPlt = [&]() {
     // On x86-64 with a known code-cache base, calls of targets within +/-1 GB are direct. Those that can get another
@@ -1019,30 +1314,73 @@ void JitImage::load(Obj& o, ObjTarget& T, bool debug, const Vec<const char*>* ne
     fatal("cannot protect JIT rodata");
 #else
   if (useCache) {
+    if (extFns.n && !pltEnt && T.elfMachine != EM_X86_64)
+      fatal("target '%s': external function calls are not supported in JIT yet", T.name);
     u64 relroAl = sectAlign(o, Global::RELRO);
     u64 rSz = alignUp(roBytes(o), 64);
-    u64 est = alignUp(o.text.n + (u64)extFns.n * (pltEnt ? pltEnt : 16) + 64, 64) + rSz +
-              alignUp((u64)extFns.n * gotEnt, 64) + 256;
-    u64 tSz = 0, gSz = 0, total = 0;
-    {
-      SpinLock hold(cache->lock);
-      cacheDst = cache->reserve(est, &cacheRw);
-      if (extFns.n && !pltEnt && T.elfMachine != EM_X86_64) {
-        cache->lock.clear(std::memory_order_release);
-        fatal("target '%s': external function calls are not supported in JIT yet", T.name);
+    u32 origTextN = o.text.n;
+    Vec<u32> origExtFns;
+    Vec<void*> origExtFnAddrs;
+    Vec<i32> origFnSlot;
+    u8* probeBase = nullptr;
+    if (T.elfMachine == EM_X86_64 && extFns.n) {
+      auto copyVec = [](auto& dst, const auto& src) {
+        dst.resize(src.n);
+        if (src.n)
+          memcpy(dst.p, src.p, (size_t)src.n * sizeof(src.p[0]));
+      };
+      copyVec(origExtFns, extFns);
+      copyVec(origExtFnAddrs, extFnAddrs);
+      copyVec(origFnSlot, fnSlot);
+      probeBase = cache->hintBase.load(std::memory_order_acquire);
+      if (!probeBase) {
+        u64 est = alignUp(origTextN + (u64)extFns.n * (pltEnt ? pltEnt : 16) + 64, 64) + rSz +
+                  alignUp((u64)extFns.n * gotEnt, 64) + 256;
+        probeBase = cache->ensureHintBase(est);
       }
+    }
+    u64 tSz = 0, gSz = 0, total = 0, allocSz = 0;
+    for (u32 attempt = 0;; attempt++) {
+      cacheDst = probeBase;
       finishExtPlt();
       tSz = alignUp(o.text.n, 64);
       gSz = alignUp((u64)gotEnt * extFns.n, 64);
       total = tSz + rSz + gSz;
       if (!total)
         total = 64;
-      base = cacheDst;
-      rwBase = cacheRw;
-      size = total;
-      fromCache = true;
-      cache->commit(total);
+      {
+        SpinLock hold(cache->lock);
+        cacheDst = cache->alloc(total, &cacheRw, &allocSz);
+        if (!cache->live)
+          cache->live = new JitCodeCache::LiveToken();
+        cache->live->refs.fetch_add(1, std::memory_order_relaxed);
+        cacheToken = cache->live;
+      }
+      bool rangeOk = true;
+      if (T.elfMachine == EM_X86_64 && directExt.n && attempt == 0) {
+        i64 shift = (i64)(uintptr_t)cacheDst - (i64)(uintptr_t)probeBase;
+        if (shift < -(1ll << 29) || shift > (1ll << 29) || o.text.n > (1u << 28))
+          rangeOk = false;
+      }
+      if (rangeOk)
+        break;
+      cache->release(cacheDst, cacheRw, allocSz);
+      if (cacheToken->refs.fetch_sub(1, std::memory_order_acq_rel) == 1)
+        delete cacheToken;
+      cacheToken = nullptr;
+      o.text.resize(origTextN);
+      directExt.clear();
+      extFns = std::move(origExtFns);
+      extFnAddrs = std::move(origExtFnAddrs);
+      fnSlot = std::move(origFnSlot);
+      probeBase = cacheDst;
     }
+    base = cacheDst;
+    rwBase = cacheRw;
+    size = total;
+    fromCache = true;
+    ownerCache = cache;
+    cacheAllocSize = allocSz;
     L.loadVA = L.textVA = (u64)(uintptr_t)base;
     L.roVA = L.textVA + tSz;
     L.relroVA = L.roVA + alignUp(o.rodata.n, relroAl);
@@ -1183,6 +1521,16 @@ void JitImage::place(JitCodeCache& cache, u64 bytes, void (*write)(void* ctx, u8
 #endif
 }
 
+void JitImage::detachCache() {
+  if (cacheToken) {
+    if (cacheToken->refs.fetch_sub(1, std::memory_order_acq_rel) == 1)
+      delete cacheToken;
+    cacheToken = nullptr;
+  }
+  ownerCache = nullptr;
+  cacheAllocSize = 0;
+}
+
 JitImage::~JitImage() {
   if (entry) {
     SpinLock lock(jitDebugLock);
@@ -1205,8 +1553,16 @@ JitImage::~JitImage() {
 #endif
   if (dataBase)
     munmap(dataBase, dataSize);
-  if (base && !fromCache)
+  if (fromCache) {
+    if (cacheToken) {
+      if (ownerCache && cacheToken->alive.load(std::memory_order_acquire) && base && cacheAllocSize)
+        ownerCache->release(base, rwBase, cacheAllocSize);
+      if (cacheToken->refs.fetch_sub(1, std::memory_order_acq_rel) == 1)
+        delete cacheToken;
+    }
+  } else if (base) {
     munmap(base - lead, size + slack);
+  }
 #if !defined(_WIN32) && !defined(RIVR_NO_DLOPEN)
   for (void* h : dlHandles)
     dlclose(h);
@@ -1466,8 +1822,48 @@ bool jitPatchBranch(void* rwSite, const void* rxSite, const void* rxTarget) {
 
 bool jitPatchRel32(void* site, void* target) { return jitPatchBranch(site, site, target); }
 
+bool jitCompileIRToObj(IRModule& M, Target& T, const CompileOptions& opt, Obj& o, StrBuf* err) {
+  struct Guard {
+    Target& T;
+    bool jit;
+    ~Guard() {
+      T.jit = jit;
+      clearFatalTrap();
+    }
+  } guard{T, T.jit};
+  T.jit = true;
+  resetDiagErrors();
+  jmp_buf jb;
+  setFatalTrap(&jb, err);
+  if (setjmp(jb) != 0)
+    return false;
+  compileIR(M, T, opt, o, false);
+  return !M.stopped();
+}
+
+bool jitLoadObj(Obj& o, Target& T, bool debug, JitImage& img, StrBuf* err, const Vec<JitSym>* hostSyms,
+                const Vec<const char*>* needed, JitCodeCache* cache) {
+  struct Guard {
+    Target& T;
+    bool jit;
+    ~Guard() {
+      T.jit = jit;
+      clearFatalTrap();
+    }
+  } guard{T, T.jit};
+  T.jit = true;
+  resetDiagErrors();
+  jmp_buf jb;
+  setFatalTrap(&jb, err);
+  if (setjmp(jb) != 0)
+    return false;
+  img.load(o, T, debug, needed, hostSyms, cache);
+  return true;
+}
+
 bool jitCompileIR(IRModule& M, Target& T, const CompileOptions& opt, JitImage& img, Obj& o, StrBuf* err,
-                  const Vec<JitSym>* hostSyms, const Vec<const char*>* needed, JitCodeCache* cache) {
+                  const Vec<JitSym>* hostSyms, const Vec<const char*>* needed, JitCodeCache* cache,
+                  const JitSymTable* symTab) {
   struct Guard {
     Target& T;
     bool jit;
@@ -1485,7 +1881,7 @@ bool jitCompileIR(IRModule& M, Target& T, const CompileOptions& opt, JitImage& i
   compileIR(M, T, opt, o, false);
   if (M.stopped())
     return false;
-  img.load(o, T, opt.debug, needed, hostSyms, cache);
+  img.load(o, T, opt.debug, needed, hostSyms, cache, symTab);
   return true;
 }
 

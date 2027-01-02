@@ -7,9 +7,11 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 // Fast overlapping 64-bit word equality for short/medium strings.
@@ -89,10 +91,9 @@ inline u32 vmHashShort24(u64 w0, u64 w1, u64 w2, size_t len) {
   return vmFinishHash64(vmWyMix64(h ^ w2, 0x9e3779b97f4a7c15ULL));
 }
 
-inline u32 vmHashBytesLong(const char* s, size_t n) {
+inline u64 vmHashBytes64Long(const char* s, size_t n) {
   u64 h = 0xbf58476d1ce4e5b9ULL ^ (u64)n;
-  size_t i = 0;
-  for (; i + 16 <= n; i += 16) {
+  for (size_t i = 0; i + 16 <= n; i += 16) {
     u64 w0, w1;
     std::memcpy(&w0, s + i, 8);
     std::memcpy(&w1, s + i + 8, 8);
@@ -101,10 +102,10 @@ inline u32 vmHashBytesLong(const char* s, size_t n) {
   u64 w0, w1;
   std::memcpy(&w0, s + n - 16, 8);
   std::memcpy(&w1, s + n - 8, 8);
-  return vmFinishHash64(vmWyMix64(h ^ w0, w1 ^ 0x9e3779b97f4a7c15ULL));
+  return vmWyMix64(h ^ w0, w1 ^ 0x9e3779b97f4a7c15ULL);
 }
 
-inline u32 vmHashBytes(const char* s, size_t n) {
+inline u64 vmHashBytes64(const char* s, size_t n) {
   if (n <= 8) {
     u64 w = 0;
     if (n >= 4) {
@@ -119,23 +120,71 @@ inline u32 vmHashBytes(const char* s, size_t n) {
     } else if (n == 1) {
       w = (uint8_t)s[0];
     }
-    return vmHashShort8(w, n);
+    return vmWyMix64(w ^ (0xbf58476d1ce4e5b9ULL + (u64)n), 0x94d049bb133111ebULL);
   }
   if (n <= 16) {
     u64 w0, w1;
     std::memcpy(&w0, s, 8);
     std::memcpy(&w1, s + n - 8, 8);
-    return vmHashShort16(w0, w1, n);
+    return vmWyMix64(w0 ^ (0xbf58476d1ce4e5b9ULL + (u64)n), w1 ^ 0x94d049bb133111ebULL);
   }
   if (n <= 24) {
     u64 w0, w1, w2;
     std::memcpy(&w0, s, 8);
     std::memcpy(&w1, s + 8, 8);
     std::memcpy(&w2, s + n - 8, 8);
-    return vmHashShort24(w0, w1, w2, n);
+    u64 h = vmWyMix64(w0 ^ (0xbf58476d1ce4e5b9ULL + (u64)n), w1 ^ 0x94d049bb133111ebULL);
+    return vmWyMix64(h ^ w2, 0x9e3779b97f4a7c15ULL);
   }
-  return vmHashBytesLong(s, n);
+  return vmHashBytes64Long(s, n);
 }
+
+inline u32 vmHashBytesLong(const char* s, size_t n) { return vmFinishHash64(vmHashBytes64Long(s, n)); }
+
+inline u32 vmHashBytes(const char* s, size_t n) { return vmFinishHash64(vmHashBytes64(s, n)); }
+
+// Endian-neutral byte packing for 1..7-byte short strings matching the JIT's 8-byte unaligned load + mask/shift.
+inline u64 vmLoadSmallBytes(const char* p, size_t n) {
+  u64 w = 0;
+  if (n >= 4) {
+    u32 w0 = 0, w1 = 0;
+    std::memcpy(&w0, p, 4);
+    std::memcpy(&w1, p + n - 4, 4);
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+    w = ((u64)w0 << ((n - 4u) * 8u)) | (u64)w1;
+#else
+    w = (u64)w0 | ((u64)w1 << ((n - 4u) * 8u));
+#endif
+  } else if (n > 0) {
+    const uint8_t* b = reinterpret_cast<const uint8_t*>(p);
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+    w = (u64)b[0];
+    if (n >= 2)
+      w = (w << 8) | (u64)b[1];
+    if (n == 3)
+      w = (w << 8) | (u64)b[2];
+#else
+    w = (u64)b[0];
+    if (n >= 2)
+      w |= (u64)b[1] << 8;
+    if (n == 3)
+      w |= (u64)b[2] << 16;
+#endif
+  }
+  return w;
+}
+
+inline u64 vmCombineSmallBytes(u64 wa, size_t na, u64 wb, size_t nb) {
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+  (void)na;
+  return (wa << (nb * 8u)) | wb;
+#else
+  (void)nb;
+  return wa | (wb << (na * 8u));
+#endif
+}
+
+inline u64 vmShortStrKey(const char* p, size_t n) { return vmLoadSmallBytes(p, n) | ((u64)n << 56); }
 
 // Direct-mapped short-string slice cache (power-of-two size, cleared on GC sweep).
 template <class Entry, u32 BITS = 13>
@@ -148,6 +197,34 @@ struct VmDirectCache {
   void clear() { std::memset(entries, 0, sizeof(entries)); }
   Entry& at(u32 h) { return entries[h & kMask]; }
   const Entry& at(u32 h) const { return entries[h & kMask]; }
+};
+
+// Fixed 16-byte entry short-string cache (shared layout for JIT inline probe on 64-bit and 32-bit targets).
+template <class T, u32 BITS = 13>
+struct VmShortStrCache {
+  struct Entry {
+    u64 key;
+    T* val;
+#if UINTPTR_MAX <= 0xFFFFFFFFu
+    u32 pad32;
+#endif
+  };
+  static_assert(sizeof(Entry) == 16 && offsetof(Entry, key) == 0 && offsetof(Entry, val) == 8,
+                "VmShortStrCache::Entry must be 16 bytes");
+  static constexpr u32 kBits = BITS;
+  static constexpr size_t kSize = size_t(1) << BITS;
+  static constexpr u64 kMul = 0x9e3779b97f4a7c15ULL;
+  Entry entries[kSize] = {};
+
+  static inline size_t indexOf(u64 key) { return (size_t)((key * kMul) >> (64u - BITS)); }
+  void clear() { std::memset(entries, 0, sizeof(entries)); }
+  Entry& atKey(u64 key) { return entries[indexOf(key)]; }
+  const Entry& atKey(u64 key) const { return entries[indexOf(key)]; }
+  T* lookup(u64 key) const {
+    const Entry& e = entries[indexOf(key)];
+    return e.key == key ? e.val : nullptr;
+  }
+  void put(u64 key, T* v) { entries[indexOf(key)] = {key, v}; }
 };
 
 // Shared UTF-8 helpers (supports both strict Unicode and Lua 5.4 lax up to 0x7FFFFFFF).
@@ -317,6 +394,170 @@ inline void vmAppendInt64(int64_t x, std::string& out) {
     vmAppendU64((uint64_t)x, out);
   }
 }
+
+[[gnu::noinline]] inline std::string vmI64Str(int64_t x) {
+  std::string s;
+  vmAppendInt64(x, s);
+  return s;
+}
+
+[[gnu::noinline]] inline std::string vmU64Str(uint64_t x) {
+  std::string s;
+  vmAppendU64(x, s);
+  return s;
+}
+
+// Compact flat associative array for small per-BB maps (0 allocs when empty, no per-node mallocs).
+template <class K, class V>
+struct VmFlatMap {
+  std::vector<std::pair<K, V>> d;
+  bool empty() const { return d.empty(); }
+  size_t size() const { return d.size(); }
+  void clear() { d.clear(); }
+  auto begin() { return d.begin(); }
+  auto end() { return d.end(); }
+  auto begin() const { return d.begin(); }
+  auto end() const { return d.end(); }
+  auto find(const K& k) {
+    for (auto it = d.begin(); it != d.end(); ++it)
+      if (it->first == k)
+        return it;
+    return d.end();
+  }
+  auto find(const K& k) const {
+    for (auto it = d.begin(); it != d.end(); ++it)
+      if (it->first == k)
+        return it;
+    return d.end();
+  }
+  size_t count(const K& k) const { return find(k) != d.end() ? 1u : 0u; }
+  V& at(const K& k) { return find(k)->second; }
+  const V& at(const K& k) const { return find(k)->second; }
+  V& operator[](const K& k) {
+    if (auto it = find(k); it != d.end())
+      return it->second;
+    d.emplace_back(k, V{});
+    return d.back().second;
+  }
+  auto erase(typename std::vector<std::pair<K, V>>::iterator it) { return d.erase(it); }
+};
+
+// Zero-tombstone Knuth Algorithm-R open-addressed string intern table with 16-bit hash tag in upper bits.
+template <class StrT>
+struct VmStrInternTraits {
+  static const char* data(const StrT* s) { return s->ptr; }
+  static size_t len(const StrT* s) { return s->len; }
+  static u32 hash(const StrT* s) { return s->hash; }
+};
+
+template <class StrT, class Traits = VmStrInternTraits<StrT>>
+struct VmStrInternTable {
+  static constexpr u64 kPtrMask = 0x0000FFFFFFFFFFFFULL;
+  u64* buckets = nullptr;
+  size_t cap = 0;
+  size_t count = 0;
+
+  static inline u64 pack(StrT* ls) { return (u64)(uintptr_t)ls | ((u64)(Traits::hash(ls) >> 16) << 48); }
+  static inline StrT* unpack(u64 e) { return reinterpret_cast<StrT*>((uintptr_t)(e & kPtrMask)); }
+
+  ~VmStrInternTable() { std::free(buckets); }
+  void clear() {
+    std::free(buckets);
+    buckets = nullptr;
+    cap = count = 0;
+  }
+  void grow(size_t newCap) {
+    u64* nb = (u64*)std::calloc(newCap, sizeof(u64));
+    size_t mask = newCap - 1;
+    for (size_t i = 0; i < cap; i++) {
+      u64 e = buckets[i];
+      if (!e)
+        continue;
+      size_t slot = Traits::hash(unpack(e)) & mask;
+      while (nb[slot])
+        slot = (slot + 1) & mask;
+      nb[slot] = e;
+    }
+    std::free(buckets);
+    buckets = nb;
+    cap = newCap;
+  }
+#if defined(__GNUC__) || defined(__clang__)
+  __attribute__((always_inline))
+#endif
+  inline StrT* find(const char* p, size_t len, u32 h, size_t* outSlot = nullptr) const {
+    if (!cap) {
+      if (outSlot)
+        *outSlot = 0;
+      return nullptr;
+    }
+    size_t mask = cap - 1;
+    size_t slot = h & mask;
+    u64 tag = (u64)(h >> 16) << 48;
+    for (;;) {
+      u64 e = buckets[slot];
+      if (!e) {
+        if (outSlot)
+          *outSlot = slot;
+        return nullptr;
+      }
+      if ((e & ~kPtrMask) == tag) {
+        StrT* ls = unpack(e);
+        if (Traits::hash(ls) == h && Traits::len(ls) == len && vmStrBytesEq(Traits::data(ls), p, len))
+          return ls;
+      }
+      slot = (slot + 1) & mask;
+    }
+  }
+  void insertAt(StrT* ls, size_t slot) {
+    if ((count + 1) * 2 >= cap) {
+      grow(cap ? cap * 2 : 256);
+      size_t mask = cap - 1;
+      slot = Traits::hash(ls) & mask;
+      while (buckets[slot])
+        slot = (slot + 1) & mask;
+    }
+    buckets[slot] = pack(ls);
+    count++;
+  }
+  void insert(StrT* ls) {
+    if ((count + 1) * 2 >= cap)
+      grow(cap ? cap * 2 : 256);
+    size_t mask = cap - 1;
+    size_t slot = Traits::hash(ls) & mask;
+    while (buckets[slot])
+      slot = (slot + 1) & mask;
+    buckets[slot] = pack(ls);
+    count++;
+  }
+  // Knuth Algorithm R backward-shift deletion (no tombstones)
+  void erase(StrT* ls) {
+    if (!cap)
+      return;
+    size_t mask = cap - 1;
+    size_t i = Traits::hash(ls) & mask;
+    u64 target = pack(ls);
+    while (buckets[i] && buckets[i] != target)
+      i = (i + 1) & mask;
+    if (!buckets[i])
+      return;
+    size_t j = i;
+    for (;;) {
+      j = (j + 1) & mask;
+      u64 curE = buckets[j];
+      if (!curE) {
+        buckets[i] = 0;
+        break;
+      }
+      size_t ideal = Traits::hash(unpack(curE)) & mask;
+      if (((j - ideal) & mask) >= ((j - i) & mask)) {
+        buckets[i] = curE;
+        i = j;
+      }
+    }
+    count--;
+  }
+};
 
 // IEEE-754 binary16 (half-precision float) conversions with round-to-nearest-even.
 inline double vmF16ToF64(uint16_t h) {

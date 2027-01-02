@@ -199,6 +199,15 @@ JSVal natArrPush(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
       rt->arrSetAt(arr, arr->len++, a[i]);
     return fromNum((double)arr->len);
   }
+  auto ensureRooted = [&]() {
+    if (arr->len + n <= arr->cap)
+      return;
+    GcFrame gfT{rt->gcTop, &th, 1};
+    GcFrame gfA{&gfT, const_cast<JSVal*>(a), n};
+    rt->gcTop = &gfA;
+    rt->arrEnsure(arr, arr->len + n, true);
+    rt->gcTop = gfT.prev;
+  };
   if (arr->flags & ARR_I32) {
     bool allInt = true;
     for (u32 i = 0; i < n; i++)
@@ -207,7 +216,7 @@ JSVal natArrPush(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
         break;
       }
     if (allInt) {
-      rt->arrEnsure(arr, arr->len + n);
+      ensureRooted();
       int32_t* dp = reinterpret_cast<int32_t*>(arr->data);
       for (u32 i = 0; i < n; i++)
         dp[arr->len++] = (int32_t)asNum(a[i]);
@@ -215,7 +224,7 @@ JSVal natArrPush(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
     }
     rt->arrUnpackI32(arr);
   }
-  rt->arrEnsure(arr, arr->len + n);
+  ensureRooted();
   for (u32 i = 0; i < n; i++) {
     arr->data[arr->len++] = a[i];
     arr->flags |= arrValFlags(a[i]);

@@ -23,6 +23,21 @@ struct JitSym {
   bool fixed = false;  // patchCall() is never asked to move its calls
 };
 
+// Reusable pre-hashed host symbol table for O(1) resolution across JIT bundle loads
+struct JitSymTable {
+  Vec<JitSym> syms;
+  Vec<Sym> keys;
+  Vec<u32> buckets;  // open addressing: index + 1 into syms (0 = empty)
+  u32 mask = 0;
+
+  void clear();
+  void reserve(u32 n);
+  void add(const char* name, void* addr, bool fixed = false);
+  void build(const Vec<JitSym>& from);
+  const JitSym* find(Sym sym) const;
+  const JitSym* find(const char* name) const;
+};
+
 // A direct x86-64 call or jump (0xE8/0xE9) to an external symbol
 struct JitExtCall {
   static constexpr u32 NO_SLOT = ~0u;
@@ -33,8 +48,9 @@ struct JitExtCall {
 
 // Shared bump-allocated W^X executable code cache for multi-bundle JITs:
 // avoids per-bundle mmap/mprotect syscalls via dual-mapped RX/RW aliases on Linux,
-// packs hot bundles into shared iTLB pages, and keeps cross-bundle calls within direct
-// PC-relative rel32 range without ever mapping RWX pages.
+// packs hot bundles into shared iTLB pages, reclaims freed bundles via a coalescing
+// free list, and keeps cross-bundle calls within direct PC-relative rel32 range
+// without ever mapping RWX pages.
 struct JitCodeCache {
   struct Chunk {
     u8* base;    // executable (RX) mapping base
@@ -42,9 +58,21 @@ struct JitCodeCache {
     u64 size;
     u64 used;
   };
+  struct FreeBlock {
+    u8* base;
+    u8* rwBase;
+    u64 size;
+  };
+  struct LiveToken {
+    std::atomic<bool> alive{true};
+    std::atomic<u32> refs{1};
+  };
   Vec<Chunk> chunks;
+  Vec<FreeBlock> freeList;
   u64 chunkBytes = 4ull << 20;
   std::atomic_flag lock = ATOMIC_FLAG_INIT;
+  std::atomic<u8*> hintBase{nullptr};
+  LiveToken* live = nullptr;
 
   JitCodeCache() = default;
   JitCodeCache(const JitCodeCache&) = delete;
@@ -52,6 +80,9 @@ struct JitCodeCache {
   ~JitCodeCache();
   u8* reserve(u64 bytes, u8** outRw = nullptr);
   void commit(u64 bytes);
+  u8* alloc(u64 bytes, u8** outRw, u64* outSize);
+  void release(u8* rx, u8* rw, u64 bytes);
+  u8* ensureHintBase(u64 estBytes);
   u8* rwFor(const void* rx) const;
 };
 
@@ -65,12 +96,15 @@ struct JitImage {
   u8* dataBase = nullptr;
   u64 dataSize = 0;
   bool fromCache = false;
+  JitCodeCache* ownerCache = nullptr;
+  JitCodeCache::LiveToken* cacheToken = nullptr;
+  u64 cacheAllocSize = 0;
   Layout L;
-  Vec<u8> symfile;                 // as an ELF file: for gdb, the symbols of the frame table
-  void* entry = nullptr;           // gdb's jit_code_entry
-  void* funcTable = nullptr;       // Windows: the registered function table
-  Vec<void*> dlHandles;            // dlopen handles for external shared libraries
-  Vec<Pair<Sym, u64>> extGot;      // external symbol name -> GOT slot address (for runtime patching)
+  Vec<u8> symfile;             // as an ELF file: for gdb, the symbols of the frame table
+  void* entry = nullptr;       // gdb's jit_code_entry
+  void* funcTable = nullptr;   // Windows: the registered function table
+  Vec<void*> dlHandles;        // dlopen handles for external shared libraries
+  Vec<Pair<Sym, u64>> extGot;  // external symbol name -> GOT slot address (for runtime patching)
   Vec<JitExtCall> extRel32;
   u64 stubVA = 0;  // stub i jumps to the address in extGot[i]
   u32 stubSize = 0;
@@ -81,9 +115,11 @@ struct JitImage {
   JitImage& operator=(const JitImage&) = delete;
   ~JitImage();
   void load(Obj& o, ObjTarget& T, bool debug, const Vec<const char*>* needed = nullptr,
-            const Vec<JitSym>* hostSyms = nullptr, JitCodeCache* cache = nullptr);
+            const Vec<JitSym>* hostSyms = nullptr, JitCodeCache* cache = nullptr,
+            const JitSymTable* symTab = nullptr);
   // Takes `bytes` of a cache for finished code. write(ctx, to, at) fills them in: `to` is where it writes what runs at `at`
   void place(JitCodeCache& cache, u64 bytes, void (*write)(void* ctx, u8* to, u64 at), void* ctx);
+  void detachCache();
   void* func(const Obj& o, u32 idx) const { return (void*)(uintptr_t)funcAddr(o, L, idx); }
   void* rwAddr(const void* rx) const {
     if (!rx)
@@ -122,11 +158,19 @@ bool jitPatchRel32(void* site, void* target);
 // Supports dual-mapped W^X code caches where rwSite != rxSite, with icache flush on ARM64.
 bool jitPatchBranch(void* rwSite, const void* rxSite, const void* rxTarget);
 
+// Thread-safe, non-fatal in-process IR -> Obj compilation (before linking/loading into JitImage).
+bool jitCompileIRToObj(IRModule& M, Target& T, const CompileOptions& opt, Obj& o, StrBuf* err = nullptr);
+
+// Thread-safe, non-fatal in-process Obj -> JitImage linking/loading (for cached relocatable Objs).
+bool jitLoadObj(Obj& o, Target& T, bool debug, JitImage& img, StrBuf* err = nullptr,
+                const Vec<JitSym>* hostSyms = nullptr, const Vec<const char*>* needed = nullptr,
+                JitCodeCache* cache = nullptr);
+
 // Thread-safe, non-fatal in-process IR -> JitImage compilation.
 // Returns true on success; on failure writes diagnostics to err (if non-null) and returns false.
 bool jitCompileIR(IRModule& M, Target& T, const CompileOptions& opt, JitImage& img, Obj& o, StrBuf* err = nullptr,
                   const Vec<JitSym>* hostSyms = nullptr, const Vec<const char*>* needed = nullptr,
-                  JitCodeCache* cache = nullptr);
+                  JitCodeCache* cache = nullptr, const JitSymTable* symTab = nullptr);
 
 // calls rivr main, function idx of o, with args its (isize argc, **u8
 // argv), the result widened per its type
