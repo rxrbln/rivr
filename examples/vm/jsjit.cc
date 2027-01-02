@@ -74963,10 +74963,15 @@ struct JitLower {
                                           Inst* bf = sel(f, bBN, bB, sel(f, bBN, binC(f, bBN, Op::Eq, bb, (i64)JS_TRUE), kF(f, bBN, 1.0), kF(f, bBN, 0.0), IT_F64), bitcastF(f, bBN, bb), IT_F64);
                                           return emitFpCmp(f, bBN, sub, af, bf);
                                         },
-                                        [&](Block*& bH) {
-                                          Inst* r = callColdAlloc(bH, keep, getH(H_BIN), {rtA, kW(f, bH, sub), ab, bb});
-                                          checkColdProto(bH, r, VK_BOOL);
-                                          return binC(f, bH, Op::Eq, r, (i64)JS_TRUE);
+                                        [&](Block*& bNotBN) {  // the same string, as of two typeof, function or array
+                                          return fastSlow(
+                                              f, bNotBN, binW(f, bNotBN, Op::Eq, ab, bb), [&](Block*& bSame) { return kW(f, bSame, ne ? 0 : 1); },
+                                              [&](Block*& bH) {
+                                                Inst* r = callColdAlloc(bH, keep, getH(H_BIN), {rtA, kW(f, bH, sub), ab, bb});
+                                                checkColdProto(bH, r, VK_BOOL);
+                                                return binC(f, bH, Op::Eq, r, (i64)JS_TRUE);
+                                              },
+                                              500);
                                         },
                                         500);
                                   },
@@ -91752,6 +91757,16 @@ bad = bodies.map((b, i) => got[i] === want[i] ? "" : JSON.stringify(b) + " " + g
 if (got.length !== want.length) bad += " length " + got.length;
 }
 )JS";
+// == and != between values of all kinds
+static const char* kSameScript = R"JS(
+let bad = '';
+const eq = (n, a, b) => { if (a !== b) bad += n + ': ' + String(a) + ' instead of ' + String(b) + '; '; };
+const same = (a, b) => a == b, other = (a, b) => a != b, kinds = (a, b) => typeof a == typeof b, unlike = (a, b) => typeof a != typeof b;
+const s1 = 'ab' + [1], s2 = 'ab' + [1], f = () => 1, a = [1], y = Symbol(), big = 2n ** 70n, o = {}, text = { toString() { return 'ab1'; } };
+const cases = [[s1, s1, true], [s1, s2, true], [s1, 'x', false], [f, f, true], [f, () => 1, false], [a, a, true], [a, [1], false], [a, 1, true], [a, '1', true], [y, y, true], [y, Symbol(), false], [big, big, true], [big, 2n ** 70n, true],
+  [o, o, true], [o, {}, false], [NaN, NaN, false], [1, 1, true], [null, undefined, true], [null, 0, false], [true, 1, true], [true, '1', true], [text, s1, true], [s1, text, true], ['', false, true], [f, String(f), true], [0, -0, true], [undefined, undefined, true], ['1', 1, true]];
+for (let k = 0; k < 400; k++) for (const [x, z, want] of cases) { eq('==', same(x, z), want); eq('!=', other(x, z), !want); eq('typeof ==', kinds(x, z), typeof x === typeof z); eq('typeof !=', unlike(x, z), typeof x !== typeof z); }
+)JS";
 [[gnu::noinline, gnu::cold]] static bool runScriptRegressions(const char* what, std::initializer_list<const char*> srcs, bool verifyIr,
                                                               void (*setup)(JSRuntime&) = nullptr, int step = 1, bool ownGlobal = false) {
   bool ok = true;
@@ -103563,6 +103578,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
     ok &= runScriptRegressions("spreads", {kSpreadScript}, verifyIr);
     ok &= runScriptRegressions("elements of several kinds", {kElemsScript}, verifyIr);
     ok &= runScriptRegressions("locals with several uses", {kWebsScript}, verifyIr);
+    ok &= runScriptRegressions("equal values of all kinds", {kSameScript}, verifyIr);
     ok &= runScriptRegressions("typeof in switch", {kTypeofSwitchScript}, verifyIr);
     ok &= runScriptRegressions("errors of await", {kAwaitCtorScript}, verifyIr);
     ok &= runScriptRegressions("sets of characters", {kDenseSetsScript}, verifyIr);
