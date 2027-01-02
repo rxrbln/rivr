@@ -312,6 +312,7 @@ static void captureErrorStackTier1(JSRuntime* rt, JSObject* target, JSVal ctorOp
 static JSVal makeTimerHandleObj(JSRuntime* rt, u32 id);
 static JSVal natObjectGetOwnPropDesc(JSRuntime* rt, JSVal, const JSVal* a, u32 n);
 static bool ordinarySet(JSRuntime* rt, JSVal target, JSVal key, JSVal val, JSVal rec);
+static bool setOnReceiver(JSRuntime* rt, JSVal key, JSVal val, JSVal rec);
 static JSVal makeImportMetaObj(JSRuntime* rt, const std::string& absPath, const std::string& modDir);
 using JSNativeFn = JSVal (*)(JSRuntime*, JSVal, const JSVal*, u32);
 using JitEntryFn = JSVal (*)(JSRuntime*, JSClosure*, JSVal, const JSVal*, uintptr_t);
@@ -12704,8 +12705,7 @@ struct JSRuntime : JSIntrinsics {
         o = ro;
         ic = nullptr;
       } else {
-        setElem(rec, propKeyToVal(pid), val);
-        return true;
+        return setOnReceiver(this, propKeyToVal(pid), val, rec);
       }
     }
     if ((o->flags & OBJ_FROZEN) && !isHiddenProp(pid)) {
@@ -26896,6 +26896,29 @@ static JSVal natReflectGet(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   rt->gcTop = gf.prev;
   return r;
 }
+// The end of ECMA-262 10.1.9.2: the value becomes a property of the receiver itself, no prototype is asked
+static bool setOnReceiver(JSRuntime* rt, JSVal key, JSVal val, JSVal rec) {
+  JSVal roots[4] = {rec, key, val, JS_UNDEF};
+  GcFrame gf{rt->gcTop, roots, 4};
+  rt->gcTop = &gf;
+  JSVal& desc = roots[3];
+  desc = natObjectGetOwnPropDesc(rt, JS_UNDEF, roots, 2);
+  bool ok = true;
+  if (desc == JS_UNDEF) {
+    desc = makeDataDesc(rt, roots[2], true, true, true);
+  } else {
+    JSObject* d = asPtr<JSObject>(desc);
+    const u32 pidWritable = rt->internProp("writable");
+    ok = rt->objHasOwn(d, pidWritable) && isTruthy(rt->getObjProp(d, pidWritable));
+    if (ok) {
+      desc = fromPtr(TAG_OBJ, rt->newObject(0, rt->objProto));
+      createDataProp(*rt, asPtr<JSObject>(desc), rt->internProp("value"), roots[2]);
+    }
+  }
+  ok = ok && definePropertyCore(rt, roots[0], roots[1], desc, false);
+  rt->gcTop = gf.prev;
+  return ok;
+}
 // ECMA-262 10.1.9.2 OrdinarySetWithOwnDescriptor, for any receiver
 static bool ordinarySet(JSRuntime* rt, JSVal target, JSVal key, JSVal val, JSVal rec) {
   JSVal roots[5] = {target, key, val, rec, JS_UNDEF};
@@ -26904,7 +26927,7 @@ static bool ordinarySet(JSRuntime* rt, JSVal target, JSVal key, JSVal val, JSVal
   JSVal& desc = roots[4];
   if (!isSym(key))
     roots[1] = fromPtr(TAG_STR, rt->newString(rt->toString(key)));
-  const u32 pid = rt->propKeyId(roots[1]), pidValue = rt->internProp("value"), pidWritable = rt->internProp("writable"),
+  const u32 pid = rt->propKeyId(roots[1]), pidWritable = rt->internProp("writable"),
             pidGet = rt->internProp("get"), pidSet = rt->internProp("set");
   auto done = [&](bool ok) {
     rt->gcTop = gf.prev;
@@ -26931,20 +26954,7 @@ static bool ordinarySet(JSRuntime* rt, JSVal target, JSVal key, JSVal val, JSVal
     if (!isTruthy(rt->getObjProp(d, pidWritable)))
       return done(false);
   }
-  if (!isObjectLike(roots[3]))
-    return done(false);
-  const JSVal own[2] = {roots[3], roots[1]};
-  desc = natObjectGetOwnPropDesc(rt, JS_UNDEF, own, 2);
-  if (desc == JS_UNDEF) {
-    desc = makeDataDesc(rt, roots[2], true, true, true);
-  } else {
-    JSObject* d = asPtr<JSObject>(desc);
-    if (!rt->objHasOwn(d, pidWritable) || !isTruthy(rt->getObjProp(d, pidWritable)))
-      return done(false);
-    desc = fromPtr(TAG_OBJ, rt->newObject(0, rt->objProto));
-    createDataProp(*rt, asPtr<JSObject>(desc), pidValue, roots[2]);
-  }
-  return done(definePropertyCore(rt, roots[3], roots[1], desc, false));
+  return done(isObjectLike(roots[3]) && setOnReceiver(rt, roots[1], roots[2], roots[3]));
 }
 static JSVal natReflectSet(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   if (n < 2 || !isObjectLike(a[0]))
