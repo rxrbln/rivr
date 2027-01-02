@@ -2714,7 +2714,94 @@ struct JSRuntime : JSIntrinsics {
   std::vector<std::string> propNames;
   std::vector<std::string> propJsonKeys;
   std::vector<JSString*> propStrs;
-  std::unordered_map<std::string, JSString*> strLitPool;
+  struct StrLitTable {
+    struct Entry {
+      JSString* s;
+      u32 hash;
+    };
+    Entry* buckets = nullptr;
+    size_t cap = 0;
+    size_t count = 0;
+    ~StrLitTable() { std::free(buckets); }
+    void clear() {
+      std::free(buckets);
+      buckets = nullptr;
+      cap = count = 0;
+    }
+    void grow(size_t newCap) {
+      Entry* nb = (Entry*)std::calloc(newCap, sizeof(Entry));
+      size_t mask = newCap - 1;
+      for (size_t i = 0; i < cap; i++) {
+        if (!buckets[i].s)
+          continue;
+        size_t slot = buckets[i].hash & mask;
+        while (nb[slot].s)
+          slot = (slot + 1) & mask;
+        nb[slot] = buckets[i];
+      }
+      std::free(buckets);
+      buckets = nb;
+      cap = newCap;
+    }
+    JSString* find(const char* p, size_t len, u32 h, size_t* outSlot = nullptr) const {
+      if (!cap) {
+        if (outSlot)
+          *outSlot = 0;
+        return nullptr;
+      }
+      size_t mask = cap - 1;
+      size_t slot = h & mask;
+      for (;;) {
+        const Entry& e = buckets[slot];
+        if (!e.s) {
+          if (outSlot)
+            *outSlot = slot;
+          return nullptr;
+        }
+        if (e.hash == h && e.s->len == len && vmStrBytesEq(e.s->data, p, len))
+          return e.s;
+        slot = (slot + 1) & mask;
+      }
+    }
+    void insertAt(JSString* st, u32 h, size_t slot) {
+      if ((count + 1) * 2 >= cap) {
+        grow(cap ? cap * 2 : 256);
+        size_t mask = cap - 1;
+        slot = h & mask;
+        while (buckets[slot].s)
+          slot = (slot + 1) & mask;
+      }
+      buckets[slot] = {st, h};
+      count++;
+    }
+    // Knuth Algorithm R backward-shift deletion (no tombstones)
+    void erase(JSString* st, u32 h) {
+      if (!cap)
+        return;
+      size_t mask = cap - 1;
+      size_t i = h & mask;
+      while (buckets[i].s && buckets[i].s != st)
+        i = (i + 1) & mask;
+      if (!buckets[i].s)
+        return;
+      size_t j = i;
+      for (;;) {
+        j = (j + 1) & mask;
+        Entry curE = buckets[j];
+        if (!curE.s) {
+          buckets[i] = {nullptr, 0};
+          break;
+        }
+        size_t ideal = curE.hash & mask;
+        if (((j - ideal) & mask) >= ((j - i) & mask)) {
+          buckets[i] = curE;
+          i = j;
+        }
+      }
+      count--;
+    }
+  };
+  StrLitTable strLitPool;
   struct ShortStrEnt {
     u64 key;
     JSString* s;
@@ -5512,12 +5599,14 @@ struct JSRuntime : JSIntrinsics {
   JSString* newString(std::string_view sv, bool pin = false) { return newStringRaw(sv.data(), (u32)sv.size(), pin); }
   JSString* internLitStr(const std::string& s) {
     if (s.size() <= 64u) {
-      auto it = strLitPool.find(s);
-      if (it != strLitPool.end())
-        return it->second;
-      JSString* st = newStringRaw(s.data(), (u32)s.size(), true);
+      u32 h = vmHashBytes(s.data(), s.size());
+      size_t slot = 0;
+      if (JSString* hit = strLitPool.find(s.data(), s.size(), h, &slot))
+        return hit;
+      JSString* st = newStringRawHash(s.data(), (u32)s.size(), h, true);
       st->flags |= STR_LIT_ATOM;
-      strLitPool.emplace(s, st);
+      if (st->len == s.size() && st->hash == h && vmStrBytesEq(st->data, s.data(), s.size()))
+        strLitPool.insertAt(st, h, slot);
       return st;
     }
     return newStringRaw(s.data(), (u32)s.size(), true);
@@ -17092,6 +17181,44 @@ struct JitLower {
     KeptArr arr;
   };
   [[gnu::noinline, gnu::cold]] void reloadKept(IRFunc* f, Block* slotB, const std::vector<Kept>& kept, Inst* stale, const JSTypedArray* noTa, const JSArray* noArr, u64 epoch);
+
+  struct BumpSite {
+    Block *hdrB, *bumpB, *okB, *slowB;
+    void* bumpP;
+    size_t elemSz, totalSz;
+    u32 hdrPrefixEnd;
+    Inst *bumpAddr, *ptrVal, *nextInst, *endVal, *ptrStore, *resPhi;
+  };
+  struct UnswitchShape {
+    u32 sid = 0;
+    JSObject* proto = nullptr;
+  };
+  struct UnswitchLoop {
+    u32 hdrPc = 0, endPc = 0;
+    int recvLoc = -1;
+    bool needsWrOk = false;
+    Inst* recvPtr = nullptr;
+    std::vector<UnswitchShape> shapes;
+    std::vector<std::vector<Block*>> clones;
+  };
+  struct ActiveUnswitch {
+    int recvLoc;
+    u32 sid;
+    Inst* ptr;
+    JSObject* proto;
+    bool wrOk;
+  };
+  [[gnu::noinline, gnu::cold]] static void runBumpCoalesce(IRFunc* f, Block* slotB, std::vector<BumpSite>& bumpSites);
+  [[gnu::noinline, gnu::cold]] void planUnswitchLoops(
+      JSProto* jf, IRFunc* f, const std::vector<u32>& pendingUnswitchLoops,
+      const std::unordered_map<u32, Block*>& loopPre, const std::unordered_map<u32, const ForLoopHint*>& loopAt,
+      const std::vector<Block*>& bbAt, const std::vector<bool>& leader, const std::vector<u8>& skipDeadLoopPc,
+      const std::vector<std::pair<u32, u32>>& fastLoopRanges, const std::vector<int>& eaAtPc,
+      const std::vector<int>& pcLoadLocalEa, const std::vector<Inst*>& localPtrs, Inst* thisA,
+      const std::vector<bool>& numLoc, const std::vector<u8>& intLoc, const std::vector<bool>& boolLoc,
+      const std::vector<u32>& hoistedObjSid, u32 thisObjIdx, u32 osrPc, bool isGen, bool inl,
+      std::vector<u8>& bbInPoison, std::vector<u8>& bbTopBool,
+      std::vector<UnswitchLoop>& unswitchLoops, std::vector<std::pair<size_t, size_t>>& unswitchJobs);
 
   [[gnu::cold]] void lowerFunc(JSProto* jf, IRFunc* f, bool fixedArity, bool needsFastGc, u32 osrPc = UINT32_MAX, bool unifiedOsr = false,
                                const InlineSelfCtx* inl = nullptr, bool isGen = false, bool needsStackCheck = true,
