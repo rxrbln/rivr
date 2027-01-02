@@ -9,6 +9,7 @@ struct JSIntlCollator {
   std::string locale, type;  // as resolvedOptions() gives them
   bool search = false;
   intl::Collator order;
+  JSVal bound = JS_UNDEF;  // what the getter `compare` gave
 };
 inline constexpr const char *kIntlUsages[] = {"sort", "search"}, *kIntlSensitivities[] = {"base", "accent", "case", "variant"};
 inline constexpr const char* kIntlCaseFirst[] = {"false", "lower", "upper"};
@@ -34,10 +35,7 @@ inline JSVal natIntlColCmpCall(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   return fromNum(col->order.compare(strView(asPtr<JSString>(text[0])), strView(asPtr<JSString>(text[1]))));
 }
 inline JSVal natIntlColGetCompare(JSRuntime* rt, JSVal th, const JSVal*, u32) {
-  intlThisCollator(rt, th, "compare");
-  JSClosure* fn = rt->newClosure(nullptr, natIntlColCmpCall, 2);
-  fn->upvals[0] = rt->newUpval(th);
-  return fromPtr(TAG_FUNC, fn);
+  return intlBound(rt, th, intlThisCollator(rt, th, "compare")->bound, natIntlColCmpCall, 2);
 }
 [[gnu::cold]] JSVal natIntlColResolved(JSRuntime* rt, JSVal th, const JSVal*, u32);
 

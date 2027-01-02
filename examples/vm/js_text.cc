@@ -41,6 +41,7 @@ void destroyNativeObj(JSObject& o) {
   case NK_DISPOSABLE_STACK: delete static_cast<JSDisposableStack*>(o.nativeData); break;
   case NK_ITER_STATE: delete static_cast<JSIterState*>(o.nativeData); break;
   case NK_ITER_HELPER: delete static_cast<JSIterHelper*>(o.nativeData); break;
+  case NK_TEMPORAL: delete static_cast<JSTemporal*>(o.nativeData); break;
   case NK_EVENT_EMITTER: delete static_cast<JSEventEmitter*>(o.nativeData); break;
   case NK_EVENT_TARGET: delete static_cast<JSEventTarget*>(o.nativeData); break;
   case NK_ABORT_SIGNAL: delete static_cast<JSAbortSignal*>(o.nativeData); break;

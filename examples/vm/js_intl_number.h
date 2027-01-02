@@ -41,7 +41,7 @@ size_t intlNamed(JSRuntime* rt, JSVal options, const char* of, const char* name,
   const JSVal text = toStrVal(rt, v);
   const std::string_view given = strView(asPtr<JSString>(text));
   for (size_t i = 0; i < N; i++)
-    if (given == names[i])
+    if (given == names[i] && !given.empty())
       return i;
   rt->throwRangeError("Value " + std::string(given) + " out of range for Intl." + of + " options property " + name);
 }
@@ -64,7 +64,7 @@ inline int intlNumberOption(JSRuntime* rt, JSVal v, const char* name, int lo, in
   return (int)d;
 }
 [[gnu::cold]] void intlReadDigits(JSRuntime* rt, JSVal options, const char* of, intl::Digits& d, int least, int most, bool compact);
-inline void intlSetNumber(JSRuntime* rt, JSObject* o, const char* name, int v) { rt->setObjProp(o, rt->internProp(name), fromNum(v)); }
+inline void intlSetNumber(JSRuntime* rt, JSObject* o, const char* name, int v) { createDataProp(*rt, o, rt->internProp(name), fromNum(v)); }
 inline void intlSetDigits(JSRuntime* rt, JSObject* o, const intl::Digits& d) {
   using Type = intl::Digits::Type;
   intlSetNumber(rt, o, "minimumIntegerDigits", d.min_integer);
@@ -130,10 +130,8 @@ inline JSVal natIntlNumFmtCall(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   return intlNumberText(rt, nf->format, intlDecimal(rt, n > 0 ? a[0] : JS_UNDEF));
 }
 inline JSVal natIntlNumGetFormat(JSRuntime* rt, JSVal th, const JSVal*, u32) {
-  intlThisNumber(rt, th, "format");
-  JSClosure* fn = rt->newClosure(nullptr, natIntlNumFmtCall, 1);
-  fn->upvals[0] = rt->newUpval(th);
-  return fromPtr(TAG_FUNC, fn);
+  th = intlUnwrap<JSIntlNumFmt, NK_INTL_NUM>(rt, th, rt->intlNumProto);
+  return intlBound(rt, th, intlThisNumber(rt, th, "format")->bound, natIntlNumFmtCall, 1);
 }
 [[gnu::noinline, gnu::cold]] JSVal natIntlNumResolved(JSRuntime* rt, JSVal th, const JSVal*, u32);
 [[gnu::noinline, gnu::cold]] JSVal natIntlNumFmtCtor(JSRuntime* rt, JSVal, const JSVal* a, u32 n);

@@ -1696,6 +1696,9 @@ bool JSRuntime::isValMarked(JSVal v) const {
       markVal(static_cast<JSSeqIter*>(o->nativeData)->src);
       break;
     }
+    case NK_INTL_NUM: markVal(static_cast<JSIntlNumFmt*>(o->nativeData)->bound); break;
+    case NK_INTL_DT: markVal(static_cast<JSIntlDateFmt*>(o->nativeData)->bound); break;
+    case NK_INTL_COL: markVal(static_cast<JSIntlCollator*>(o->nativeData)->bound); break;
     case NK_INTL_SEGMENTS: markVal(static_cast<JSIntlSegments*>(o->nativeData)->text); break;
     case NK_JSON_SOURCE:
       if (auto* js = static_cast<JSJsonSource*>(o->nativeData); js->complete)
@@ -4213,13 +4216,11 @@ void JSRuntime::detachArrayBuffer(JSObject* abObj) {
 u32 JSRuntime::scriptScopeFor(JSVal obj, JSVal self) {
   if (!isTag(obj, TAG_OBJ) || obj == globalThisVal)
     return 0;
+  if (scriptScopes.empty())
+    scriptScopes.resize(1);
   auto [it, ins] = scriptScopeIds.emplace(asPtr<JSObject>(obj), (u32)scriptScopes.size());
   if (!hasScriptScopes)
     startScriptScopes();
-  if (ins && scriptScopes.empty()) {
-    it->second = 1;
-    scriptScopes.resize(1);
-  }
   const u32 scope = it->second;
   if (ins) {
     ScriptScope& sc = scriptScopes.emplace_back();

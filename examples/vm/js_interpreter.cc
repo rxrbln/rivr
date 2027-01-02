@@ -1459,8 +1459,14 @@ JSVal JSRuntime::protoOfNewTarget(JSVal newTarget, JSVal usual) {
   GcFrame gf{gcTop, &newTarget, 1};
   gcTop = &gf;
   JSVal pv = getProp(newTarget, propPrototype);
-  if (!isObjectLike(pv))
-    pv = intrinsicOfRealm(usual, realmOfFunc(newTarget));
+  if (!isObjectLike(pv)) {
+    const u32 realm = realmOfFunc(newTarget);
+    if (realm != curRealm && isTag(usual, TAG_OBJ) && std::find(std::begin(temporalProtos), std::end(temporalProtos), asPtr<JSObject>(usual)) != std::end(temporalProtos)) {
+      const RealmOf other(this, realm ? realms[realm]->scope : 0);
+      temporalNamespace();
+    }
+    pv = intrinsicOfRealm(usual, realm);
+  }
   gcTop = gf.prev;
   return pv;
 }

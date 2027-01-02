@@ -1,7 +1,7 @@
 // What is usual in the regions, and the direction of scripts (Unicode CLDR 49)
 // Copyright (C) 2027 René Rebe <rene@exactco.de>
 // SPDX-License-Identifier: GPL-2.0-only AND Unicode-3.0
-// Made by scripts/make-intl.py, do not edit. SHA-256 of all that follows this line: 74989ceb6e53be5e70aa0bc9bfc3d2342dfbb0149f59353c00c8c119ef105887
+// Made by scripts/make-intl.py, do not edit. SHA-256 of all that follows this line: 9a3107435a9e3e29cd670124bf5cf6b371774400446487c61e28832b415a12e3
 // The data: Copyright © 1991-2026 Unicode, Inc., see LICENSE
 
 #ifndef LIB_INTL_DATA_PLACES_H
@@ -43,16 +43,16 @@ inline constexpr char kWeekOfPlace[] =
     "67\000ZW=767\000";
 // The calendars that there are, a for the first one of kCalendars
 inline constexpr char kCalendarsOfPlace[] =
-    "001=a\000AE=akij\000AF=naij\000AL=aij\000AZ=aij\000BD=aij\000BH=akij\000CN=a\000CX=a\000DJ=aij\000DZ=aij\000EG=adij\000EH=aij\000ER=aij\000ET=af\000HK=a\000ID=aij\000IL=ag"
-    "ij\000IN=ah\000IQ=aij\000IR=naij\000JO=aij\000JP=am\000KM=aij\000KR=a\000KW=akij\000LB=aij\000LY=aij\000MA=aij\000MO=a\000MR=aij\000MV=aij\000MY=aij\000NE=aij\000OM=aij\000PK"
-    "=aij\000PS=aij\000QA=akij\000SA=ak\000SD=aij\000SG=a\000SY=aij\000TD=aij\000TH=ca\000TJ=aij\000TM=aij\000TN=aij\000TR=aij\000TW=ao\000UZ=aij\000XK=aij\000YE=aij\000";
+    "001=a\000AE=akij\000AF=naij\000AL=aij\000AZ=aij\000BD=aij\000BH=akij\000CN=ap\000CX=ap\000DJ=aij\000DZ=aij\000EG=adij\000EH=aij\000ER=aij\000ET=af\000HK=ap\000ID=aij\000IL"
+    "=agij\000IN=ah\000IQ=aij\000IR=naij\000JO=aij\000JP=am\000KM=aij\000KR=aq\000KW=akij\000LB=aij\000LY=aij\000MA=aij\000MO=ap\000MR=aij\000MV=aij\000MY=aij\000NE=aij\000OM=a"
+    "ij\000PK=aij\000PS=aij\000QA=akij\000SA=ak\000SD=aij\000SG=ap\000SY=aij\000TD=aij\000TH=ca\000TJ=aij\000TM=aij\000TN=aij\000TR=aij\000TW=aop\000UZ=aij\000XK=aij\000YE=aij\000";
 // Scripts from left to right
 inline constexpr char kLeftToRight[] =
-    "AghbAhomArmnBaliBamuBassBatkBengBerfBhksBopoBrahBraiBugiBuhdCakmCansCariChamCherCoptCpmnCyrlDevaDiakDogrDsrtDuplEgypElba"
-    "EthiGeorGlagGongGonmGothGranGrekGujrGukhGuruHanbHangHaniHanoHansHantHiraHluwHmngHmnpItalJamoJavaJpanJurcKaliKanaKawiKhmr"
-    "KhojKitsKndaKoreKraiKthiLanaLaooLatnLepcLimbLinaLinbLisuLyciMahjMakaMarcMedfMlymModiMongMrooMteiMultMymrNagmNandNewaNshu"
-    "OgamOlckOnaoOryaOsgeOsmaPaucPcunPermPhagPlrdRjngRunrSaurSealSgnwShawShrdSiddSindSinhSoraSoyoSundSunuSyloTagbTakrTaleTalu"
-    "TamlTangTavtTayoTeluTfngTglgThaiTibtTirhTnsaTodrTolsTotoTutgUgarVaiiVithWaraWchoXpeoXsuxYiiiZanb";
+    "AghbAhomArmnBaliBamuBassBatkBengBerfBhksBopoBrahBugiBuhdCakmCansCariChamCherCoptCpmnCyrlDevaDiakDogrDsrtDuplEgypElbaEthi"
+    "GeorGlagGongGonmGothGranGrekGujrGukhGuruHanbHangHaniHanoHansHantHiraHluwHmngHmnpItalJamoJavaJpanJurcKaliKanaKawiKhmrKhoj"
+    "KitsKndaKoreKraiKthiLanaLaooLatnLepcLimbLinaLinbLisuLyciMahjMakaMarcMedfMlymModiMongMrooMteiMultMymrNagmNandNewaNshuOgam"
+    "OlckOnaoOryaOsgeOsmaPaucPcunPermPhagPlrdRjngRunrSaurSealSgnwShawShrdSiddSindSinhSoraSoyoSundSunuSyloTagbTakrTaleTaluTaml"
+    "TangTavtTayoTeluTfngTglgThaiTibtTirhTnsaTodrTolsTotoTutgUgarVaiiVithWaraWchoXpeoXsuxYiiiZanb";
 // and from right to left
 inline constexpr char kRightToLeft[] =
     "AdlmArabArmiAvstChrsCprtElymGaraHatrHebrHungKharLydiMandManiMendMercMeroNarbNbatNkooOrkhOugrPalmPhliPhlpPhnxPrtiRohgSamr"
