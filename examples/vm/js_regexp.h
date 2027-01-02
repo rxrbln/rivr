@@ -1527,13 +1527,14 @@ private:
   }
   u32 lower(VmReProg& p, const ReNode* n, bool wide, bool back, u32 depth) const {
     const u32 id = lowerNode(p, n, wide, back, depth);
-    p.nodes[id].back = back;
+    if (p.supported)
+      p.nodes[id].back = back;
     return id;
   }
   u32 lowerNode(VmReProg& p, const ReNode* n, bool wide, bool back, u32 depth) const {
     if (!p.supported || depth > 128 || p.nodes.size() >= VmReProg::kMaxNodes) {
       p.supported = false;
-      return p.nodes.empty() ? p.addNode(VmReNode::Empty) : 0;
+      return 0;
     }
     auto withKids = [&](VmReNode::Kind k) {
       const u32 id = p.addNode(k);
