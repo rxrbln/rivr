@@ -13130,6 +13130,46 @@ T("watchNoTypedArray transition", () => sameFirst + ":" + (t2 === gTaSlot) + ":"
   return ok;
 }
 
+// The entry of a numeric function that a thread made from its bytecode: every argument arrives, numbers or not
+[[gnu::noinline, gnu::cold]] static bool runNumericEntryRegressions(bool verifyIr) {
+  JSRuntime rt(false);
+  rt.verifyIr = verifyIr;
+  rt.asyncJit.enabled = true;
+  if (!evalRegression(rt, "var put = (e, t, n) => (n ? e |= t : e &= ~t, e), text = '2';", false))
+    return false;
+  JSClosure* cl = asPtr<JSClosure>(*rt.globalSlotAddr(rt.internGlobal("put")));
+  const JSVal text = *rt.globalSlotAddr(rt.internGlobal("text"));
+  JSProto* p = cl->proto;
+  const u64 before = rt.offThreadLowered.load(std::memory_order_relaxed);
+  rt.jitCompileBatch(p, UINT32_MAX, true, 0, false, true);
+  rt.asyncJit.flush();
+  rt.installAsyncJit();
+  if (rt.offThreadLowered.load(std::memory_order_relaxed) == before || !p->jitFast || !p->jitFastFixed) {
+    fprintf(stderr, "FAIL numeric entry: no code from a thread\n");
+    return false;
+  }
+  using Entry = JSVal (*)(JSRuntime*, JSClosure*, JSVal, JSVal, JSVal, JSVal);
+  const Entry entry = reinterpret_cast<Entry>(p->jitFast);
+  const struct {
+    JSVal e, t, n;
+    double want;
+  } cases[] = {
+      {fromNum(5), fromNum(2), fromNum(1), 7},  {fromNum(7), fromNum(2), fromNum(0), 5},  {fromNum(5), fromNum(2), JS_TRUE, 7},
+      {fromNum(7), fromNum(2), JS_FALSE, 5},    {fromNum(5), text, JS_TRUE, 7},           {text, fromNum(1), fromNum(1), 3},
+      {fromNum(7), fromNum(2), JS_UNDEF, 5},    {JS_TRUE, fromNum(4), text, 5},
+  };
+  bool ok = true;
+  for (const auto& c : cases) {
+    JSVal got = JS_UNDEF;
+    const bool ran = runCaught(rt, [&] { got = entry(&rt, cl, JS_UNDEF, c.e, c.t, c.n); });
+    if (!ran || toNumber(got) != c.want) {
+      fprintf(stderr, "FAIL numeric entry: case %d gives %s, not %g\n", (int)(&c - cases), rt.toString(got).c_str(), c.want);
+      ok = false;
+    }
+  }
+  return ok;
+}
+
 // Scripts and RegExps compiled by several runtimes at the same time, one per thread. For ThreadSanitizer too.
 static const char* const kThreadScript = R"JS(
 var out = [];
@@ -17387,6 +17427,7 @@ struct TestGroups {
     ok &= TEST_GROUP(runScriptRegressions("calls of exports", {kWasmExportScript}, verifyIr));
     ok &= TEST_GROUP(runScriptRegressions("wrappers of WebAssembly calls", {kWasmWrapperScript}, verifyIr));
 #endif
+    ok &= TEST_GROUP(runNumericEntryRegressions(verifyIr));
     ok &= TEST_GROUP(runScriptRegressions("decided joins and rare ways", {kDecidedJoinScript}, verifyIr));
     ok &= TEST_GROUP(runScriptRegressions("cells after closures", {kCellAfterClosureScript, kCellsTogetherScript}, verifyIr));
     ok &= TEST_GROUP(runScriptRegressions("running loops with try", {kTryOsrScript}, verifyIr));

@@ -8691,11 +8691,14 @@ static u64 jitHeat(const JSProto* p, u32 osrPc, bool again) {
         rtA->imm = 0;
         clA->imm = 1;
         thA->imm = 2;
+        // The registers of the arguments only hold them in the first block
         std::vector<Inst*> fa, rawArgs;
         for (u32 k = 0; k < root->nparams; k++) {
           Inst* a = ff->emitEnd(b, Op::Arg, kVmValTy);
           a->imm = 3 + k;
           rawArgs.push_back(a);
+        }
+        for (Inst* a : rawArgs) {
           Block* bNxt = ff->newBlock(nullptr);
           J::condBr(ff, b, J::isNumIR(ff, b, a), bNxt, bFb, 999);
           b = bNxt;
