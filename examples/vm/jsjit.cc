@@ -91587,6 +91587,144 @@ for (let k = 0; k < 400; k++) {
 function long(a, n) { var b, c = 0; for (b = 0; b < n; b++) { c = c + a[b & 3] | 0; } b = a; a = c; c = b[0]; for (n = 0; n < 5; n++) { c += b[n] || 0; } return a + ':' + c; }
 eq('long', long([1, 2, 3, 4], 300000), '750000:11'); eq('long text', long(['1', '2', '3', '4'], 30), long(['1', '2', '3', '4'], 30));
 )JS";
+// What a script of some size compiles at its first call only: functions of all kinds, with patterns and defaults, and the
+// expressions of arrow functions. The results are those of node
+static const char* kSkippedScript = R"JS(
+var bad = "not finished";
+{
+const out = [], log = (...x) => out.push(x.map(String).join(" "));
+let evals;
+const run = function () {
+function Outer(a) {
+  const self = () => { return this; }, args = () => { return arguments.length + ":" + arguments[0]; }, nt = () => { return new.target === Outer; };
+  const deep = () => { const f = () => { return [this === self(), arguments[1], typeof new.target]; }; return f(); };
+  this.r = [self() === this, args(7, 8, 9), nt(), deep().join()].join("|");
+}
+log(new Outer("x", "y").r); { const o = {}; Outer.call(o, 1); log(o.r); }
+class A { constructor() { this.v = 1; } m() { return () => { return this.v; }; } static s() { return () => { return this === A || this === B; }; } get g() { return this.v + 1; } set g(x) { this.v = x; }
+  async am() { await 0; return () => { return this.v; }; } *gm() { const t = () => { return this.v; }; yield t(); yield* [t() + 1]; } ["c" + 1]() { return A.name; } sup() { return super.toString === Object.prototype.toString; } }
+class B extends A { constructor(q) { const before = () => { return this; }; let e = 0; if (q) try { before(); } catch (x) { e = x.name; } super(); this.e = e; this.same = before() === this; this.nt = (() => { return new.target === B; })(); }
+  m() { const s = () => { return super.m()(); }; return s() + 10; } f = () => { return this.v + 100; }; static x = (() => { return this === B; })(); #p = 5; priv() { return () => { return this.#p; }; } hasP(o) { return (() => { return #p in o; })(); } }
+{ const b = new B(1); log(b.e, b.same, b.nt, b.m(), b.f(), B.x, b.priv()(), b.hasP(b), b.hasP({}), new A().m()(), A.s()(), B.s()(), b.g, (b.g = 4, b.v), [...b.gm()], b.c1(), b.sup()); b.am().then(f => log("am", f())); }
+const obj = { a: 1, m() { return this.a; }, get g() { return () => { return this.a + 1; }; }, set g(v) { const f = () => { this.a = v; }; f(); }, *gen(n) { for (let i = 0; i < n; i++) yield i * this.a; }, async as(x) { const y = await x; return y + this.a; }, async *ag(n) { for (let i = 0; i < n; i++) yield await i; },
+  m2() { "use strict"; return typeof this; }, arrow: async x => { const y = await x; return y * 2; }, one: x => { return x; }, sm() { return super.hasOwnProperty === Object.prototype.hasOwnProperty; } };
+log(obj.m(), obj.g(), (obj.g = 5, obj.a), [...obj.gen(3)], obj.m2.call(1), obj.one(3), obj.sm(), obj.m.name, Object.getOwnPropertyDescriptor(obj, "g").get.name, obj.arrow.name, obj.gen.name, typeof obj.gen.prototype, "prototype" in obj.m, "prototype" in obj.arrow);
+obj.as(Promise.resolve(3)).then(v => { log("as", v); }); obj.arrow(4).then(v => { log("arrow", v); });
+(async () => { let s = ""; for await (const x of obj.ag(3)) { s += x; } log("ag", s); })();
+function* counter() { let i = 0; const inc = () => { i++; }; while (i < 3) { inc(); const got = yield i; if (got) i = got; } return "end"; }
+{ const c = counter(); log(JSON.stringify([c.next(), c.next(), c.next(1), c.next(), c.next(), c.next()])); }
+for (const [n, f] of [["new m", () => { new obj.m(); }], ["new arrow", () => { new obj.one(); }], ["new gen", () => { new obj.gen(); }], ["new async", () => { new obj.as(); }]]) try { f(); log(n, "none"); } catch (e) { log(n, e.name); }
+log(obj.m.toString().length, obj.one.toString(), counter.length, obj.as.length, obj.ag.toString().slice(0, 12));
+var fns = []; for (let i = 0; i < 3; i++) fns.push(() => { return i++; }); log(fns.map(f => { return f() + f(); }));
+{ let x = 1; const set = v => { x = v; }, get = () => { return x; }; set(5); log(get(), x); const t = () => { return late; }; try { t(); } catch (e) { log(e.name); } let late = 6; log(t()); }
+{ const fact = n => { return n < 2 ? 1 : n * fact(n - 1); }; log(fact(6)); const self = function me(n) { const g = () => { return me === self; }; return g(); }; log(self()); }
+function sloppy() { const t = () => { return this === globalThis; }; return t(); } log(sloppy(), (function () { "use strict"; return (() => { return this; })(); })());
+function argsArrow(x) { const f = () => { arguments[0] = 9; return x; }; return f(); } log(argsArrow(1)); function strictArgs(x) { "use strict"; const f = () => { arguments[0] = 9; return x; }; return f(); } log(strictArgs(1));
+{ const e = async () => { throw new TypeError("t"); }; e().catch(x => { log("rejected", x.name); }); } { const await_ = { async f() { const g = function* () { yield 1; }; const await1 = () => { return 2; }; return [...g()][0] + await1(); } }; await_.f().then(v => { log("mixed", v); }); }
+label: for (const q of [1, 2]) { const h = () => { lab: for (;;) { break lab; } return q; }; if (h() === 1) continue label; log("label", h()); }
+log((() => { return typeof arguments_; })(), (() => { var e = []; try { e.push(1); return e; } finally { e.push(2); } })());
+log(((a, b) => { return a + b; })(1, 2), (a => { return (b => { return (c => { return a + b + c; }); }); })(1)(2)(3));
+class P { static #c = 0; static inc() { const f = () => { return ++P.#c; }; f(); return f(); } static { const z = () => { return this === P; }; log("static", z()); } #q() { return 3; } q() { return (() => { return this.#q(); })(); } } log(P.inc(), new P().q());
+function dflt(a = () => { return this; }, { b = () => { return a; } } = {}) { return b() === a; } log(dflt());
+with_: { const src = "with ({w: 1}) { var ww = () => { return w; }; ww(); }"; log((0, eval)(src)); } evals = out.length; log("object", new Function("return (() => { return this === globalThis; })()")());
+function nested() { let n = 0; return { inc: () => { n++; return { inc2: () => { n += 2; return n; } }; }, get n() { return n; } }; } { const n = nested(); log(n.inc().inc2(), n.n); }
+// patterns, defaults and expressions
+{ const z = 5, g = (a, b = a + z, { c = () => a + b, d: [e = c()] = [] } = {}, ...r) => { return [a, b, c(), e, r.length].join(); }; log(g(1), g(1, 2), g(1, 2, { c: () => { return 9; } }, 4, 5), g.length, g.name); }
+{ const f = ({ a, b: { c = 3, ...rest } = { c: 4, q: 1, w: 2 } }, [x, , y = x] = [1, 2]) => [a, c, x, y, JSON.stringify(rest), typeof z1].join("-"); var z1 = 1; log(f({ a: 1 }), f({ a: 2, b: {} }, [7])); try { f(); } catch (e) { log(e.name); } }
+{ const long = n => n < 2 ? n : long(n - 1) + long(n - 2) + [1, 2, 3].map(q => q * 0).reduce((a, b) => a + b, 0) + (() => 0)(); log(long(12)); const obj2 = k => ({ k, get double() { return k * 2; }, more: (t = k) => ({ t, k, both: [t, k].concat([...arguments_ || []]) }) }); var arguments_ = [8]; log(JSON.stringify(obj2(2)), obj2(4).double, JSON.stringify(obj2(4).more())); }
+{ class D { constructor() { this.q = 2; } m(a = this.q, b = () => this.q + a, { c = super.toString === Object.prototype.toString } = {}) { return [a, b(), c].join(); } n(a = this.q, b = (x = a) => { return this.q + x; }) { return b() + ":" + b(10) + arguments.length; } static of(a, { b = a * 2, ...c } = {}) { return this.name + a + b + Object.keys(c); } async am({ a = 1 } = {}, ...r) { await 0; return a + r.length; } *gm(a = 1, b = a + 1) { yield a; yield* [b, this.q]; } }
+  const d = new D(); log(d.m(), d.m(5), d.n(), D.of(3), D.of(3, { b: 1, x: 1 }), [...d.gm(5)]); d.am({ a: 4 }, 1, 2).then(v => log("am2", v)); }
+{ let counter2 = 0; const bump = (by = ++counter2) => by + counter2, scope = (a, f = () => a) => { var a; const before = a; a = 2; return [before, f(), a].join(); }; log(bump(), bump(5), bump(), scope(1)); }
+{ const tdz = (a = b, b) => { return a; }; try { tdz(); } catch (e) { log(e.name); } log(tdz(1)); const s = function (a, b = 1) { a = 5; return arguments[0] + "," + arguments.length + "," + b; }; log(s(2), s.length, s.toString().slice(0, 20)); }
+{ const cur = a => b => c => d => { return a + b + c + d + [a, b, c, d].length + "padding to be longer than the limit".length; }; log(cur(1)(2)(3)(4)); const inArr = [x => x / 2 / 1, (x, y = /a\/b/g) => y.source + x / 2 + "................................................"], rg = x => x
+  /2/1; log(inArr[0](8), inArr[1](4), rg(8)); }
+{ const cond = a => a ? b => { return b; } : c => c + 1, v = { f: a => a, g: (a) => ({}), h: async a => await a + (await new Promise(r => r(5))) + "0123456789012345678901234567890".length }; log(cond(1)(2), cond(0)(2), typeof v.g()); v.h(1).then(x => log("h", x)); }
+};
+run();
+out[evals] = out[evals].replace("object", eval("const ev = () => { return typeof out; }; ev()"));
+(async () => { for (let i = 0; i < 60; i++) await 0;
+const all = out.join("\n"), want = `true|2:x|true|true,y,function
+true|1:1|false|true,,undefined
+ReferenceError true true 11 101 true 5 true false 1 true true 2 4 4,5 A true
+1 2 5 0,5,10 number 3 true m get g arrow gen object false false
+[{"value":1,"done":false},{"value":2,"done":false},{"value":2,"done":false},{"value":3,"done":false},{"value":"end","done":true},{"done":true}]
+new m TypeError
+new arrow TypeError
+new gen TypeError
+new async TypeError
+22 x => { return x; } 0 1 async *ag(n)
+1,3,5
+5 5
+ReferenceError
+6
+720
+true
+true undefined
+9
+1
+label 2
+undefined 1,2
+3 6
+static true
+2 3
+true
+1
+object true
+3 3
+1,6,7,7,0 1,2,3,3,0 1,2,9,9,2 1 g
+1-4-1-1-{"q":1,"w":2}-number 2-3-7-7-{}-number
+TypeError
+144
+{"k":2,"double":4} 8 {"t":4,"k":4,"both":[4,4,8]}
+2,4,true 5,7,true 4:120 D36 D31x 5,6,2
+2 6 4 1,1,2
+ReferenceError
+1
+2,1,1 1 function (a, b = 1) 
+49
+4 a\\/b2................................................ 4
+2 3 object
+rejected TypeError
+mixed 3
+am 4
+as 8
+arrow 8
+am2 6
+h 37
+ag 012`;
+bad = all === want ? "" : all.split("\n").filter((x, i) => x !== want.split("\n")[i]).slice(0, 5).join(" | ") || "less";
+})();
+}
+)JS";
+// Errors that a function has to report before any code of its script runs, in every kind of function. A bit for each kind,
+// the results are those of node
+static const char* kEarlyKindsScript = R"JS(
+var bad;
+{
+const bodies = `let a; let a;|let a; var a;|var a; let a;|const c;|let a; { var a; }|function q() {} let q;|{ function q() {} let q; }|{ async function q() {} async function q() {} }|{ function q() {} function q() {} }|class K {} class K {}|class K {} var K;
+break;|continue;|x: break y;|x: { continue x; }|x: x: ;|x: for (;;) { (() => { break x; }); }|while (0) { (() => { continue; }); }|switch (0) { case 0: let a; case 1: let a; }|switch (0) { default: default: }|try {} catch (e) { let e; }|try {} catch ([e, e]) {}|try {} catch (e) { var e; }|try {} catch ({ e }) { var e; }
+1 = 2;|1++;|a() = 1;|(a, b) = 1;|[a, 1] = [];|({ a: 1 } = {});|({ a = 1 });|({ a: (b) } = {});|({ a: ({ b }) } = {});|[...a, b] = [];|for (1 of []);|for (let a, b of []);|for (let a = 1 of []);|for (var a = 1 of []);|for (let a of [], []);|for (let [a, a] of []);|for (let a of []) { var a; }|for (let let of []);
+let let = 1;|let [let] = [];|var let_ = 1;|var yield_;|var yield;|var await;|yield = 1;|await = 1;|await 1;|yield 1;|yield* [];|function yield() {}|function await() {}|(function yield() {});|(function await() {});|(yield) => 1;|(await) => 1;|(a = yield 1) => 1;|(a = await 1) => 1;|async (a = await 1) => 1;|function* g(a = yield 1) {}|async function g(a = await 1) {}|function* g() { function yield() {} }|function* g() { (function yield() {}); }|label: function f() {}|label: function* f() {}|if (1) function f() {}|if (1) function* f() {}|if (1) class K {}|if (1) let a;|while (1) function f() {}|for (;0;) const a = 1;
+super();|super.x;|super[1];|() => super.x;|() => super();|({ m() { super(); } });|({ m() { super.x; } });|function f() { super.x; }|new.target;|() => new.target;|new.target = 1;|class K extends Object { constructor() { super(); } }|class K { constructor() { super(); } }|class K { m() { super(); } }|class K { constructor() {} constructor() {} }|class K { get constructor() {} }|class K { #a; #a; }|class K { m() { this.#b; } }|this.#p;|#p in {};|class K { #a; m() { delete this.#a; } }|class K { x = arguments; }|class K { static { await; } }|class K { static { return; } }|class K { static prototype() {} }|class K { static { var a; let a; } }|class K { constructor() { this.#z(); } }
+"use strict"; with (a) ;|with (a) ;|"use strict"; 010;|010;|"use strict"; "\\010";|"\\010"; "use strict";|"use strict"; delete a;|delete a;|"use strict"; eval = 1;|eval = 1;|"use strict"; arguments++;|"use strict"; var eval;|"use strict"; let static;|"use strict"; function eval() {}|"use strict"; (a, a) => 1;|(a, a) => 1;|(function (a, a) {});|"use strict"; (function (a, a) {});|(function (a, a) { "use strict"; });|(function (a, [a]) {});|(function (a, a = 1) {});|({ m(a, a) {} });|({ set m(eval) {} });|"use strict"; ({ set m(eval) {} });|(function (a = 1) { "use strict"; });|((a = 1) => { "use strict"; });|({ m(...a) { "use strict"; } });|"use strict"; { function f() {} function f() {} }|"use strict"; if (1) function f() {}|"use strict"; implements = 1;|"use strict"; (function package() {});|(function package() { "use strict"; });|"use strict"; for (var i = 0 in {});|for (var i = 0 in {});
+return;|return 1;|return yield;|/(/;|/a/gg;|/(?<a>.)(?<a>.)/;|/\\k<b>(?<a>.)/;|import("x");|import.meta;|import a from "b";|export var a;|({ __proto__: 1, __proto__: 2 });|({ __proto__: 1, __proto__ });|({ __proto__: a, __proto__: b } = {});|({ async *[Symbol.iterator]() { yield 1; } });|({ get a(b) {} });|({ set a() {} });|({ set a(...b) {} });|({ async get a() {} });|({ async constructor() {} });|a?.b = 1;|a?.b++;|new a?.b();|a?.\`x\`;|async () => { for await (x of []); };|for await (x of []);|a\n=> 1;|(a)\n=> 1;|async\n(a) => 1;|async a\n=> 1;|({ a, b }) => { let a; };|a => { let a; };|a => { var a; };|(a => 1)();|a => {} ();|a => {} || 1;|() => {} ? 1 : 2;|-1 ** 2;|(-1) ** 2;|a ?? b || c;|a ?? (b || c);|"\\u{110000}";|"\\x1";|\`\\u{\`;|f\`\\u{\`;|var \\u0061\\u{62} = 1;|var v\\u0061r;|v\\u0061r x;|1_;|1__0;|0_1;|1_0;|08.5;|3in [];|3.in;|0b12;|using a = null;|{ using a = null; }|debugger;|enum = 1;|var enum;|/* ok */|arguments;|arguments = 1;|var arguments;|let arguments;|a: { let a; } a;|async function f() { (await) => 1; }|async function f() { function await() {} }|async function f() { await: ; }|function* f() { yield: ; }|function* f() { yield\n* 1; }|function* f() { void yield; }|async function f() { -await 1 ** 2; }`.split(/\||\n(?![=(*])/).join("\u0001").split("\u0001");
+const kinds = { plain: b => `(function () { ${b}\n});`, arrow: b => `(() => { ${b}\n});`, asyncArrow: b => `(async () => { ${b}\n});`, method: b => `({ m() { ${b}\n} });`, getter: b => `({ get m() { ${b}\n} });`, setter: b => `({ set m(v) { ${b}\n} });`, computed: b => `({ ["m"]() { ${b}\n} });`, async: b => `(async function () { ${b}\n});`, gen: b => `(function* () { ${b}\n});`, asyncGen: b => `(async function* () { ${b}\n});`, asyncMethod: b => `({ async m() { ${b}\n} });`, genMethod: b => `({ *m() { ${b}\n} });`, classMethod: b => `(class { m() { ${b}\n} });`, staticMethod: b => `(class { static m() { ${b}\n} });`, derived: b => `(class extends Object { m() { ${b}\n} });`, privMethod: b => `(class { #p; #m() { ${b}\n} });`, ctor: b => `(class { constructor() { ${b}\n} });`, derivedCtor: b => `(class extends Object { constructor() { ${b}\n} });`, inner: b => `(() => { return { m() { return () => { ${b}\n}; } }; });`, inGen: b => `(function* () { const f = () => { ${b}\n}; });`, inAsync: b => `(async () => { function f() { ${b}\n} });`, strictArrow: b => `"use strict"; (() => { ${b}\n});`, field: b => `(class { f = () => { ${b}\n}; });`, args: b => `((eval1, a, e, q) => { ${b}\n});`, rest: b => `((...a) => { ${b}\n});`, dflt: b => `((z = 1) => { ${b}\n});` };
+const got = [], list = t => { t = t.replace(/^"use strict"; /, ""); return "[" + t.slice(1, t.lastIndexOf(")")) + "];"; };  // without parentheses, which tell of a call at once
+
+for (const b of bodies) { let mask = 0, bit = 1, odd = ""; for (const k in kinds) { let r = ""; try { globalThis.ran = 0; (0, eval)((k === "strictArrow" ? '"use strict"; ' : "") + "ran = 1; 0 && " + list(kinds[k](b))); } catch (e) { r = (ran ? "late " : "") + e.name; } if (r === "SyntaxError") mask += bit; else if (r) odd += k + " " + r + " "; bit *= 2; } got.push(mask.toString(36) + odd); }
+const want = ("13ydj3 13ydj3 13ydj3 13ydj3 13ydj3 13ydj3 13ydj3 13ydj3 3wdmo 13ydj3 13ydj3 13ydj3 13ydj3 13ydj3 13ydj3 13ydj3 13ydj3 13ydj3 13ydj3 13ydj3 13ydj3 13ydj3 " +
+"0 13ydj3 13ydj3 13ydj3 0 13ydj3 13ydj3 13ydj3 13ydj3 0 13ydj3 13ydj3 13ydj3 13ydj3 13ydj3 13ydj3 13ydj3 13ydj3 13ydj3 13ydj3 13ydj3 13ydj3 0 0 3wfsw 1ac " +
+"3wfsw 1ac 13yc8r 13ybcv 3wdmo 3wfsw 1ac 3wdmo 0 3wfsw 1ac 13ydj3 13ydj3 13ydj3 13ydj3 13ydj3 13ydj3 3wdmo 3wdmo 13ydj3 3wdmo 13ydj3 13ydj3 13ydj3 13ydj3 " +
+"13ydj3 13vke7 1159c7 1159c7 1159c7 13vke7 13ydj3 0 13ydj3 107j0m 107j0m 13ydj3 0 13ydj3 13ydj3 13ydj3 13ydj3 13ydj3 13ydj3 13xo8v 13xo8v 13ydj3 13ydj3 " +
+"13ydj3 13ydj3 13ydj3 13ydj3 13ydj3 13ydj3 3wdmo 13ydj3 3wdmo 13ydj3 13ydj3 13ydj3 3wdmo 13ydj3 3wdmo 13ydj3 13ydj3 13ydj3 13ydj3 13ydj3 13ydj3 3wdmo 13ydj3 " +
+"13ydj3 13ydj3 13ydj3 13ydj3 3wdmo 13ydj3 13ydj3 13ydj3 13ydj3 13ydj3 13ydj3 13ydj3 13ydj3 13ydj3 13ydj3 3wdmo 0 0 3wdmo 13ydj3 13ydj3 13ydj3 13ydj3 0 13ydj3 " +
+"13ydj3 13ydj3 13ydj3 0 0 0 13ydj3 13ydj3 13ydj3 13ydj3 0 13ydj3 13ydj3 13ydj3 13ydj3 0 13yc8r 13ydj3 13ydj3 13ydj3 13ydj3 13ydj3 13ydj3 0 0 13ydj3 0 0 " +
+"0 13ydj3 13ydj3 0 0 0 0 13ydj3 0 13ydj3 13ydj3 13ydj3 13ydj3 0 0 13ydj3 13ydj3 13ydj3 13ydj3 13ydj3 0 3wdmo 13ydj3 13ydj3 13ydj3 eze2o 0 0 13ydj3 13ydj3 " +
+"0 2hwcg 3wdmo 3wdmo 3wdmo 0 13ydj3 13ydj3 13ydj3 13ydj3 13ydj3 13ydj3 13ydj3").split(" ");
+bad = bodies.map((b, i) => got[i] === want[i] ? "" : JSON.stringify(b) + " " + got[i] + " instead of " + want[i]).filter(x => x).slice(0, 8).join(" | ");
+if (got.length !== want.length) bad += " length " + got.length;
+}
+)JS";
 [[gnu::noinline, gnu::cold]] static bool runScriptRegressions(const char* what, std::initializer_list<const char*> srcs, bool verifyIr,
                                                               void (*setup)(JSRuntime&) = nullptr, int step = 1, bool ownGlobal = false) {
   bool ok = true;
@@ -103074,6 +103212,8 @@ static bool runHostFrameRegressions(bool verifyIr) {
     ok &= runScriptRegressions("elements", {kElemAttrScript, kElemReadScript}, verifyIr);
     ok &= runScriptRegressions("callables", {kCallableScript}, verifyIr);
     ok &= runScriptRegressions("jobs of promises", {kAwaitScript}, verifyIr);
+    ok &= runScriptRegressions("functions compiled at their first call", {kSkippedScript}, verifyIr);
+    ok &= runScriptRegressions("errors of functions in all places", {kEarlyKindsScript}, verifyIr, nullptr, 4);
     ok &= runScriptRegressions("promises of asynchronous generators", {kAsyncGenPromiseScript}, verifyIr, collectOften);
     ok &= runScriptRegressions("properties of arrays", {kArrPropsScript}, verifyIr);
     ok &= runScriptRegressions("parts of strings", {kStrPartScript}, verifyIr);
