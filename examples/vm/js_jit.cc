@@ -10057,6 +10057,7 @@ static u64 jitHeat(const JSProto* p, u32 osrPc, bool again) {
   std::vector<JSProto*> holds;
   const auto makeCode = [&] {
     auto code = std::make_shared<JitCode>();
+    code->no = jitNo;
     code->uses = jitUseLog.protos;
     code->holds = std::move(holds);
     code->made.push_back({root, root->jitProtoEpoch});
@@ -10442,6 +10443,7 @@ static u64 jitHeat(const JSProto* p, u32 osrPc, bool again) {
                     : jitHeat(root, osrPc, icRecompile);
     job->mayReplace = handOver;
     job->tier = handOver ? (opt.optLevel < 2 ? 1 : opt.jitFast ? 2 : 3) : icRecompile ? std::max<u8>(root->jitTier, opt.jitFast ? 2 : 3) : (asyncTier == 0 ? 1u : (opt.jitFast ? 2u : 3u));
+    const int newTier = job->tier;
     bool isTier3Upgrade = (asyncTier >= 3 && root->jitTier >= 2 && !icRecompile && osrPc == UINT32_MAX);
     job->prio = isTier3Upgrade ? 1 : ((root->hasLoops || osrPc != UINT32_MAX || asyncTier <= 2 || icRecompile) ? 0 : 1);
     job->opt = std::move(opt);
@@ -10473,6 +10475,9 @@ static u64 jitHeat(const JSProto* p, u32 osrPc, bool again) {
       return false;
     }
     jitCode.push_back(code);
+    if (stats)
+      fprintf(stderr, "  [jit] %-20s osr=%4d funcs=%2zu blocks=%3u maxB=%3u tier=%d%s for a thread\n", root->name.c_str(),
+              osrPc == UINT32_MAX ? -1 : (int)osrPc, batch.size(), totalBlocks, maxFuncBlocks, newTier, icRecompile ? " again" : "");
     if (firstJitMs <= 0.0)
       firstJitMs = vmNowMs();
     asyncSubmitted.fetch_add(1, std::memory_order_release);

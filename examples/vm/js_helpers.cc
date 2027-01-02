@@ -1166,7 +1166,23 @@ JSVal StackMover::val(JSVal v) {
   return fromPtr(TAG_FUNC, dst);
 }
 
+// Makes the functions new that enter this code
+void JSRuntime::replaceOldCode(JitCode& c) {
+  for (size_t i = 0; i < c.made.size(); i++) {
+    const auto made = c.made[i];
+    JSProto* const p = made.first;
+    if (!isCodeOf(c, made) || p->asyncQueued)
+      continue;
+    if (p->osr)
+      dropJitLoops(p);
+    const bool onThread = asyncJit.enabled;
+    if (p->jitEntry && isCodeOf(c, made) && !(onThread && isOwnAsyncJitFull()))
+      jitCompileBatch(p, UINT32_MAX, onThread, std::max<u8>(p->jitTier, 2u), true, onThread);
+  }
+}
+
 JSVal js_bailout(JSRuntime* rt, JSClosure* cl, JSVal thisVal, u64 pcAndCounts, const JSVal* buf) {
+  const uintptr_t codeAddress = (uintptr_t)__builtin_return_address(0);
   rt->slowCallEpoch++;
   JSProto* proto = cl->proto;
   bool isGlobSpecDeopt = ((pcAndCounts >> 63) & 1u) != 0;
@@ -1231,8 +1247,24 @@ JSVal js_bailout(JSRuntime* rt, JSClosure* cl, JSVal thisVal, u64 pcAndCounts, c
   if (tableIC && tableIC->moved < 32 && tableIC->dictIdx != tableIdx && ++tableIC->moved)
     return rv;
   if (isIcDeopt) {
+    // Code from before the last correction, as inlined in a caller, tells nothing about that correction
+    if (JitCode* const from = rt->codeOfAddress(codeAddress); from && from->no < proto->correctedNo) {
+      if (rt->stats)
+        fprintf(stderr, "  [jit] %-20s left at %u by old code\n", proto->name.c_str(), resumePc);
+      rt->replaceOldCode(*from);
+      return rv;
+    }
+    // Nor does this count while new code is on its way: the next exit would look like one that had been corrected
+    if (proto->asyncQueued) {
+      if (rt->jitCodeReady())
+        rt->installAsyncJit();
+      return rv;
+    }
     bool siteMarked = false;
     bool samePc = (proto->lastDeoptPc == resumePc);
+    if (rt->stats)
+      fprintf(stderr, "  [jit] %-20s left at %u, op %d%s, in %s\n", proto->name.c_str(), resumePc, resumePc < proto->code.size() ? (int)proto->code[resumePc].op : -1,
+              samePc ? " as the last time" : "", rt->callStack.empty() ? "" : rt->callStack.back().proto->name.c_str());
     proto->lastDeoptPc = resumePc;
     if (resumePc < proto->code.size()) {
       bool largeApp = (rt->protos.size() >= 600u && (!proto->hasLoops || proto->code.size() > 200u));
@@ -1267,94 +1299,90 @@ JSVal js_bailout(JSRuntime* rt, JSClosure* cl, JSVal thisVal, u64 pcAndCounts, c
         }
       }
     }
-    if (proto->asyncQueued) {
-      if (rt->jitCodeReady())
-        rt->installAsyncJit();
-    } else {
-      u32 dc = (proto->deoptCount < 255u) ? ++proto->deoptCount : 255u;
-      bool hadEntry = (proto->jitEntry != nullptr);
-      bool largeApp = (rt->protos.size() >= 600u);
-      u32 maxDc = (proto->hasLoops && proto->code.size() <= 200u)
-                      ? 6u
-                      : (largeApp ? (proto->hasLoops ? (proto->code.size() >= 250u ? 4u : 3u) : 2u)
-                                  : (rt->protos.size() >= 480u ? 2u : 6u));
-      bool forceGlobalNoSpec = (samePc && !siteMarked) || (dc >= maxDc && (!siteMarked || dc >= maxDc + 1u));
-      if (forceGlobalNoSpec && !proto->noSpecDeopt) {
+    proto->correctedNo = ++rt->jitNo;
+    u32 dc = (proto->deoptCount < 255u) ? ++proto->deoptCount : 255u;
+    bool hadEntry = (proto->jitEntry != nullptr);
+    bool largeApp = (rt->protos.size() >= 600u);
+    u32 maxDc = (proto->hasLoops && proto->code.size() <= 200u)
+                    ? 6u
+                    : (largeApp ? (proto->hasLoops ? (proto->code.size() >= 250u ? 4u : 3u) : 2u)
+                                : (rt->protos.size() >= 480u ? 2u : 6u));
+    bool forceGlobalNoSpec = (samePc && !siteMarked) || (dc >= maxDc && (!siteMarked || dc >= maxDc + 1u));
+    if (forceGlobalNoSpec && !proto->noSpecDeopt) {
+      proto->noSpecDeopt = true;
+      ++proto->jitProtoEpoch;
+      rt->dropJitLoops(proto);
+    }
+    bool retryNoHoist = (dc == maxDc + 1u && proto->noSpecDeopt && !proto->noHoistObj);
+    if (retryNoHoist) {
+      proto->noHoistObj = true;
+      ++proto->jitProtoEpoch;
+    }
+    if (dc <= maxDc || retryNoHoist || (forceGlobalNoSpec && dc <= maxDc + 1u)) {
+      bool syncSmall = (proto->hasLoops && proto->code.size() <= 160u && dc <= 2u && rt->protos.size() < 480u &&
+                        rt->jitCompiles < 48u && (!rt->asyncJit.enabled || rt->jitCompileMs < 10.0));
+      if (!syncSmall && rt->asyncJit.enabled && rt->isOwnAsyncJitFull()) {
+        if (proto->deoptCount > 0)
+          proto->deoptCount--;
+      } else if (!proto->jitEntry || !rt->jitCompileBatch(proto, UINT32_MAX, !syncSmall, std::max<u8>(proto->jitTier, 2u), true, !syncSmall)) {
         proto->noSpecDeopt = true;
-        ++proto->jitProtoEpoch;
-        rt->dropJitLoops(proto);
-      }
-      bool retryNoHoist = (dc == maxDc + 1u && proto->noSpecDeopt && !proto->noHoistObj);
-      if (retryNoHoist) {
-        proto->noHoistObj = true;
-        ++proto->jitProtoEpoch;
-      }
-      if (dc <= maxDc || retryNoHoist || (forceGlobalNoSpec && dc <= maxDc + 1u)) {
-        bool syncSmall = (proto->hasLoops && proto->code.size() <= 160u && dc <= 2u && rt->protos.size() < 480u &&
-                          rt->jitCompiles < 48u && (!rt->asyncJit.enabled || rt->jitCompileMs < 10.0));
-        if (!syncSmall && rt->asyncJit.enabled && rt->isOwnAsyncJitFull()) {
-          if (proto->deoptCount > 0)
-            proto->deoptCount--;
-        } else if (!proto->jitEntry || !rt->jitCompileBatch(proto, UINT32_MAX, !syncSmall, std::max<u8>(proto->jitTier, 2u), true, !syncSmall)) {
-          proto->noSpecDeopt = true;
-          rt->dropJitEntry(proto);
-          rt->dropJitLoops(proto);
-          if (!hadEntry && dc == 1u) {
-            u32 cascaded = 0;
-            for (size_t ci = 0, cn = proto->batchCallers.size(); ci < cn; ci++) {
-              JSProto* caller = proto->batchCallers[ci];
-              if (!caller || caller == proto)
-                continue;
-              if (caller->jitEntry && !caller->asyncQueued && (!largeApp || (caller->icRecompiles < 2 && caller->code.size() <= 1536u && cascaded < 4u))) {
-                if (rt->jitCompileBatch(caller, UINT32_MAX, true, std::max<u8>(caller->jitTier, 2u), true, true)) {
-                  if (largeApp)
-                    caller->icRecompiles++;
-                  cascaded++;
-                }
-              } else if (!caller->jitEntry) {
-                rt->dropJitLoops(caller);
-              }
-            }
-          }
-        }
-      }
-      if (dc == maxDc || (!hadEntry && dc == 2u)) {
-        u32 maxCasc = (rt->protos.size() >= 480u) ? 2u : 4u;
-        u32 maxCascCnt = largeApp ? 2u : 4u;
-        u32 cascaded = 0;
-        for (size_t ci = 0, cn = proto->batchCallers.size(); ci < cn; ci++) {
-          JSProto* caller = proto->batchCallers[ci];
-          if (caller && caller != proto)
-            rt->dropJitLoops(caller);
-          if (caller && caller != proto && caller->jitEntry && !caller->asyncQueued &&
-              caller->icRecompiles < maxCasc && !rt->isOwnAsyncJitFull() &&
-              (!largeApp || (caller->code.size() <= 1536u && cascaded < maxCascCnt))) {
-            if (rt->jitCompileBatch(caller, UINT32_MAX, true, std::max<u8>(caller->jitTier, 2u), true, true)) {
-              caller->icRecompiles++;
-              cascaded++;
-            }
-          }
-        }
-      } else if (dc == 16u) {
-        proto->noSpecDeopt = true;
-        proto->noHoistObj = true;
         rt->dropJitEntry(proto);
         rt->dropJitLoops(proto);
-        u32 cascaded = 0;
-        for (size_t ci = 0, cn = proto->batchCallers.size(); ci < cn; ci++) {
-          JSProto* caller = proto->batchCallers[ci];
-          if (caller && caller != proto) {
-            rt->dropJitLoops(caller);
-            if (caller->jitEntry && !caller->asyncQueued && rt->asyncJit.enabled && !rt->isOwnAsyncJitFull() &&
-                (!largeApp || (caller->icRecompiles < 2 && caller->code.size() <= 1536u && cascaded < 4u))) {
+        if (!hadEntry && dc == 1u) {
+          u32 cascaded = 0;
+          for (size_t ci = 0, cn = proto->batchCallers.size(); ci < cn; ci++) {
+            JSProto* caller = proto->batchCallers[ci];
+            if (!caller || caller == proto)
+              continue;
+            if (caller->jitEntry && !caller->asyncQueued && (!largeApp || (caller->icRecompiles < 2 && caller->code.size() <= 1536u && cascaded < 4u))) {
               if (rt->jitCompileBatch(caller, UINT32_MAX, true, std::max<u8>(caller->jitTier, 2u), true, true)) {
                 if (largeApp)
                   caller->icRecompiles++;
                 cascaded++;
               }
-            } else {
-              rt->dropJitCode(caller);
+            } else if (!caller->jitEntry) {
+              rt->dropJitLoops(caller);
             }
+          }
+        }
+      }
+    }
+    if (dc == maxDc || (!hadEntry && dc == 2u)) {
+      u32 maxCasc = (rt->protos.size() >= 480u) ? 2u : 4u;
+      u32 maxCascCnt = largeApp ? 2u : 4u;
+      u32 cascaded = 0;
+      for (size_t ci = 0, cn = proto->batchCallers.size(); ci < cn; ci++) {
+        JSProto* caller = proto->batchCallers[ci];
+        if (caller && caller != proto)
+          rt->dropJitLoops(caller);
+        if (caller && caller != proto && caller->jitEntry && !caller->asyncQueued &&
+            caller->icRecompiles < maxCasc && !rt->isOwnAsyncJitFull() &&
+            (!largeApp || (caller->code.size() <= 1536u && cascaded < maxCascCnt))) {
+          if (rt->jitCompileBatch(caller, UINT32_MAX, true, std::max<u8>(caller->jitTier, 2u), true, true)) {
+            caller->icRecompiles++;
+            cascaded++;
+          }
+        }
+      }
+    } else if (dc == 16u) {
+      proto->noSpecDeopt = true;
+      proto->noHoistObj = true;
+      rt->dropJitEntry(proto);
+      rt->dropJitLoops(proto);
+      u32 cascaded = 0;
+      for (size_t ci = 0, cn = proto->batchCallers.size(); ci < cn; ci++) {
+        JSProto* caller = proto->batchCallers[ci];
+        if (caller && caller != proto) {
+          rt->dropJitLoops(caller);
+          if (caller->jitEntry && !caller->asyncQueued && rt->asyncJit.enabled && !rt->isOwnAsyncJitFull() &&
+              (!largeApp || (caller->icRecompiles < 2 && caller->code.size() <= 1536u && cascaded < 4u))) {
+            if (rt->jitCompileBatch(caller, UINT32_MAX, true, std::max<u8>(caller->jitTier, 2u), true, true)) {
+              if (largeApp)
+                caller->icRecompiles++;
+              cascaded++;
+            }
+          } else {
+            rt->dropJitCode(caller);
           }
         }
       }
