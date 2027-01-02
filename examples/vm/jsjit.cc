@@ -33071,14 +33071,14 @@ void JSRuntime::initBuiltins() {
     customHasInstance = false;
     propCallee = internProp("callee");
     strArguments = newString("Arguments", true);
-    valTypeUndef = fromPtr(TAG_STR, newString("undefined", true));
-    valTypeBool = fromPtr(TAG_STR, newString("boolean", true));
-    valTypeNum = fromPtr(TAG_STR, newString("number", true));
-    valTypeStr = fromPtr(TAG_STR, newString("string", true));
-    valTypeObj = fromPtr(TAG_STR, newString("object", true));
-    valTypeFunc = fromPtr(TAG_STR, newString("function", true));
-    valTypeSym = fromPtr(TAG_STR, newString("symbol", true));
-    valTypeBigint = fromPtr(TAG_STR, newString("bigint", true));
+    valTypeUndef = fromPtr(TAG_STR, internLitStr("undefined"));
+    valTypeBool = fromPtr(TAG_STR, internLitStr("boolean"));
+    valTypeNum = fromPtr(TAG_STR, internLitStr("number"));
+    valTypeStr = fromPtr(TAG_STR, internLitStr("string"));
+    valTypeObj = fromPtr(TAG_STR, internLitStr("object"));
+    valTypeFunc = fromPtr(TAG_STR, internLitStr("function"));
+    valTypeSym = fromPtr(TAG_STR, internLitStr("symbol"));
+    valTypeBigint = fromPtr(TAG_STR, internLitStr("bigint"));
   }
   for (u32 i = 0; i < countof(idxPids); i++)
     idxPids[i] = internProp(std::to_string(i));
@@ -46927,6 +46927,13 @@ struct Compiler {
       t.key = keep(pat->b);
     return t;
   }
+  // A name that is not declared is undefined for typeof
+  void compileTypeofArg(const Ast* e) {
+    if (e->kind == AstKind::Ident)
+      emitLoadVar(resolveRef(e->str), true);
+    else
+      compileExpr(e);
+  }
   [[gnu::noinline, gnu::cold]] void compilePatBind(const Ast* pat, bool isDecl, int declOp) { compilePatBind(pat, isDecl, declOp, PatTarget()); }
   [[gnu::noinline, gnu::cold]] void compilePatBind(const Ast* pat, bool isDecl, int declOp, PatTarget target) {
     rt.checkStack();
@@ -48206,7 +48213,12 @@ struct Compiler {
         return;
       }
       u32 disc = allocLocal();
-      compileExpr(s->a);
+      // Of `switch (typeof x)` x is kept: each case is then a test of its tag
+      const bool ofType = s->a->kind == AstKind::Unary && s->a->op == T_TYPEOF;
+      if (ofType)
+        compileTypeofArg(s->a->a);
+      else
+        compileExpr(s->a);
       emit(BcOp::StoreLocal, disc);
       emit(BcOp::Pop);
       pushScope(s);
@@ -48218,6 +48230,8 @@ struct Compiler {
           defIdx = (int)i;
         else {
           emit(BcOp::LoadLocal, disc);
+          if (ofType)
+            emit(BcOp::UnOp, U_TYPEOF);
           compileExpr(s->list[i]->a);
           emit(BcOp::BinOp, B_SEQ);
           caseJmps[i] = emit(BcOp::JmpTrue);
@@ -49026,9 +49040,8 @@ struct Compiler {
         }
         return;
       }
-      if (e->op == T_TYPEOF && e->a->kind == AstKind::Ident) {
-        // typeof undeclared global safely returns "undefined"
-        emitLoadVar(resolveRef(e->a->str), true);
+      if (e->op == T_TYPEOF) {
+        compileTypeofArg(e->a);
         emit(BcOp::UnOp, U_TYPEOF);
         return;
       }
@@ -49044,7 +49057,6 @@ struct Compiler {
       emit(BcOp::UnOp, e->op == '-' ? U_NEG : e->op == '+'    ? U_POS
                                           : e->op == '~'      ? U_BNOT
                                           : e->op == '!'      ? U_NOT
-                                          : e->op == T_TYPEOF ? U_TYPEOF
                                                               : U_VOID);
       return;
     case AstKind::Update: {
@@ -89327,6 +89339,37 @@ class 4 5
 if (all !== want) bad = all.split("\n").filter((x, i) => x !== want.split("\n")[i]).slice(0, 5).join(" | ") || "less";
 }
 )JS";
+// switch over typeof, and rows of different kinds at one place. The results are those of node
+static const char* kTypeofSwitchScript = R"JS(
+var bad;
+{
+// switch over typeof, and await/resolve of a promise whose constructor throws
+const out = [], log = (...a) => out.push(a.join(" "));
+const sym = Symbol(), px = new Proxy(function () { }, {}), po = new Proxy({}, {});
+function kind(x) { switch (typeof x) { case "undefined": return 1; case "boolean": return 2; case "number": return 3; case "string": return 4; case "symbol": return 5; case "bigint": return 6; case "function": return 7; case "object": return x === null ? 8 : 9; } return 0; }
+function dyn(x, a, b) { switch (typeof x) { case a(): return "a"; default: return "d"; case b: case "str" + "ing": return "b"; } }
+function name() { switch (typeof notThere) { case "undefined": return "u"; default: return "?"; } }
+function late() { try { switch (typeof inner) { case "undefined": return "u"; } } catch (e) { return e.name; } let inner = 1; }
+let calls = 0; const once = () => { calls++; return 5; };
+function effect() { switch (typeof once()) { case "string": return 1; case "object": return 2; case "number": return 3; } }
+function thrower() { switch (typeof null.x) { case "object": return 1; } }
+const all = [undefined, true, 1, 1.5, NaN, "", "x".repeat(99) + "y", sym, 1n, kind, class { }, px, null, {}, [], /x/, po, new String("")];
+let r = ""; for (let i = 0; i < 3000; i++) r = all.map(kind).join("") + all.map(x => dyn(x, () => "number", "symbol")).join("") + name() + late() + effect();
+log(r, calls); try { thrower(); } catch (e) { log(e.name); }
+log(all.map(x => typeof x).join(), new Set(all.map(x => typeof x)).size, typeof 1 === "num" + "ber", typeof typeof 1);
+class M extends Array { constructor(r, c, f) { super(r); for (let i = 0; i < r; i++) { this[i] = new Array(c); for (let j = 0; j < c; j++) this[i][j] = f(i, j); } this.rows = r; this.cols = c; }
+  get(i, j) { return this[i][j]; } set(i, j, v) { this[i][j] = v; return this; } div(v) { for (let i = 0; i < this.rows; i++) for (let j = 0; j < this.cols; j++) this.set(i, j, this.get(i, j) / v[i]); return this; } }
+let bad = 0; for (let n = 0; n < 400; n++) { const k = n % 4, m = new M(6, 5, (i, j) => k === 0 ? i - j : k === 1 ? i + j / 2 : k === 2 ? (i & 1 ? -1 : 0.5) : -1); const v = [1, 1, 1, 1, 1, 1]; m.div(v);
+  for (let i = 0; i < 6; i++) for (let j = 0; j < 5; j++) { const w = k === 0 ? i - j : k === 1 ? i + j / 2 : k === 2 ? (i & 1 ? -1 : 0.5) : -1; if (m[i][j] !== w && !(w === 0 && m[i][j] === 0)) bad++ < 3 && log(n, i, j, m[i][j], w); } }
+log("bad", bad);
+bad = "";
+const all = out.join("\n"), want = `123334456777899999ddaaabbbdddddddddduReferenceError3 3000
+TypeError
+undefined,boolean,number,number,number,string,string,symbol,bigint,function,function,function,object,object,object,object,object,object 8 true string
+bad 0`;
+if (all !== want) bad = all.split("\n").filter((x, i) => x !== want.split("\n")[i]).slice(0, 5).join(" | ") || "less";
+}
+)JS";
 [[gnu::noinline, gnu::cold]] static bool runScriptRegressions(const char* what, std::initializer_list<const char*> srcs, bool verifyIr,
                                                               void (*setup)(JSRuntime&) = nullptr, int step = 1, bool ownGlobal = false) {
   bool ok = true;
@@ -100631,6 +100674,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
     ok &= runScriptRegressions("properties of arrays", {kArrPropsScript}, verifyIr);
     ok &= runScriptRegressions("parts of strings", {kStrPartScript}, verifyIr);
     ok &= runScriptRegressions("elements of arrays", {kElemScript}, verifyIr);
+    ok &= runScriptRegressions("typeof in switch", {kTypeofSwitchScript}, verifyIr);
     ok &= runScriptRegressions("eval names", {kEvalNamesScript, kEvalPlacesScript}, verifyIr);
     ok &= runScriptNamesRegressions(verifyIr);
     ok &= runDeclareRegressions(verifyIr);
