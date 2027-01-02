@@ -267,15 +267,10 @@ inline uint32_t wasmToEnforceUint32(JSRuntime* rt, JSVal v, const char* what) {
   return (uint32_t)t;
 }
 
-inline uint64_t wasmToEnforceUint64(JSRuntime* rt, JSVal v, const char* what) {
-  if (isObjectLike(v))
-    v = rt->toPrimitive(v, "number");
-  if (!isBigInt(v))
-    rt->throwTypeError(std::string(what) + " must be a BigInt");
-  const VmBigInt& bn = bigFromVal(v);
-  if (bn.neg || bn.d.size() > 2)
-    rt->throwTypeError(std::string(what) + " out of uint64 range");
-  return (uint64_t)bn.toI64();
+// An address, a size or a count of a memory or table: a number for 32 bits, a BigInt for 64
+uint64_t wasmToAddress(JSRuntime* rt, JSVal v, bool is64, const char* what);
+inline JSVal wasmFromAddress(JSRuntime* rt, uint64_t v, bool is64) {
+  return is64 ? rt->newBigInt(VmBigInt::fromU64(v)) : fromNum((double)v);
 }
 
 int64_t wasmToBigInt64(JSRuntime* rt, JSVal v);
@@ -416,7 +411,7 @@ inline JSVal natWasmTableLength(JSRuntime* rt, JSVal th, const JSVal*, u32) {
   auto* wt = asNativeVal<JSWasmTable, NK_WASM_TABLE>(th);
   if (!wt)
     rt->throwTypeError("WebAssembly.Table.prototype.length requires a WebAssembly.Table");
-  return fromNum((double)wt->table->size());
+  return wasmFromAddress(rt, wt->table->size(), wt->table->is64());
 }
 
 inline JSVal natWasmTableGet(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
@@ -425,9 +420,9 @@ inline JSVal natWasmTableGet(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
     rt->throwTypeError("WebAssembly.Table.prototype.get requires a WebAssembly.Table");
   if (n < 1)
     rt->throwTypeError("WebAssembly.Table.get(): index argument is required");
-  uint32_t idx = wasmToEnforceUint32(rt, a[0], "index");
+  const uint64_t idx = wasmToAddress(rt, a[0], wt->table->is64(), "index");
   rivr_wasm::TableEntry ent;
-  if (!wt->table->get(idx, ent))
+  if (idx >= wt->table->size() || !wt->table->get((uint32_t)idx, ent))
     rt->throwRangeError("WebAssembly.Table.get(): index out of range");
   return wasmValToJs(rt, rivr_wasm::Val::fromRawSlot(wt->table->elemType(), ent.rawRef));
 }
@@ -518,10 +513,15 @@ inline void wasmCheckAllowed(JSRuntime* rt) {
 }
 
 // Runs without the engine, on any thread
+const char* wasmOverLimit(const rivr_wasm::Module& mod, size_t bytes);
+
 inline bool wasmParse(const uint8_t* ptr, size_t len, const WasmCompileOptions& options, rivr_wasm::Module& mod,
                       std::string& err) {
-  return rivr_wasm::parseModule(ptr, len, mod, &err) && rivr_wasm::validateModule(mod, &err) &&
-         wasm_str::resolve(mod, options, err);
+  if (!rivr_wasm::parseModule(ptr, len, mod, &err) || !rivr_wasm::validateModule(mod, &err))
+    return false;
+  if (const char* why = wasmOverLimit(mod, len))
+    return err = why, false;
+  return wasm_str::resolve(mod, options, err);
 }
 
 WasmCompileOptions wasmToOptions(JSRuntime* rt, JSVal v);

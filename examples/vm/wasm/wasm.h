@@ -443,6 +443,7 @@ struct FuncBody {
   uint32_t typeIdx = 0;
   std::vector<ValType> locals;
   std::vector<uint8_t> code;
+  uint32_t size = 0;  // in the module, with the declarations
 };
 
 struct CustomSection {
@@ -486,8 +487,8 @@ struct Module {
   uint32_t numImportedMems = 0;
   uint32_t numImportedGlobals = 0;
   uint32_t numImportedTags = 0;
-
   bool usesExn = false;  // names a type of exceptions, outside of the bodies
+
   std::vector<uint8_t> directFuncs;  // Import::isDirect of the imported functions, if there is any
   bool isDirect(uint32_t func) const { return func < directFuncs.size() && directFuncs[func]; }
   bool isFuncType(uint32_t idx) const { return idx < rtts.size() && rtts[idx]->kind == Rtt::Func; }
@@ -495,6 +496,8 @@ struct Module {
   bool memIsShared(uint32_t idx) const { return idx < memsShared.size() && memsShared[idx]; }
   std::vector<uint8_t> mems64;  // of each memory, the imported ones first: whether its addresses have 64 bits
   bool memIs64(uint32_t idx) const { return idx < mems64.size() && mems64[idx]; }
+  std::vector<uint8_t> tables64;  // the same of the tables
+  bool tableIs64(uint32_t idx) const { return idx < tables64.size() && tables64[idx]; }
   uint32_t totalMems() const { return numImportedMems + (uint32_t)memories.size(); }
   uint32_t totalTables() const { return numImportedTables + (uint32_t)tables.size(); }
   uint32_t totalTags() const { return numImportedTags + (uint32_t)tags.size(); }
@@ -634,7 +637,8 @@ class Memory {
 public:
   static constexpr size_t PAGE_SIZE = 65536;
   static constexpr uint64_t MAX_PAGES = 65536;
-  static constexpr uint64_t MAX_PAGES_64 = (1ull << 24);  // 1 TiB virtual cap
+  static constexpr uint64_t MAX_PAGES_64 = (1ull << 24);           // 1 TiB virtual cap
+  static constexpr uint64_t MAX_DECLARED_PAGES_64 = (1ull << 48);  // what a type may say
 #if UINTPTR_MAX == 0xFFFFFFFFFFFFFFFFULL
   static constexpr size_t GUARD_RESERVE = (6ull << 30);  // 4 GiB + 2 GiB guard zone on 64-bit Linux
 #else
@@ -655,11 +659,16 @@ public:
   size_t byteSize() const { return (size_t)_pages.load(std::memory_order_acquire) * PAGE_SIZE; }
   uint64_t pages() const { return _pages.load(std::memory_order_acquire); }
   uint64_t maxPages() const { return _maxPages.load(std::memory_order_acquire); }
-  void limitMaxPages(uint64_t pages) {
+  // It does not grow beyond, whatever its type says; before init() also the limit for the reserved space
+  void limitPages(uint64_t pages) {
     std::lock_guard<std::mutex> lk(_mu);
-    if (_maxPages > pages)
-      _maxPages.store(pages, std::memory_order_release);
+    _pageLimit = std::min(_pageLimit, pages);
   }
+  uint64_t growLimit() const {
+    std::lock_guard<std::mutex> lk(_mu);
+    return std::min<uint64_t>(_maxPages, _pageLimit);
+  }
+  const char* mismatch(const Limits& wanted) const;  // why an import of this type does not take it, or null
   bool hasMax() const { return _hasMax; }
   bool isShared() const { return _shared; }
   bool is64() const { return _is64; }
@@ -682,6 +691,7 @@ private:
   size_t _reservedBytes = 0;
   std::atomic<uint64_t> _pages{0};
   std::atomic<uint64_t> _maxPages{MAX_PAGES};
+  uint64_t _pageLimit = MAX_PAGES_64;
   bool _hasMax = false;
   bool _shared = false;
   bool _is64 = false;
@@ -745,13 +755,15 @@ public:
   static constexpr uint32_t MAX_SIZE = 10000000;  // WebAssembly JavaScript Interface 9
 
   Table() = default;
-  Table(ValType elemType, uint32_t initial, uint32_t max = 0xFFFFFFFFu, bool hasMax = false)
-      : _elemType(elemType), _max(max), _hasMax(hasMax), _entries(initial) {}
+  Table(ValType elemType, uint32_t initial, uint64_t max = UINT64_MAX, bool hasMax = false, bool is64 = false)
+      : _elemType(elemType), _max(max), _hasMax(hasMax), _is64(is64), _entries(initial) {}
 
   ValType elemType() const { return _elemType; }
   uint32_t size() const { return (uint32_t)_entries.size(); }
-  uint32_t max() const { return _max; }
+  uint64_t max() const { return _max; }
   bool hasMax() const { return _hasMax; }
+  bool is64() const { return _is64; }
+  const char* mismatch(ValType wantedElem, const Limits& wanted) const;  // as in Memory
   TableEntry* data() { return _entries.data(); }
   const TableEntry* data() const { return _entries.data(); }
   void attach(Instance* user);  // as in Memory
@@ -765,8 +777,9 @@ public:
 
 private:
   ValType _elemType = ValType::FuncRef;
-  uint32_t _max = 0xFFFFFFFFu;
+  uint64_t _max = UINT64_MAX;
   bool _hasMax = false;
+  bool _is64 = false;
   std::vector<TableEntry> _entries;
   std::unordered_set<Instance*> _users;
 };

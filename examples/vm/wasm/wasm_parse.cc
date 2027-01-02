@@ -198,7 +198,7 @@ struct Reader {
     lim.is64 = (flags & 0x04) != 0;
     if (lim.shared && !lim.hasMax)
       return false;
-    uint64_t cap = lim.is64 ? Memory::MAX_PAGES_64 : Memory::MAX_PAGES;
+    uint64_t cap = lim.is64 ? Memory::MAX_DECLARED_PAGES_64 : Memory::MAX_PAGES;
     if (lim.is64) {
       if (!readU64(lim.min) || lim.min > cap)
         return false;
@@ -492,7 +492,7 @@ bool parseModule(const uint8_t* data, size_t size, Module& out, std::string* err
         if (imp.kind == 0)
           out.numImportedFuncs++;
         else if (imp.kind == 1)
-          out.numImportedTables++;
+          out.tables64.push_back(imp.tableLimits.is64), out.numImportedTables++;
         else if (imp.kind == 2) {
           out.numImportedMems++;
           out.mems64.push_back(imp.memLimits.is64);
@@ -584,6 +584,7 @@ bool parseModule(const uint8_t* data, size_t size, Module& out, std::string* err
         } else if (!readRefType(s, out.rtts, t.elemType) || !s.readTableLimits(t.limits)) {
           return fail("bad table entry");
         }
+        out.tables64.push_back(t.limits.is64);
         out.tables.push_back(std::move(t));
       }
       if (!s.eof())
@@ -739,6 +740,7 @@ bool parseModule(const uint8_t* data, size_t size, Module& out, std::string* err
         s.pos += bodySize;
         FuncBody& fb = out.funcs[i];
         fb.typeIdx = funcTypeIndices[i];
+        fb.size = bodySize;
         uint32_t declCnt = 0;
         if (!b.readU32(declCnt))
           return fail("bad local decl count");
@@ -752,9 +754,9 @@ bool parseModule(const uint8_t* data, size_t size, Module& out, std::string* err
           fb.locals.insert(fb.locals.end(), nloc, vt);
         }
         fb.code.assign(b.p + b.pos, b.p + b.n);
+        out.usesExn |= b.sawExn;
       }
       if (!s.eof())
-        out.usesExn |= b.sawExn;
         return fail("trailing bytes in code section");
       break;
     }
@@ -796,9 +798,9 @@ bool parseModule(const uint8_t* data, size_t size, Module& out, std::string* err
     default:
       return fail("unknown section id");
     }
+    out.usesExn |= s.sawExn;
   }
 
-    out.usesExn |= s.sawExn;
   if (out.funcs.size() != funcTypeIndices.size())
     return fail("function and code section count mismatch");
   if (out.dataCount >= 0 && (size_t)out.dataCount != out.datas.size())
@@ -830,25 +832,21 @@ bool validateModule(const Module& mod, std::string* err) {
   // ref.func in a body needs the function to be named outside of the bodies as well
   std::vector<bool> isDeclared(totalFuncs, false);
   std::vector<uint32_t> named;
+  bool usesTry = false, usesExn = mod.usesExn;  // the exceptions of old, and those of the standard
 
   std::vector<ValType> globalTypes;
-  bool usesTry = false, usesExn = mod.usesExn;  // the exceptions of old, and those of the standard
   std::vector<bool> globalMut;
   std::vector<ValType> tableElemTypes;
-  std::vector<bool> tableIs64;
   for (const Import& imp : mod.imports) {
     if (imp.kind == 1) {
       tableElemTypes.push_back(imp.tableElemType);
-      tableIs64.push_back(imp.tableLimits.is64);
     } else if (imp.kind == 3) {
       globalTypes.push_back(imp.globalType);
       globalMut.push_back(imp.globalMut);
     }
   }
-  for (const TableDef& t : mod.tables) {
+  for (const TableDef& t : mod.tables)
     tableElemTypes.push_back(t.elemType);
-    tableIs64.push_back(t.limits.is64);
-  }
   for (const GlobalDef& g : mod.globals) {
     globalTypes.push_back(g.type);
     globalMut.push_back(g.mut_);
@@ -1124,8 +1122,6 @@ bool validateModule(const Module& mod, std::string* err) {
       return false;
     if (!t.hasInit && !isNullable(t.elemType))
       return fail("table of references that cannot be null needs an initial value");
-    if (t.limits.min > Table::MAX_SIZE)
-      return fail("initial size of a table is over the limit");
   }
 
   for (size_t i = 0; i < mod.globals.size(); i++)
@@ -1155,7 +1151,7 @@ bool validateModule(const Module& mod, std::string* err) {
   };
 
   auto memAddrType = [&](uint32_t memIdx) -> ValType { return mod.memIs64(memIdx) ? ValType::I64 : ValType::I32; };
-  auto tableAddrType = [&](uint32_t tblIdx) -> ValType { return tableIs64[tblIdx] ? ValType::I64 : ValType::I32; };
+  auto tableAddrType = [&](uint32_t tblIdx) -> ValType { return mod.tableIs64(tblIdx) ? ValType::I64 : ValType::I32; };
 
   auto areSubtypes = [](const std::vector<ValType>& sub, const std::vector<ValType>& super) {
     return std::equal(sub.begin(), sub.end(), super.begin(), super.end(), isSubtype);
@@ -1542,11 +1538,11 @@ bool validateModule(const Module& mod, std::string* err) {
         uint32_t tidx = mod.tagTypeIdx(tagIdx);
         if (tidx >= mod.types.size() || !popVals(mod.types[tidx].params))
           return fail("throw operand type mismatch");
-        usesTry = true;
         markUnreachable();
         break;
       }
       case 0x06: {  // try
+        usesTry = true;
         std::vector<ValType> inT, outT;
         if (!readBlockType(r, mod, inT, outT))
           return fail("invalid try block type");
@@ -1588,11 +1584,11 @@ bool validateModule(const Module& mod, std::string* err) {
           return fail("delegate without try");
         if (!r.readU32(depth) || depth >= ctrls.size())
           return fail("delegate label out of range");
-        usesExn = true;
         pushVals(f.endTypes);
         break;
       }
       case 0x0A:  // throw_ref
+        usesExn = true;
         if (!popValExpect(ValType::ExnRef))
           return fail("throw_ref requires exnref");
         markUnreachable();
@@ -1768,11 +1764,11 @@ bool validateModule(const Module& mod, std::string* err) {
           return fail("invalid typed select type");
         if (!popValExpect(ValType::I32) || !popValExpect(vt) || !popValExpect(vt))
           return fail("typed select operand type mismatch");
-        usesExn = true;
         pushKnown(vt);
         break;
       }
       case 0x1F: {  // try_table
+        usesExn = true;
         std::vector<ValType> inT, outT;
         if (!readBlockType(r, mod, inT, outT))
           return fail("invalid try_table block type");
@@ -2107,7 +2103,7 @@ bool validateModule(const Module& mod, std::string* err) {
             return fail("table.copy table index out of range");
           if (!isSubtype(tableElemTypes[srcTbl], tableElemTypes[dstTbl]))
             return fail("table.copy element type mismatch");
-          ValType lenTy = (tableIs64[dstTbl] && tableIs64[srcTbl]) ? ValType::I64 : ValType::I32;
+          ValType lenTy = (mod.tableIs64(dstTbl) && mod.tableIs64(srcTbl)) ? ValType::I64 : ValType::I32;
           if (!popValExpect(lenTy) || !popValExpect(tableAddrType(srcTbl)) || !popValExpect(tableAddrType(dstTbl)))
             return fail("table.copy operand type mismatch");
         } else if (subop == 15) {  // table.grow
@@ -2319,11 +2315,11 @@ bool validateModule(const Module& mod, std::string* err) {
       default:
         return fail("invalid opcode");
       }
-    usesExn |= r.sawExn;
     }
 
     if (!ctrls.empty())
       return fail("unclosed block in function body");
+    usesExn |= r.sawExn;
     return true;
   };
 
@@ -2388,12 +2384,12 @@ bool validateModule(const Module& mod, std::string* err) {
 
   for (const Export& ex : mod.exports)
     if (ex.kind == 0)
-  if (usesTry && usesExn)
-    return fail("legacy exception handling together with the standard one");
       isDeclared[ex.index] = true;
   for (const uint32_t func : named)
     if (!isDeclared[func])
       return fail("undeclared reference to a function");
+  if (usesTry && usesExn)
+    return fail("legacy exception handling together with the standard one");
   return true;
 }
 
