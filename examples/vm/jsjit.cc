@@ -95230,6 +95230,69 @@ static const char* const kSharedArmScript = R"JS(
   return ok;
 }
 
+// Functions of all kinds, in all places that give a name, give the same when they are called if they were compiled only then
+[[gnu::noinline, gnu::cold]] static bool runCalledLaterRegressions(bool verifyIr) {
+  static const char* const kSrc = R"JS(
+  const words = ["let", "static", "yield", "implements", "interface", "package", "private", "protected", "public", "eval", "arguments", "await", "async", "get", "set", "of", "constructor", "prototype", "name", "length", "__proto__", "class", "enum", "null", "undefined", "NaN", "this", "super", "new", "target", "f", "inner", "q", "\\u0061bc", "\\u{73}tatic", "'a b'", "'use strict'", "1", "0x10", "1e3", "['x' + 'y']", "[Symbol.iterator]", "[Symbol('s')]", "['static']", "ünï"];
+  const params = ["", "a", "a, b = a + 1", "...r", "{ x, y: [z] = [3] } = { x: 2 }", "a, { q = () => a } = {}", "inner = 4", "arguments_ = typeof q"];
+  const bodies = ["var q = 7; return q;", "let q = 1; const g = () => q + 1; return g();", "function inner(n) { return n ? n + inner(n - 1) : 0; } return inner(4);", "return [1, 2].map(x => { const k = x * 2; return () => k; }).map(h => h()).join();", "return typeof new.target + typeof this;", "return arguments.length + typeof arguments;", "try { return eval('var z9 = 5; z9 + 1'); } catch (e) { return e.name; }", "class K { #p = 3; static s = 2; get v() { return this.#p + K.s; } } return new K().v;", "l: for (const i of [1, 2, 3]) { for (;;) { if (i > 1) break l; continue l; } } return 'l';", "return /[/]\\/(?<n>a)/.exec('//a')?.groups.n ?? `t${`${1}`}`;", "var undefined_, async = 2, of = 3, get = 4, set = 5; return async + of + get + set;", "label: { const [a1, ...b1] = [1, 2, 3], { c1 = 9, ...d1 } = { e1: 1 }; return [a1, b1, c1, Object.keys(d1)].join(); }"];
+  const log = [];
+  const val = v => typeof v === "function" ? "fn " + v.name : typeof v === "object" && v ? Object.prototype.toString.call(v) : String(v);
+  const later = [];
+  const show = (id, src) => {
+    let f, out;
+    try {
+      f = (0, eval)(src);
+      const d = f && Object.getOwnPropertyDescriptor(f, "name");
+      out = [d ? String(d.value) : "-", f?.length, Function.prototype.toString.call(f).length];
+      for (let round = 0; round < 2; round++) {
+        let v; try { v = f.call({ t: 1 }, 1, 2); } catch (e) { v = e.name; }
+        if (v && typeof v.next === "function") { try { v = v.next(); } catch (e) { v = e.name; } if (v && typeof v.then !== "function") v = val(v.value) + v.done; }
+        if (v && typeof v.then === "function") { const at = log.length; log.push(""); later.push(v.then(x => { log[at] = id + " later " + val(x && typeof x === "object" && "done" in x ? x.value : x); }, e => { log[at] = id + " later " + e.name; })); v = "promise"; }
+        out.push(val(v));
+      }
+    } catch (e) { out = [e.name]; }
+    log.push(id + " " + out.join(" "));
+  };
+  const places = (w, p, b) => [
+    `({ ${w}: function (${p}) { ${b} } })[K]`, `({ ${w}: (${p}) => { ${b.replace(/new\.target|arguments/g, "0")} } })[K]`, `({ ${w}(${p}) { ${b} } })[K]`, `({ *${w}(${p}) { ${b} } })[K]`, `({ async ${w}(${p}) { ${b} } })[K]`, `({ async *${w}(${p}) { ${b} } })[K]`,
+    `Object.getOwnPropertyDescriptor({ get ${w}() { ${b} } }, K).get`, `Object.getOwnPropertyDescriptor({ set ${w}(v) { ${b} } }, K).set`, `new (class { ${w} = function (${p}) { ${b} } })()[K]`, `new (class { ${w} = (${p}) => { ${b.replace(/new\.target|arguments/g, "0")} } })()[K]`,
+    `(class { static ${w} = async function (${p}) { ${b} } })[K]`, `(class { static ${w}(${p}) { ${b} } })[K]`, `new (class { ${w}(${p}) { ${b} } })()[K]`, `(class { static async *${w}(${p}) { ${b} } })[K]`, `({ ${w}: class { static call(t, a, b) { ${b} } } })[K]`,
+  ];
+  const idents = (w, p, b) => [`(() => { var ${w} = function (${p}) { ${b} }; return ${w}; })()`, `(() => { let ${w}; ${w} ??= (${p}) => { ${b.replace(/new\.target|arguments/g, "0")} }; return ${w}; })()`, `(() => { const { ${w} = function (${p}) { ${b} } } = {}; return ${w}; })()`, `((${w} = function* (${p}) { ${b} }) => ${w})()`,
+    `(() => { const [${w} = async (${p}) => { ${b.replace(/new\.target|arguments/g, "0")} }] = []; return ${w}; })()`, `(() => { function ${w}(${p}) { ${b} } return ${w}; })()`, `(function ${w}(${p}) { ${b} })`, `(function* ${w}(${p}) { ${b} })`, `(async function ${w}(${p}) { ${b} })`, `(() => { { async function* ${w}(${p}) { ${b} } var r9 = ${w}; } return r9; })()`, `(() => { var ${w}; for (${w} of [function (${p}) { ${b} }]); return ${w}; })()`, `(function (${w}) { ${b} })`, `((${w}) => { ${b.replace(/new\.target|arguments/g, "0")} })`];
+  for (const strict of ["", '"use strict"; '])
+    for (let i = 0; i < words.length; i++) {
+      const w = words[i], k = /^\[/.test(w) || /^['\d]/.test(w) ? null : w;
+      for (let j = 0; j < 3; j++) {
+        const at = i * 3 + j, p = params[at % params.length], b = bodies[at % bodies.length];
+        places(w, p, b).forEach((e, x) => { show(`${strict ? "S" : "s"} ${w} p${at % params.length} b${at % bodies.length} place${x}`, w === "[Symbol('s')]" ? `(function () { ${strict}const s9 = Symbol('s'), K = s9; return ${e.replace("[Symbol('s')]", "[s9]")}; })()` : w === "__proto__" && /: /.test(e.slice(0, 14)) ? "0" : `(function () { ${strict}const K = Reflect.ownKeys(${w === "__proto__" ? "{ ['__proto__']: 1 }" : `{ ${w}: 1 }`})[0]; return ${e}; })()`); });
+        if (k) idents(w, p, b).forEach((e, x) => { show(`${strict ? "S" : "s"} ${w} p${at % params.length} b${at % bodies.length} ident${x}`, `(function () { ${strict}return ${e}; })()`); });
+      }
+    }
+  var text = ""; Promise.all(later).then(() => { text = log.join("\n"); });
+)JS";
+  std::string want;
+  for (int mode = 0; mode < 4; mode++) {
+    JSRuntime rt(false);
+    rt.verifyIr = verifyIr;
+    rt.jitEnabled = (mode & 1) != 0;
+    rt.lazyMinSource = (mode & 2) ? 0 : SIZE_MAX;
+    if (!evalRegression(rt, kSrc, false) || !runCaught(rt, [&] { rt.drainMicrotasks(); }))
+      return false;
+    std::string got = rt.toString(*rt.globalSlotAddr(rt.internGlobal("text")));
+    if (!mode)
+      want = got;
+    if (got.size() < 100000 || got != want) {
+      size_t from = std::mismatch(got.begin(), got.end(), want.begin(), want.end()).first - got.begin();
+      from = from ? got.rfind('\n', from - 1) + 1 : 0;
+      fprintf(stderr, "FAIL functions compiled later (mode=%d): %.200s\nnot %.200s\n", mode, got.c_str() + from, want.c_str() + std::min(from, want.size()));
+      return false;
+    }
+  }
+  return true;
+}
+
 // Functions of more than 64 locals: what is read later survives the collections in between. The first calls are interpreted
 static const char* const kManyLocalsScript = R"JS(
   var bad = '', junk;
@@ -103754,6 +103817,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
     ok &= runScriptRegressions("one value of two arms", {kSharedArmScript}, verifyIr);
     ok &= runNewNameRegressions(verifyIr);
     ok &= runPropertyNameRegressions(verifyIr);
+    ok &= runCalledLaterRegressions(verifyIr);
     ok &= runScriptRegressions("functions in blocks", {kBlockFnScript}, verifyIr);
     ok &= runScriptRegressions("host lists", {kHostListScript}, verifyIr, addHostListFns);
     ok &= runScriptRegressions("own keys", {kOwnKeysScript}, verifyIr);
