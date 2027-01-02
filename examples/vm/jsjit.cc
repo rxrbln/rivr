@@ -63437,7 +63437,8 @@ struct JitLower {
         mask |= ARR_CUSTOM_PROTO;
       return mask;
     };
-    auto emitProbeHoistedArr = [&](Block*& blk, u32 loc, Inst* val, Block* bailB = nullptr) __attribute__((noinline, cold)) {
+    // At the entry, where nothing of the function has run, bailB begins it again
+    auto emitProbeHoistedArr = [&](Block*& blk, u32 loc, Inst* val, Block* bailB = nullptr, bool atEntry = false) __attribute__((noinline, cold)) {
       if (!bailB) {
         stPtr(f, blk, arrPtrSlots[loc], kW(f, blk, (i64)(uintptr_t)&noArr), TC_LOCAL_W);
         stPtr(f, blk, arrLenSlots[loc], kW(f, blk, 0), TC_LOCAL_W);
@@ -63462,7 +63463,7 @@ struct JitLower {
         if (noProtoE)
           canPack = bin(f, bTryPack, Op::And, IT_W, canPack, noProtoE);
         condBr(f, bTryPack, canPack, bDoPack, bFail, 900);
-        if (bailB && !inl && fixedArity) {
+        if (atEntry && !inl && fixedArity) {
           // Pack once on the cold path, then exit via a dedicated isDeopt block (chained to
           // callerPost when inlined so the pack call never merges back into the fast path).
           Block* bPackExit = f->newBlock(nullptr);
@@ -66311,7 +66312,7 @@ struct JitLower {
         if (anyHoistArrIntBail) {
           for (u32 i = 0; i < jf->nparams; i++)
             if (hoistedArrIntBail[i])
-              emitProbeHoistedArr(initB, i, fixedArgs[i], bHoistSlow);
+              emitProbeHoistedArr(initB, i, fixedArgs[i], bHoistSlow, true);
         }
         if (coerceThisDeopt) {
           Block* bNext = f->newBlock(nullptr);
@@ -67146,18 +67147,6 @@ struct JitLower {
                 else
                   simNum.pop_back();
                 break;
-              case BcOp::GetProp: {
-                const PropIC& pic = jitUse(jf)->propICs[bi.imm];
-                bool allOwn = !simNum.empty() && !pic.mega && pic.count >= 1;
-                for (u8 ei = 0; ei < pic.count && allOwn; ei++)
-                  if (pic.entries[ei].kind != PK_OWN)
-                    allOwn = false;
-                if (!allOwn)
-                  canBailOnOob = false;
-                else
-                  simNum.back() = 0;
-                break;
-              }
               case BcOp::UnOp:
                 if (simNum.empty() || !simNum.back() ||
                     !(bi.imm == U_NEG || isUnPos(bi.imm) || bi.imm == U_BNOT))
