@@ -266,6 +266,7 @@ test-vm: $(VM_PROGS)
 	$(BUILD)/jsjit --test --verify-ir
 	$(BUILD)/jvm --test --verify-ir
 	$(BUILD)/wasmjit --test --verify-ir
+	$(BUILD)/wasmjit --spec --verify-ir tests/wasm
 
 bench-lua: $(BUILD)/luajit
 	RIVR_LUAJIT=$(BUILD)/luajit examples/vm/bench/run.sh

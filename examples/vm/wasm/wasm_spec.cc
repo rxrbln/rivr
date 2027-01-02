@@ -154,12 +154,13 @@ private:
     global("global_i64", Val::makeI64(666));
     global("global_f32", Val::makeF32(666.6f));
     global("global_f64", Val::makeF64(666.6));
-    const auto table = [&](const char* name) {
+    const auto table = [&](const char* name, bool is64) {
       Extern& e = host[name];
       e.kind = 1;
-      e.table = std::make_shared<Table>(ValType::FuncRef, 10, 20, true);
+      e.table = std::make_shared<Table>(ValType::FuncRef, 10, 20, true, is64);
     };
-    table("table");
+    table("table", false);
+    table("table64", true);
     const auto memory = [&](const char* name, bool isShared) {
       Extern& e = host[name];
       e.kind = 2;
@@ -470,6 +471,8 @@ private:
       std::shared_ptr<Instance> inst;
       const Outcome o = act(cmd.items[1], results, inst, err);
       check(cmd, o == Outcome::Trapped && inst->lastException(), o == Outcome::Returned ? "did not throw" : "no exception: " + err);
+    } else if (what == "assert_invalid" && (cmd.items.back().text == "multiple memories" || cmd.items.back().text == "multiple tables")) {
+      _res.skipped++;  // was so before modules could have several of them
     } else if (what == "assert_malformed" || what == "assert_invalid") {
       std::string name;
       const auto before = _lastDef;

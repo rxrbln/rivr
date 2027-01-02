@@ -1354,8 +1354,8 @@ struct Encoder {
     secCode.add(body);
     return true;
   }
+  static bool isFuncref(const Bytes& type) { return type.size() == 1 && type[0] == 0x70; }
   void funcIndexElems(uint32_t table, const Bytes& offset, const Bytes& list, uint32_t n) {
-    elems.n++;
     secElem.num(table ? 2 : 0);
     if (table)
       secElem.num(table);
@@ -1414,20 +1414,31 @@ struct Encoder {
     offset.u8(0x0B);
     uint32_t n = 0;
     Cursor e(list->items, 1);
-    if (e.isIndex()) {
-      Bytes funcsList;
-      for (; !e.done(); n++)
-        if (!index(e, funcs, funcsList))
+    elems.n++;
+    const bool isIndex = e.isIndex(), isShort = isIndex && isFuncref(type);
+    Bytes values;
+    if (isIndex) {
+      for (; !e.done(); n++) {
+        if (!isShort)
+          values.u8(0xD2);
+        if (!index(e, funcs, values))
           return false;
-      funcIndexElems(idx, offset, funcsList, n);
+        if (!isShort)
+          values.u8(0x0B);
+      }
     } else {
       n = (uint32_t)(e.end - e.p);
-      elems.n++;
+    }
+    if (isShort) {
+      funcIndexElems(idx, offset, values, n);
+    } else {
       secElem.num(6);
       secElem.num(idx);
       secElem.add(offset);
       secElem.add(type);
-      if (!exprElems(e, secElem))
+      if (isIndex)
+        secElem.num(n), secElem.add(values);
+      else if (!exprElems(e, secElem))
         return false;
     }
     secTable.add(type);
@@ -1523,6 +1534,18 @@ struct Encoder {
       }
     return unexpected(c);
   }
+  // The place that a segment goes to: (table 1), or only the number as it was written at first
+  const SExpr* segmentOf(Cursor& c, const char* what) {
+    if (const SExpr* const in = c.takeList(what))
+      return in;
+    if (c.isIndex() && c.p + 1 != c.end && c.p[1].kind == SExpr::List)
+      return c.p++;
+    return nullptr;
+  }
+  bool segmentIndex(const SExpr& in, const Space& s, uint32_t& out) {
+    Cursor at = in.kind == SExpr::List ? Cursor(in.items, 1) : Cursor(&in, &in + 1);
+    return index(at, s, out) && (at.done() || unexpected(at));
+  }
   // (offset ..), or one instruction
   bool offset(Cursor& c, Bytes& out) {
     const SExpr& e = *c.p++;
@@ -1532,12 +1555,9 @@ struct Encoder {
     c.id();
     const bool isDeclared = c.take("declare");
     uint32_t idx = 0;
-    const SExpr* const in = isDeclared ? nullptr : c.takeList("table");
-    if (in) {
-      Cursor at(in->items, 1);
-      if (!index(at, tables, idx) || (!at.done() && !unexpected(at)))
-        return false;
-    }
+    const SExpr* const in = isDeclared ? nullptr : segmentOf(c, "table");
+    if (in && !segmentIndex(*in, tables, idx))
+      return false;
     Bytes at;
     const bool isActive = in || (!isDeclared && !c.done() && c.p->kind == SExpr::List && !c.list("ref"));
     if (isActive && (c.done() || !offset(c, at)))
@@ -1554,7 +1574,6 @@ struct Encoder {
           return false;
       if (isActive) {
         funcIndexElems(idx, at, list, n);
-        elems.n--;  // it has its number already
         return true;
       }
       secElem.num(isDeclared ? 3 : 1);
@@ -1563,7 +1582,7 @@ struct Encoder {
       secElem.add(list);
       return true;
     }
-    const bool isShort = isActive && !idx && type.size() == 1 && type[0] == 0x70;
+    const bool isShort = isActive && !idx && isFuncref(type);
     secElem.num(isShort ? 4 : isActive ? 6 : isDeclared ? 7 : 5);
     if (isActive && !isShort)
       secElem.num(idx);
@@ -1575,12 +1594,9 @@ struct Encoder {
   bool data(Cursor c) {
     c.id();
     uint32_t idx = 0;
-    const SExpr* const in = c.takeList("memory");
-    if (in) {
-      Cursor at(in->items, 1);
-      if (!index(at, mems, idx) || (!at.done() && !unexpected(at)))
-        return false;
-    }
+    const SExpr* const in = segmentOf(c, "memory");
+    if (in && !segmentIndex(*in, mems, idx))
+      return false;
     Bytes at;
     const bool isActive = in || (!c.done() && c.p->kind == SExpr::List);
     if (isActive && (c.done() || !offset(c, at)))
