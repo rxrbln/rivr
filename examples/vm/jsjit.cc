@@ -44236,6 +44236,7 @@ struct Compiler {
   struct NewVar {
     std::string name;
     bool stays;  // only those of eval code can be deleted
+    bool isFn;
   };
   std::vector<NewVar> newVars;
   // The let, const and class of the script that is being compiled, by global or property id: whether it is a const
@@ -44279,33 +44280,108 @@ struct Compiler {
     const JSVal desc = natObjectGetOwnPropDesc(&rt, JS_UNDEF, a, 2);
     return isTag(desc, TAG_OBJ) && !isTruthy(rt.getProp(desc, rt.internProp("configurable")));
   }
-  void collectVars(const Ast* prog, std::vector<std::string>& vars) {
-    hoistVarDecls(prog, vars, 0, true);
-    for (const Ast* st : prog->list)
-      if (st->kind == AstKind::Func && !st->str.empty())
-        vars.push_back(st->str);
+  // CanDeclareGlobalVar and CanDeclareGlobalFunction (ECMA-262 9.1.1.4.15 and 16), with the error for what can not be
+  enum class Declares : u8 { Yes,
+                             Redeclares,
+                             NoRoom };
+  Declares canDeclare(const std::string& nm, bool isFn) {
+    if (JSRuntime::isGlobalConstant(nm))
+      return isFn ? Declares::Redeclares : Declares::Yes;
+    bool fixed = false, plain = true, has = true;
+    JSVal obj = rt.scriptScopeObj(rt.compileScope);
+    const u32 gid = rt.compileScope ? 0 : rt.internGlobal(nm);
+    if (!rt.compileScope && rt.globals[gid] != JS_TDZ && !rt.globalLexical[gid]) {
+      fixed = rt.globalNonConfig[gid];
+      plain = !rt.globalIsConst[gid] && !rt.globalNonEnum[gid];
+    } else if (!rt.compileScope && !rt.hasGlobalTargetProp(gid)) {
+      has = false;
+    } else {
+      if (!rt.compileScope)
+        obj = fromPtr(TAG_OBJ, rt.globalTargetObj());
+      const JSVal a[2] = {obj, rt.propKeyToVal(rt.internProp(nm))};
+      JSVal desc = natObjectGetOwnPropDesc(&rt, JS_UNDEF, a, 2);
+      GcFrame gf{rt.gcTop, &desc, 1};
+      rt.gcTop = &gf;
+      const auto flag = [&](const char* name) { return isTruthy(rt.getProp(desc, rt.internProp(name))); };
+      has = isTag(desc, TAG_OBJ);
+      if (has) {
+        fixed = !flag("configurable");
+        plain = flag("writable") && flag("enumerable");
+      }
+      rt.gcTop = gf.prev;
+    }
+    if (has)
+      return isFn && fixed && !plain ? Declares::Redeclares : Declares::Yes;
+    return natObjectIsExtensible(&rt, JS_UNDEF, &obj, 1) == JS_TRUE ? Declares::Yes : Declares::NoRoom;
+  }
+  void checkDeclares(const std::string& nm, bool isFn) {
+    const Declares d = canDeclare(nm, isFn);
+    if (d == Declares::Redeclares)
+      rt.throwTypeError("Identifier '" + nm + "' has already been declared");
+    if (d == Declares::NoRoom)
+      rt.throwTypeError("Cannot add property " + nm + ", object is not extensible");
   }
   bool isGlobalLexical(const std::string& name) {
     return rt.compileScope ? rt.scriptScopes[rt.compileScope].lexical.count(rt.internProp(name)) != 0 : rt.globalLexical[rt.internGlobal(name)] != 0;
   }
   // Those that are not variables of a function; `taken` has the lexical names around an eval
   void declareGlobalVars(const Ast* prog, bool stays, const std::unordered_set<std::string>& taken = {}) {
-    OnFrame<std::vector<std::string>> vars(&rt);
-    if (!fc->proto->isStrict || !fc->isEval)
-      collectVars(prog, vars);
-    vars.erase(std::remove_if(vars.begin(), vars.end(), [&](const std::string& nm) { return !isVarGlobal(nm); }), vars.end());
+    OnFrame<std::vector<std::string>> vars(&rt), fns(&rt);
+    if (!fc->proto->isStrict || !fc->isEval) {
+      hoistVarDecls(prog, vars, 0, true);
+      for (const Ast* st : prog->list)
+        if (st->kind == AstKind::Func && !st->str.empty())
+          fns.push_back(st->str);
+    }
+    for (std::vector<std::string>* names : {static_cast<std::vector<std::string>*>(&vars), static_cast<std::vector<std::string>*>(&fns)}) {
+      names->erase(std::remove_if(names->begin(), names->end(), [&](const std::string& nm) { return !isVarGlobal(nm); }), names->end());
+      for (const std::string& nm : *names)
+        if (isGlobalLexical(nm))
+          rt.throwSyntaxError("Identifier '" + nm + "' has already been declared");
+    }
+    for (const std::string& nm : fns)
+      checkDeclares(nm, true);
     for (const std::string& nm : vars)
-      if (isGlobalLexical(nm))
-        rt.throwSyntaxError("Identifier '" + nm + "' has already been declared");
-    noteBlockFns(prog, [&](const std::string& nm) { return taken.count(nm) || (isVarGlobal(nm) && isGlobalLexical(nm)); }, [&](const std::string& nm) {
-      if (isVarGlobal(nm))
-        vars.push_back(nm);
-    });
+      checkDeclares(nm, false);
+    noteBlockFns(
+        prog, [&](const std::string& nm) { return taken.count(nm) || (isVarGlobal(nm) && (isGlobalLexical(nm) || canDeclare(nm, false) != Declares::Yes)); },
+        [&](const std::string& nm) {
+          if (isVarGlobal(nm))
+            vars.push_back(nm);
+        });
+    for (std::string& nm : fns)
+      newVars.push_back({std::move(nm), stays, true});
     for (std::string& nm : vars)
-      newVars.push_back({std::move(nm), stays});
+      newVars.push_back({std::move(nm), stays, false});
+  }
+  // CreateGlobalFunctionBinding: what the global object has of that name becomes a plain property, if it can be changed
+  void replaceByFunction(const NewVar& v) {
+    const u32 pid = rt.internProp(v.name);
+    if (rt.compileScope) {
+      JSVal a[3] = {rt.scriptScopeObj(rt.compileScope), rt.propKeyToVal(pid), JS_UNDEF};
+      if (hasFixedProp(a[0], v.name))
+        return;
+      a[2] = makeDataDesc(&rt, JS_UNDEF, true, true, !v.stays);
+      GcFrame gf{rt.gcTop, a, 3};
+      rt.gcTop = &gf;
+      natObjectDefineProperty(&rt, JS_UNDEF, a, 3);
+      rt.gcTop = gf.prev;
+      return;
+    }
+    const u32 gid = rt.internGlobal(v.name);
+    if (rt.globals[gid] == JS_TDZ) {
+      if (!rt.hasGlobalTargetProp(gid) || rt.hasFixedGlobal(gid))
+        return;
+      rt.delProp(fromPtr(TAG_OBJ, rt.globalTargetObj()), pid, false);
+      rt.globals[gid] = JS_UNDEF;
+    }
+    if (!rt.globalNonConfig[gid])
+      rt.globalNonEnum[gid] = 0;
   }
   void makeNewVars() {
     for (const NewVar& v : newVars) {
+      if (v.isFn)
+        replaceByFunction(v);
       if (rt.compileScope) {
         declareScopeVar(v.name, v.stays);
         continue;
@@ -44361,9 +44437,9 @@ struct Compiler {
       emit(BcOp::Pop);
     }
     if (rt.compileScope)
-      enterScriptScope(prog, !returnLastExpr, false);
+      enterScriptScope(prog, true, false);
     else {
-      declareGlobalVars(prog, !returnLastExpr);
+      declareGlobalVars(prog, true);
       collectLexicals(prog);
     }
     compileBlockBody(prog, true);
@@ -87854,6 +87930,70 @@ static JSVal copyOfGlobal(JSRuntime& rt) {
   return rt.evalSource("(() => { const own = {}; for (const k of Object.getOwnPropertyNames(globalThis)) own[k] = globalThis[k]; own.globalThis = own; return own; })()", true);
 }
 
+// GlobalDeclarationInstantiation (ECMA-262 16.1.7): a script that declares what it must not is refused before it runs
+static bool runDeclareRegressions(bool verifyIr) {
+  static const struct {
+    const char *src, *error;
+  } scripts[] = {
+      {R"JS(class A{}; const B=1; let C=2; var D=3; function F(){} var ran = 0;)JS", ""},
+      {R"JS(ran++; class A{})JS", "SyntaxError: Identifier 'A' has already been declared"},
+      {R"JS(ran++; const B=2)JS", "SyntaxError: Identifier 'B' has already been declared"},
+      {R"JS(ran++; let D=1)JS", "SyntaxError: Identifier 'D' has already been declared"},
+      {R"JS(ran++; var C)JS", "SyntaxError: Identifier 'C' has already been declared"},
+      {R"JS(ran++; let F)JS", "SyntaxError: Identifier 'F' has already been declared"},
+      {R"JS(ran++; function A(){})JS", "SyntaxError: Identifier 'A' has already been declared"},
+      {R"JS(ran++; { var B })JS", "SyntaxError: Identifier 'B' has already been declared"},
+      {R"JS(ran++; for (var B of []);)JS", "SyntaxError: Identifier 'B' has already been declared"},
+      {R"JS(ran++; try{}catch(e){var C})JS", "SyntaxError: Identifier 'C' has already been declared"},
+      {R"JS(ran++; let undefined)JS", "SyntaxError: Identifier 'undefined' has already been declared"},
+      {R"JS(ran++; class Infinity{})JS", "SyntaxError: Identifier 'Infinity' has already been declared"},
+      {R"JS(ran++; function f1(){}; let f1)JS", "SyntaxError: Identifier 'f1' has already been declared"},
+      {R"JS(ran++; var x1, D; let A)JS", "SyntaxError: Identifier 'A' has already been declared"},
+      {R"JS(ran++; function undefined(){})JS", "TypeError: Identifier 'undefined' has already been declared"},
+      {R"JS(ran++; function NaN(){})JS", "TypeError: Identifier 'NaN' has already been declared"},
+      {R"JS(if (ran || typeof x1 !== 'undefined' || 'x1' in globalThis) throw 'ran ' + ran;)JS", ""},
+      {R"JS({ function B(){} } if (B !== 1) throw 'B ' + B;)JS", ""},
+      {R"JS(var undefined; var D, F; function D(){} if (typeof D !== 'function') throw 'D';)JS", ""},
+      {R"JS(const ev = (s, w) => { let r = ''; try { (0, eval)(s); } catch (e) { r = String(e); } if (r !== w) throw s + ' gave ' + r; }, no = n => `Identifier '${n}' has already been declared`;
+ev('var B', 'SyntaxError: ' + no('B')); ev('function C(){}', 'SyntaxError: ' + no('C')); ev('let undefined', ''); ev('let B', ''); ev('class A{}', ''); ev('var D', ''); ev('function NaN(){}', 'TypeError: ' + no('NaN')); ev(`'use strict'; var B; function C(){}`, '');
+if (new Function('class A{}; return 1')() !== 1) throw 'Function';)JS", ""},
+      {R"JS((0, eval)('var EV = 1'); if (!delete globalThis.EV) throw 'EV'; (0, eval)('var EV = 1');)JS", ""},
+      {R"JS(let EV = 2; if (EV !== 2) throw EV;)JS", ""},
+      {R"JS(const def = (n, d) => Object.defineProperty(globalThis, n, d); var log = '';
+def('ro', {value: 1, enumerable: true}); def('rw', {value: 1, writable: true, enumerable: true}); def('hid', {value: 1, writable: true}); def('cf', {get() { return 1; }, set() { log += 'setter'; }, configurable: true}); def('cv', {value: 1, configurable: true});)JS", ""},
+      {R"JS(ran++; function ro(){})JS", "TypeError: Identifier 'ro' has already been declared"},
+      {R"JS(ran++; function hid(){})JS", "TypeError: Identifier 'hid' has already been declared"},
+      {R"JS(ran++; let rw)JS", "SyntaxError: Identifier 'rw' has already been declared"},
+      {R"JS(var ro, hid, rw; function rw(){} if (typeof rw !== 'function' || ro !== 1 || hid !== 1) throw 'rw';)JS", ""},
+      {R"JS(function cf(){} function cv(){} const d = n => { const x = Object.getOwnPropertyDescriptor(globalThis, n); return typeof x.value + x.writable + x.enumerable + x.configurable; }; if (log || d('cf') + d('cv') !== 'functiontruetruefalsefunctiontruetruefalse') throw log + d('cf') + d('cv');)JS", ""},
+      {R"JS(throw 'early'; let late = 1;)JS", "early"},
+      {R"JS(late = 2;)JS", "ReferenceError: Cannot access 'late' before initialization"},
+      {R"JS(ran++; let late)JS", "SyntaxError: Identifier 'late' has already been declared"},
+      {R"JS(Object.preventExtensions(globalThis); ran = 0;)JS", ""},
+      {R"JS(ran++; var nv1;)JS", "TypeError: Cannot add property nv1, object is not extensible"},
+      {R"JS(ran++; function nf1(){})JS", "TypeError: Cannot add property nf1, object is not extensible"},
+      {R"JS(let nl1 = 3; if (nl1 !== 3 || ran) throw 'nl1 ' + ran;)JS", ""},
+      {R"JS({ function nb1(){} } var D; if (typeof nb1 !== 'undefined') throw 'nb1';)JS", ""},
+  };
+  bool ok = true;
+  for (int mode = 0; mode < 4; mode++) {
+    JSRuntime rt(false);
+    rt.verifyIr = verifyIr;
+    rt.jitEnabled = (mode & 1) != 0;
+    const JSVal own = (mode & 2) ? copyOfGlobal(rt) : JS_UNDEF;
+    for (const auto& c : scripts) {
+      const bool ran = runCaught(rt, [&] { rt.evalSource(c.src, false, "", own, own); });
+      std::string error;
+      if (!ran && !runCaught(rt, [&] { error = rt.toString(rt.thrownVal); }))
+        error = "?";
+      if (error == c.error)
+        continue;
+      fprintf(stderr, "FAIL declarations of scripts (mode=%d): %s gave %s, not %s\n", mode, c.src, error.c_str(), c.error);
+      ok = false;
+    }
+  }
+  return ok;
+}
 [[gnu::noinline, gnu::cold]] static bool runScriptRegressions(const char* what, std::initializer_list<const char*> srcs, bool verifyIr,
                                                               void (*setup)(JSRuntime&) = nullptr, int step = 1, bool ownGlobal = false) {
   bool ok = true;
@@ -98430,6 +98570,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
     ok &= runScriptRegressions("callables", {kCallableScript}, verifyIr);
     ok &= runScriptRegressions("eval names", {kEvalNamesScript, kEvalPlacesScript}, verifyIr);
     ok &= runScriptNamesRegressions(verifyIr);
+    ok &= runDeclareRegressions(verifyIr);
     ok &= runDeadFunctionTest();
     ok &= runGiveBackTest();
     ok &= runShapeSweepTest();
