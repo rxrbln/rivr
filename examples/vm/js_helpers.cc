@@ -1184,7 +1184,7 @@ JSVal js_bailout(JSRuntime* rt, JSClosure* cl, JSVal thisVal, u64 pcAndCounts, c
     rt->dropJitEntry(proto);
   }
   // The rest runs in the interpreter, a loop until there is code for what it meets now. Each exit from that is one more
-  // frame here, so the next code is made after twice as many rounds, see tryOsrJump()
+  // frame here, so the next code is made after twice as many rounds, see osrEntryAt()
   if (JSProto::OsrState* const os = proto->osr.get(); os && !(os->osrEntries.empty() && os->osrTried.empty())) {
     os->osrEntries.clear();
     os->osrTried.clear();

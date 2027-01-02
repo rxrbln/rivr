@@ -5,10 +5,10 @@
 
 // --- Bytecode VM Interpreter & Loop-Header OSR ---
 
-[[gnu::noinline]] bool JSRuntime::tryOsrJump(JSProto* proto, JSClosure* cl, JSVal thisVal, size_t locBase,
-                                             size_t savedTop, u32 tgt, JSVal& out) {
+// The code for going on at this start of a loop, compiled if it ran often enough, or null
+[[gnu::noinline]] JitOsrFn JSRuntime::osrEntryAt(JSProto* proto, u32 tgt) {
   if (__builtin_expect(!mayRunCompiled(proto), 0))
-    return false;
+    return nullptr;
   if (__builtin_expect(jitCodeReady(), 0))
     installAsyncJit();
   JSProto::OsrState& os = proto->ensureOsr();
@@ -73,8 +73,12 @@
       it = os.osrEntries.find(tgt);
     }
   }
-  if (it == os.osrEntries.end())
-    return false;
+  return it == os.osrEntries.end() ? nullptr : it->second;
+}
+
+// In a small frame of its own: it stays for as long as the loop runs
+[[gnu::noinline]] bool JSRuntime::runOsrEntry(JitOsrFn entry, JSProto* proto, JSClosure* cl, JSVal thisVal,
+                                              size_t locBase, size_t savedTop, JSVal& out) {
   // The code shared with the normal entry takes a null pointer for a start of the function, so never pass one.
   // It moves the values into its own locals, so that the old ones live no longer than there
   std::vector<JSVal> locCopy(std::max(proto->nlocals, 1u), JS_UNDEF);
@@ -84,7 +88,7 @@
   const size_t frame = callStack.size() - 1;
   callStack[frame].at |= 1;
   const InCompiled in(this);
-  JSVal r = it->second(this, cl, thisVal, locCopy.data());
+  JSVal r = entry(this, cl, thisVal, locCopy.data());
   callStack[frame].at &= ~(uintptr_t)1;
   gcTop = gf.prev;
   if (__builtin_expect(r == JS_TDZ, 0)) {

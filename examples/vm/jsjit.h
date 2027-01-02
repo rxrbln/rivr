@@ -6159,8 +6159,9 @@ struct JSRuntime : JSIntrinsics {
     return !p->hasTry || p->jitTryOk;
   }
   static bool canJitTryProto(JSProto* p);
-  [[gnu::noinline]] bool tryOsrJump(JSProto* proto, JSClosure* cl, JSVal thisVal, size_t locBase, size_t savedTop,
-                                    u32 tgt, JSVal& out);
+  [[gnu::noinline]] JitOsrFn osrEntryAt(JSProto* proto, u32 tgt);
+  [[gnu::noinline]] bool runOsrEntry(JitOsrFn entry, JSProto* proto, JSClosure* cl, JSVal thisVal, size_t locBase,
+                                     size_t savedTop, JSVal& out);
   [[gnu::noinline, gnu::cold]] void execColdOp(bool isGen, JSGenObj* gp, size_t locBase, JSClosure* cl, JSVal thisVal,
                                                const JSVal* args, u32 argc, BcInst in);
   bool jitCompileBatch(JSProto* root, u32 osrPc = UINT32_MAX, bool asyncOnly = false, u8 asyncTier = 2, bool icRecompile = false, bool nonBlocking = false);
@@ -15262,9 +15263,12 @@ JSVal JSRuntime::execBytecode(JSClosure* cl, JSVal thisVal, const JSVal* argv, u
           proto->totalBackedges++;
           if (vtop == stBase && jitEnabled && canJitTry(proto)) {
             JSVal osrRes;
-            vmClearRegisters();  // they would stay saved for as long as the loop runs
-            if (tryOsrJump(proto, cl, thisVal, locBase, savedTop, tgt, osrRes))
-              return osrRes;
+            if (const JitOsrFn entry = osrEntryAt(proto, tgt)) {
+              clearStackBelow();   // what earlier calls left there would be in the frame of the loop
+              vmClearRegisters();  // they would stay saved for as long as the loop runs
+              if (runOsrEntry(entry, proto, cl, thisVal, locBase, savedTop, osrRes))
+                return osrRes;
+            }
           }
         }
       } else if (tgt < pc && jitEnabled && canEnterGenLoop(proto, tgt)) {
