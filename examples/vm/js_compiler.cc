@@ -6797,6 +6797,10 @@ bool Compiler::hasOwnValue(AstKind k) {
       emit(BcOp::StoreLocal, stepS);
       emitIterDone();
       u32 jDone = emit(BcOp::JmpTrue);
+      emit(BcOp::LoadLocal, stepS);
+      emit(BcOp::GetProp, addPropIC(rt.propValue));
+      emit(BcOp::StoreLocal, stepS);
+      emit(BcOp::Pop);
       size_t breakFinD = fc->activeFinallies.size();
       addCleanup(CleanupItem{nullptr, UINT32_MAX, true, iterS, UINT32_MAX});
       fc->loops.push_back(LoopCtx{false, false, fc->tryDepth, breakFinD, std::move(lbls), {}, {}, fc->activeFinallies.size()});
@@ -6818,11 +6822,9 @@ bool Compiler::hasOwnValue(AstKind k) {
         emit(BcOp::Dup);
         emit(BcOp::GetProp, addPropIC(rt.internProp("use")));
         emit(BcOp::LoadLocal, stepS);
-        emit(BcOp::GetProp, addPropIC(rt.propValue));
         emit(BcOp::CallMethod, addCallIC(), 1);
       } else {
         emit(BcOp::LoadLocal, stepS);
-        emit(BcOp::GetProp, addPropIC(rt.propValue));
       }
       if (s->c) {
         if (s->op != 0 && s->op != T_VAR)
@@ -6952,10 +6954,10 @@ bool Compiler::hasOwnValue(AstKind k) {
       emit(BcOp::StoreLocal, stepS);
       emitIterDone();
       jIterDone = emit(BcOp::JmpTrue);
-      emit(BcOp::LoadLocal, iterS);
-      emit(BcOp::IterTrack, kIterOpen);
       emit(BcOp::LoadLocal, stepS);
       emit(BcOp::GetProp, addPropIC(rt.propValue));
+      emit(BcOp::LoadLocal, iterS);
+      emit(BcOp::IterTrack, kIterOpen);  // an error of the getter does not close it
       u32 jBind = emit(BcOp::Jmp);
       // Fast indexed path, the body can change the length
       patch(jIdxPath, curPc());

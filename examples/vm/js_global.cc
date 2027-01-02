@@ -24,7 +24,7 @@ void JSRuntime::initBuiltins() {
   boolProto = newBuiltinObj(objProto);
   attachNative<JSPrimBox, NK_PRIM_BOX>(numProto, JSPrimBox{fromNum(0.0)});
   attachNative<JSPrimBox, NK_PRIM_BOX>(boolProto, JSPrimBox{JS_FALSE});
-  attachNative<JSPrimBox, NK_PRIM_BOX>(strProto, JSPrimBox{fromPtr(TAG_STR, newString(""))});
+  attachNative<JSPrimBox, NK_PRIM_BOX>(strProto, JSPrimBox{fromPtr(TAG_STR, emptyStr)});
   setBuiltinProp(strProto, propLength, fromNum(0.0));
   propMeta[strProto][propLength] = PropMeta{false, false, false};
   fnProto = newBuiltinObj(objProto);
@@ -214,7 +214,7 @@ void JSRuntime::initBuiltins() {
                         {"forEach", natArrForEach, 1},
                         {"indexOf", natArrIndexOf, 1},
                         {"lastIndexOf", natArrLastIndexOf, 1},
-                        {"toLocaleString", natArrToLocaleString, 0},
+                        {"toLocaleString", natSeqToLocaleString<false>, 0},
                         {"includes", natArrIncludes, 1},
                         {"reverse", natArrReverse, 0},
                         {"concat", natArrConcat, 1},
@@ -258,7 +258,7 @@ void JSRuntime::initBuiltins() {
                        {"lastIndexOf", natTaLike<natArrLastIndexOf>, 1},
                        {"includes", natTaIncludes, 1},
                        {"join", natTaJoin, 1},
-                       {"toLocaleString", natTaLike<natArrToLocaleString>},
+                       {"toLocaleString", natSeqToLocaleString<true>},
                        {"reverse", natTaReverse},
                        {"copyWithin", natTaCopyWithin, 2},
                        {"sort", natTaSort, 1},
@@ -268,7 +268,7 @@ void JSRuntime::initBuiltins() {
                        {"map", natTaMap, 1},
                        {"filter", natTaFilter, 1},
                        {"reduce", natTaReduce, 1},
-                       {"reduceRight", natTaLike<natArrReduceRight>, 1},
+                       {"reduceRight", natTaReduceRight, 1},
                        {"forEach", natSeqPred<true, 0>, 1},
                        {"every", natSeqPred<true, 1>, 1},
                        {"some", natSeqPred<true, 2>, 1},
@@ -486,13 +486,13 @@ void JSRuntime::initBuiltins() {
   addMethod(paramsIterProto, "next", natSeqIterNext<SIK_PARAMS>);
   setBuiltinProp(paramsIterProto, propSymToStringTag, fromPtr(TAG_STR, newString("URLSearchParams Iterator", !curRealm)));
 
-  addMethods(genProto, {{"next", natGenNext, 1}, {"return", natGenReturn, 1}, {"throw", natGenThrow, 1}});
+  addMethods(genProto, {{"next", natGenResume<RESUME_NEXT>, 1}, {"return", natGenResume<RESUME_RETURN>, 1}, {"throw", natGenResume<RESUME_THROW>, 1}});
   fnGenNext = getObjProp(genProto, propNext);
   setBuiltinProp(genProto, propSymToStringTag, fromPtr(TAG_STR, newString("Generator", !curRealm)));
 
   setBuiltinProp(asyncIterProto, propSymAsyncIterator, mkNamed(natSelfIter, "[Symbol.asyncIterator]"));
   setBuiltinProp(asyncIterProto, propSymAsyncDispose, mkNamed(natAsyncIterDispose, "[Symbol.asyncDispose]"));
-  addMethods(asyncGenProto, {{"next", natGenNext, 1}, {"return", natGenReturn, 1}, {"throw", natGenThrow, 1}});
+  addMethods(asyncGenProto, {{"next", natAsyncGenResume<RESUME_NEXT>, 1}, {"return", natAsyncGenResume<RESUME_RETURN>, 1}, {"throw", natAsyncGenResume<RESUME_THROW>, 1}});
   setBuiltinProp(asyncGenProto, propSymToStringTag, fromPtr(TAG_STR, newString("AsyncGenerator", !curRealm)));
 
   addMethod(errorProto, "toString", natErrorToString);
@@ -876,6 +876,15 @@ void JSRuntime::initBuiltins() {
                           {"$9", natReLegacyProp<13>, natReLegacySet}});
 
   iteratorCtor = mkCtor("Iterator", natIteratorCtor, iterProto);
+  for (const bool isSet : {false, true}) {
+    JSClosure* cl = newClosure(nullptr, isSet ? natIterCtorSet : natIterCtorGet, isSet ? 0 : 1);
+    cl->nativeName = isSet ? "set constructor" : "get constructor";
+    cl->nativeLen = isSet;
+    defineAccessor(iterProto, propConstructor, fromPtr(TAG_FUNC, cl), isSet);
+    if (!isSet)
+      cl->upvals[0] = newUpval(fromPtr(TAG_FUNC, iteratorCtor));
+  }
+  propMeta[iterProto][propConstructor] = PropMeta{false, false, true};
   addMethods(iteratorCtor->props, {{"from", natIteratorFrom, 1}, {"concat", natIteratorConcat}});
   dispStackCtor = mkCtor("DisposableStack", natDispStackCtor, dispStackProto);
   asyncDispStackCtor = mkCtor("AsyncDisposableStack", natAsyncDispStackCtor, asyncDispStackProto);
@@ -1029,15 +1038,14 @@ void JSRuntime::initBuiltins() {
                  JSVal raw = r->getProp(a[0], r->internProp("raw"));
                  if (isNullish(raw))
                    r->throwTypeError("Cannot convert undefined or null to object");
-                 double ld = toNumber(r->getProp(raw, r->propLength));
-                 int64_t litLen = std::isnan(ld) || ld <= 0 ? 0 : (int64_t)std::min(ld, 16777216.0);
-                 if (litLen == 0)
-                   return fromPtr(TAG_STR, r->emptyStr);
+                 const uint64_t litLen = toGenericLen(r, raw);
                  std::string out;
-                 for (int64_t i = 0; i < litLen; i++) {
-                   out += r->toString(r->getElem(raw, fromNum((double)i)));
-                   if (i + 1 < litLen && (u32)(i + 1) < n)
-                     out += r->toString(a[(u32)(i + 1)]);
+                 for (uint64_t i = 0; i < litLen; i++) {
+                   out += r->toText(r->getElem(raw, fromNum((double)i)));
+                   if (i + 1 < litLen && i + 1 < n)
+                     out += r->toText(a[i + 1]);
+                   if (out.size() > kMaxStrLen)
+                     r->throwRangeError("Invalid string length");
                  }
                  return fromPtr(TAG_STR, r->newString(out));
                },

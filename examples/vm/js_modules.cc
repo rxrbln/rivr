@@ -164,7 +164,8 @@ JSVal natRequireResolve(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   cl->props->flags |= OBJ_HAS_META;
   ObjSlabPool::markSlow(cl->props);
   rt->propMeta[cl->props][rt->propPrototype] = PropMeta{false, false, false};
-  if (protoObj && (!rt->objHasOwn(protoObj, rt->propConstructor) || (rt->realmGlobals && rt->getObjProp(protoObj, rt->propConstructor) == JS_UNDEF))) {
+  // That of Iterator.prototype is an accessor, which the caller defines
+  if (protoObj && protoObj != rt->iterProto && (!rt->objHasOwn(protoObj, rt->propConstructor) || (rt->realmGlobals && rt->getObjProp(protoObj, rt->propConstructor) == JS_UNDEF))) {
     setBuiltinPropH(rt, protoObj, rt->propConstructor, fromPtr(TAG_FUNC, cl));
     protoObj->flags |= OBJ_HAS_META;
     ObjSlabPool::markSlow(protoObj);

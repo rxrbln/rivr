@@ -4001,23 +4001,36 @@ void JSRuntime::rehashPropTbl(size_t ncap) {
   propTbl = std::move(nt);
 }
 
-u32 JSRuntime::internPropView(const char* s, u32 len, u32 h) {
-  size_t mask = propTbl.size() - 1;
-  size_t p = h & mask;
-  for (;;) {
+// The id of a name or ~0u, `p` is its place in the table
+u32 JSRuntime::findPropView(const char* s, u32 len, u32 h, size_t& p) const {
+  const size_t mask = propTbl.size() - 1;
+  for (p = h & mask; propTbl[p].pid != ~0u; p = (p + 1) & mask) {
     const PropBucket& b = propTbl[p];
-    if (b.pid == ~0u)
-      break;
     if (b.hash == h) {
       const JSString* ps = propStrs[b.pid];
       if (ps->len == len && vmStrBytesEq(ps->data, s, len))
         return b.pid;
     }
-    p = (p + 1) & mask;
   }
+  return ~0u;
+}
+
+bool JSRuntime::isNamedIndex(uint64_t i) const {
+  if (i < countof(numPropIds) && numPropIds[i] != ~0u)
+    return true;
+  char buf[24];
+  const u32 len = (u32)(std::to_chars(buf, buf + sizeof buf, i).ptr - buf);
+  size_t at;
+  return findPropView(buf, len, vmHashBytes(buf, len), at) != ~0u;
+}
+
+u32 JSRuntime::internPropView(const char* s, u32 len, u32 h) {
+  size_t p;
+  if (const u32 pid = findPropView(s, len, h, p); pid != ~0u)
+    return pid;
   if ((propTblCount + 1) * 3 >= propTbl.size() * 2) {
     rehashPropTbl(propTbl.size() * 2);
-    mask = propTbl.size() - 1;
+    const size_t mask = propTbl.size() - 1;
     p = h & mask;
     while (propTbl[p].pid != ~0u)
       p = (p + 1) & mask;
@@ -6308,7 +6321,7 @@ JSObject* JSRuntime::errorProtoFor(const char* name) const {
 
 // An own property that is not enumerable, as the ones of errors
 [[gnu::noinline]] void JSRuntime::setHiddenProp(JSObject* o, u32 pid, JSVal v) {
-  setObjProp(o, pid, v);
+  createDataProp(*this, o, pid, v);
   setObjSlowFlags(o, OBJ_HAS_META);
   ObjSlabPool::markSlow(o);
   propMeta[o][pid] = PropMeta{true, false, true};
@@ -8057,10 +8070,13 @@ bool JSRuntime::setPropBool(JSVal objVal, u32 pid, JSVal val, PropIC* ic) {
     if (pid == propLength) {
       if (a->flags & ARR_LEN_NONWRITABLE)
         return false;
-      double d = toNumber(val);
-      u32 nlen = (u32)d;
-      if (!std::isfinite(d) || d < 0.0 || d > 4294967295.0 || (double)nlen != d)
-        throwRangeError("Invalid array length");
+      JSVal roots[2] = {objVal, val};
+      GcFrame gf{gcTop, roots, 2};
+      gcTop = &gf;
+      u32 nlen = (u32)asNum(arrayLength(this, val));
+      gcTop = gf.prev;
+      if (a->flags & (ARR_FROZEN | ARR_LEN_NONWRITABLE))  // since the conversion
+        return nlen == a->len;
       bool allGone = true;
       if (nlen > a->len) {
         arrClearObjMono(a);
@@ -8413,10 +8429,12 @@ JSVal JSRuntime::delProp(JSVal objVal, u32 pid, bool strict) {
     const bool host = a->flags & ARR_HOST_LIST;
     if (pid == propLength && !host)
       return finish(false);
-    if (a->flags & (host ? ARR_SEALED : ARR_FROZEN | ARR_SEALED))
-      return finish(false);
     if (a->flags & ARR_RE_MATCH)
       materializeReMatchProps(a);
+    if (a->flags & (host ? ARR_SEALED : ARR_FROZEN | ARR_SEALED)) {
+      u32 i;
+      return finish(!(isArrayIndexPid(pid, i) && i < a->len && !isArrHole(a, i)) && !((a->flags & ARR_HAS_PROPS) && a->propsObj && objHasOwnAny(a->propsObj, pid)));
+    }
     if (a->flags & ARR_HAS_PROPS) {
       if (a->propsObj)
         return delProp(fromPtr(TAG_OBJ, a->propsObj), pid, strict);
@@ -8944,14 +8962,18 @@ JSVal JSRuntime::delElem(JSVal objVal, JSVal idxVal, bool strict) {
     JSArray* a = asPtr<JSArray>(objVal);
     idxVal = elemKey(idxVal, objVal);
     const bool free = (a->flags & ARR_HOST_LIST) && (!isNum(idxVal) || asNum(idxVal) < 0 || asNum(idxVal) >= a->len);
-    if ((a->flags & (ARR_FROZEN | ARR_SEALED)) && !free) {
-      if (strict)
-        throwTypeError("Cannot delete property of frozen or sealed array");
-      return JS_FALSE;
-    }
     double d = isNum(idxVal) ? asNum(idxVal) : -1.0;
     int64_t i = (int64_t)d;
-    if (std::isfinite(d) && d >= 0.0 && d <= 4294967294.0 && (double)i == d) {
+    const bool isIdx = d >= 0.0 && d <= 4294967294.0 && (double)i == d;
+    if ((a->flags & (ARR_FROZEN | ARR_SEALED)) && !free) {
+      u32 pid = isIdx ? 0 : propKeyId(idxVal);
+      const bool absent = isIdx ? (i >= a->len || isArrHole(a, (u32)i)) && !arrOddElem(a, (u32)i, pid)
+                                : pid != propLength && !(a->flags & ARR_RE_MATCH) && !((a->flags & ARR_HAS_PROPS) && a->propsObj && objHasOwnAny(a->propsObj, pid));
+      if (!absent && strict)
+        throwTypeError("Cannot delete property of frozen or sealed array");
+      return absent ? JS_TRUE : JS_FALSE;
+    }
+    if (isIdx) {
       if (a->flags & ARR_HAS_PROPS) {
         if (a->propsObj) {
           u32 pid = internProp(std::to_string(i));
@@ -9185,7 +9207,10 @@ std::string JSRuntime::toString(JSVal v) {
   }
   if (isObjectLike(v)) {
     checkStack();
-    return toString(toPrimitive(v, "string"));
+    const JSVal prim = toPrimitive(v, "string");
+    if (isSym(prim))
+      throwTypeError("Cannot convert a Symbol value to a string");
+    return toString(prim);
   }
   return "";
 }
@@ -9410,11 +9435,11 @@ JSVal JSRuntime::evalBin(u32 sub, JSVal a, JSVal b) {
       eq = !std::isnan(d) && VmBigInt::cmpDouble(bigFromVal(b), d) == 0;
     } else if (isBigInt(a) && isTag(b, TAG_STR)) {
       bool ok = false;
-      VmBigInt pb = bigFromText(b, ok);
+      VmBigInt pb = strToBigInt(strView(asPtr<JSString>(b)), &ok);
       eq = ok && VmBigInt::cmp(bigFromVal(a), pb) == 0;
     } else if (isTag(a, TAG_STR) && isBigInt(b)) {
       bool ok = false;
-      VmBigInt pa = bigFromText(a, ok);
+      VmBigInt pa = strToBigInt(strView(asPtr<JSString>(a)), &ok);
       eq = ok && VmBigInt::cmp(pa, bigFromVal(b)) == 0;
     } else if ((isNum(a) && isTag(b, TAG_STR)) || (isTag(a, TAG_STR) && isNum(b))) {
       eq = (toNumberVal(a) == toNumberVal(b));
@@ -9567,7 +9592,7 @@ JSVal JSRuntime::evalBin(u32 sub, JSVal a, JSVal b) {
     return ordered(utf16Compare(strView(asPtr<JSString>(a)), strView(asPtr<JSString>(b))));
   if (isBigInt(a) ? isTag(b, TAG_STR) : isBigInt(b) && isTag(a, TAG_STR)) {
     bool ok = false;
-    const VmBigInt t = bigFromText(isBigInt(a) ? b : a, ok);
+    const VmBigInt t = strToBigInt(strView(asPtr<JSString>(isBigInt(a) ? b : a)), &ok);
     if (!ok)
       return JS_FALSE;
     return ordered(isBigInt(a) ? VmBigInt::cmp(bigFromVal(a), t) : VmBigInt::cmp(t, bigFromVal(b)));

@@ -2211,6 +2211,216 @@ static JSVal copyOfGlobal(JSRuntime& rt) {
   return rt.evalSource("(() => { const own = {}; for (const k of Object.getOwnPropertyNames(globalThis)) { globalThis[k]; Object.defineProperty(own, k, Object.getOwnPropertyDescriptor(globalThis, k)); } own.globalThis = own; return own; })()", true);
 }
 
+// The methods of arrays as ECMA-262 has them: callbacks that change the array, lengths, results of other classes
+static const char* kArrayRulesScript = R"JS(var bad = '';
+function is(a, b, what) { if (!Object.is(a, b)) bad += what + ': ' + String(a) + ' not ' + String(b) + '\n'; }
+function throws(E, f, what) { try { f(); } catch (e) { if (!(e instanceof E)) bad += what + ': ' + e + '\n'; return; } bad += what + ': no error\n'; }
+function dump(a) { let s = ''; for (let i = 0; i < a.length; i++) s += (i ? ',' : '') + (i in a ? String(a[i]) : '-'); return s; }
+const A = Array.prototype;
+// callbacks that change the array
+is([1, 2, 3, 4, 5].every(function (v, i, a) { a.length = 3; return v !== undefined; }), true, 'every');
+is([1, 2, 3, 4, 5].some(function (v, i, a) { a.length = 3; return v === undefined; }), false, 'some');
+is(dump([1, 2, 3, 4, 5].filter(function (v, i, a) { a.length = 2; return true; })), '1,2', 'filter');
+is([1, 2, 3, 4, 5].reduce(function (x, v, i, a) { a.length = 3; return x + v; }), 6, 'reduce');
+is([1, 2, 3, 4, 5].reduceRight(function (x, v, i, a) { a.length = 2; return x + v; }), 12, 'reduceRight');
+is([1, 2, 3].find(function (v, i, a) { a.length = 1; return v === undefined; }), undefined, 'find');
+is([3, 2, 1].findLastIndex(function (v, i, a) { a.length = 1; return v === undefined; }), 1, 'findLastIndex');
+is(dump([1, 2, 3, 4].map(function (v, i, a) { delete a[i + 1]; return v * 2; })), '2,-,6,-', 'map');
+// the length comes before the callback
+for (const m of ['every', 'some', 'filter', 'map', 'reduce', 'reduceRight', 'forEach', 'find', 'findIndex', 'findLast', 'flatMap']) {
+  let n = 0;
+  throws(TypeError, () => A[m].call({ get length() { n++; return 0; } }), m);
+  is(n, 1, m + ' length');
+}
+// results are defined and not assigned
+function Fixed() { return Object.defineProperty({}, '0', { value: 1, configurable: false }); }
+function ReadOnly() { return Object.defineProperty({}, '0', { value: 1, configurable: true }); }
+for (const [m, arg] of [['map', x => x], ['filter', x => 1], ['flat'], ['flatMap', x => x], ['concat', 1], ['slice', 0], ['splice', 0]]) {
+  const a = [7];
+  a.constructor = { [Symbol.species]: Fixed };
+  throws(TypeError, () => a[m](arg), m + ' fixed');
+  a[0] = 7;
+  a.length = 1;
+  a.constructor = { [Symbol.species]: ReadOnly };
+  const d = Object.getOwnPropertyDescriptor(a[m](arg), 0);
+  is(d.value + ' ' + d.writable + d.enumerable + d.configurable, '7 truetruetrue', m + ' defines');
+}
+throws(TypeError, () => Array.of.call(Fixed, 5), 'of');
+throws(TypeError, () => Array.from.call(Fixed, [5]), 'from');
+is(Array.of.call(Math.max, 1, 2).length, 2, 'of without a constructor');
+// fixed arrays
+const fixed = Object.defineProperty([1, 2], 'length', { writable: false });
+for (const m of ['push', 'unshift', 'pop', 'shift'])
+  throws(TypeError, () => fixed[m](), m + ' fixed length');
+throws(TypeError, () => Object.freeze([]).push(), 'push nothing');
+is(dump(Object.freeze([1]).reverse()), '1', 'reverse one');
+throws(TypeError, () => Object.seal([5, , 1, ,]).sort(), 'sort sealed');
+is(delete Object.freeze([1]).x, true, 'delete nothing');
+(function () {
+  'use strict';
+  const add = (a, v) => a.push(v), cut = a => a.pop();
+  for (let i = 0; i < 20000; i++) { const a = [1]; add(a, i); cut(a); }
+  const a = Object.defineProperty([1, 2], 'length', { writable: false });
+  throws(TypeError, () => add(a, 3), 'hot push');
+  throws(TypeError, () => cut(a), 'hot pop');
+  is(a.length, 2, 'hot length');
+  let set = 0;
+  Object.defineProperty(A, 1, { set() { set++; }, configurable: true });
+  add([0], 3);
+  [0].splice(1, 0, 4);
+  [0].unshift(4);
+  delete A[1];
+  is(set, 3, 'setters of the prototype');
+})();
+// lengths
+const big = [];
+big.length = 4294967295;
+throws(RangeError, () => big.push('x'), 'push too long');
+is(big[4294967295], 'x', 'pushed too far');
+const l = [1, 2, 3];
+l.length = '2';
+is(l.length, 2, 'length "2"');
+l.length = new Number(1);
+is(l.length, 1, 'length Number');
+throws(RangeError, () => { l.length = {}; }, 'length {}');
+throws(RangeError, () => Object.defineProperty([], 'length', { value: -1, configurable: true }), 'define length');
+let asked = 0;
+throws(TypeError, () => Object.defineProperty(l, 'length', { value: { valueOf() { if (++asked == 2) Object.defineProperty(l, 'length', { writable: false }); return 0; } } }), 'length fixed meanwhile');
+is(asked, 2, 'length converted');
+throws(TypeError, () => [].toSpliced.call({ length: 2 ** 53 - 1 }, 0, 0, 1), 'toSpliced');
+// concat
+const args = (function (a) { return arguments; })(1, 2, 3);
+Object.defineProperty(args, 0, { get() { throw new EvalError; } });
+args[Symbol.isConcatSpreadable] = true;
+throws(EvalError, () => [].concat(args), 'concat arguments');
+throws(TypeError, () => [1].concat({ length: 2 ** 53 - 1, [Symbol.isConcatSpreadable]: true }), 'concat too long');
+is(dump([1, , 3].concat([, 5], 6, [[7]])), '1,-,3,-,5,6,7', 'concat holes');
+const both = (function (a, b) { Object.defineProperty(arguments, 0, { value: 7 }); const x = a; Object.defineProperty(arguments, 1, { writable: false }); b = 9; a = 8; return [x, arguments[0], arguments[1]].join(); })(1, 2);
+is(both, '7,8,2', 'elements that are parameters');
+is((function (a) { a = 3; Object.freeze(arguments); a = 5; return arguments[0]; })(1), 3, 'frozen arguments');
+is((function (a) { Object.defineProperty(arguments, 0, { get: () => 4 }); a = 5; return arguments[0]; })(1), 4, 'an accessor in place of a parameter');
+is((function (a) { Object.defineProperty(arguments, 0, { value: 10, writable: false }); return a; })(1), 10, 'the value of a read-only element');
+const far = []; far[3000000000] = 1;
+const far2 = [0].concat(far, 2);
+is(far2.length + ' ' + far2[3000000001] + far2[3000000002], '3000000003 12', 'concat far');
+// flat
+const log = [], spy = new Proxy([1, [2, , 3]], { get(t, p, r) { log.push(String(p)); return Reflect.get(t, p, r); } });
+is(dump(A.flat.call(spy)), '1,2,3', 'flat');
+is(log.join(), 'length,constructor,0,1', 'flat reads');
+// others
+is(A.toString.call({ join: 1 }), '[object Object]', 'toString');
+is([].includes(1, { valueOf() { throw 1; } }), false, 'includes');
+const cw = []; for (let i = 0; i < 1024; i++) cw[i] = i;
+cw.copyWithin(0, { valueOf() { cw.length = 20; return 1000; } });
+is(dump(cw), ','.repeat(19).split('').map(() => '-').join() + ',-', 'copyWithin');
+const del = [];
+A.sort.call(new Proxy([, , 0], { deleteProperty(t, k) { del.push(k); return delete t[k]; } }));
+is(del.join(), '1,2', 'sort deletes');
+let read = 0;
+A.sort.call({ length: 1, get 0() { read++; } });
+is(read, 0, 'sort of one');
+if (bad) throw new Error('\n' + bad);
+)JS";
+
+// Numbers as text, symbols that are no text, sets, errors, views and base64 as ECMA-262 has them
+static const char* kValueRulesScript = R"JS(var bad = '';
+function is(a, b, what) { if (!Object.is(a, b)) bad += what + ': ' + String(a) + ' not ' + String(b) + '\n'; }
+function throws(E, f, what) { try { f(); } catch (e) { if (!(e instanceof E)) bad += what + ': ' + e + '\n'; return; } bad += what + ': no error\n'; }
+// numbers
+is([2.5.toFixed(0), 1.5.toFixed(0), (-2.5).toFixed(0), 0.125.toFixed(2), 0.5.toFixed(0), 1.005.toFixed(2), 1.45.toFixed(1), 8.345.toFixed(2)].join(),
+   '3,2,-3,0.13,1,1.00,1.4,8.35', 'toFixed');
+is([25..toExponential(0), 12345..toExponential(3), 0..toExponential(2), 123456..toExponential(), 0.1.toExponential(), 5e-324.toExponential(), (0.1 + 0.2).toExponential(), 1e21.toExponential(), (-1.5).toExponential(0)].join(),
+   '3e+1,1.235e+4,0.00e+0,1.23456e+5,1e-1,5e-324,3.0000000000000004e-1,1e+21,-2e+0', 'toExponential');
+is([25..toPrecision(1), 2.5.toPrecision(1), 99.99.toPrecision(3), 0.000001.toPrecision(2), 1e-7.toPrecision(2), 123.456.toPrecision(4), 1e21.toPrecision(3), 0..toPrecision(3), 35..toPrecision(2), (-1.25).toPrecision(2)].join(),
+   '3e+1,3,100,0.0000010,1.0e-7,123.5,1.00e+21,0.00,35,-1.3', 'toPrecision');
+is(Infinity.toExponential(1000) + NaN.toPrecision(1000), 'InfinityNaN', 'digits of NaN');
+throws(RangeError, () => 1..toPrecision(0), 'toPrecision(0)');
+is(Math.round(0.49999999999999994), 0, 'round just below a half');
+is(Math.round(4503599627370497), 4503599627370497, 'round a large number');
+is([Math.round(-0.5), Math.round(2.5), Math.round(-2.5), Math.round(-3.7)].join(), '0,3,-2,-4', 'round');
+const pow = (a, b) => a ** b;
+for (let i = 0; i < 3000; i++) pow(i, 1.5);
+for (const f of [pow, Math.pow, (a, b) => eval('a ** b')]) {
+  is([f(1, NaN), f(-1, Infinity), f(1, -Infinity), f(NaN, 0), f(-Infinity, 0.5), f(-0, 0.5), f(1.1, 10), f(1.0000001, 1000)].join(),
+     'NaN,NaN,NaN,1,Infinity,0,2.5937424601000023,1.0001000049952247', 'pow');
+}
+// objects around primitives
+is(Number.prototype.toString() + Boolean.prototype.valueOf() + String.prototype.length + (String.prototype == ''), '0false0true', 'prototypes');
+const tag = Object.prototype.toString;
+is([Number.prototype, Boolean.prototype, String.prototype, TypeError.prototype].map(o => tag.call(o)).join(), '[object Number],[object Boolean],[object String],[object Object]', 'tags');
+is('x'.concat('abc'.slice(1), 'q'.length), 'xbc1', 'methods of strings');
+// symbols are no text
+const sym = Symbol('66');
+for (const f of [() => new String(sym), () => String.raw({ raw: [sym] }), () => String.raw({ raw: 'ab' }, sym), () => Symbol.for(sym), () => new Error(sym), () => Error.prototype.toString.call({ name: 'x', message: sym }), () => new AggregateError([], sym)])
+  throws(TypeError, f, String(f));
+is(String(sym), 'Symbol(66)', 'String(symbol)');
+// BigInt from text
+for (const t of ['1_0', '-0x1', '+0b1', '0x', '00b', '10n', '1 2', '-', '--1']) throws(SyntaxError, () => BigInt(t), t);
+is([BigInt('\u00a0 0x1f\ufeff'), BigInt(''), BigInt('-12'), 1_000n, '0b11' == 3n].join(), '31,0,-12,1000,true', 'BigInt');
+// errors
+throws(TypeError, () => new AggregateError(), 'AggregateError without errors');
+is(Object.getOwnPropertyNames(new Error('a', { cause: 1 })).join(), 'stack,message,cause', 'order of the properties');
+is(new Error('a', Object.assign(() => 1, { cause: 7 })).cause, 7, 'cause in a function');
+is(tag.call(new RangeError) + tag.call(Object.create(Error.prototype)), '[object Error][object Object]', 'tag of errors');
+is(new Error('ab').stack.split('\n')[0], 'Error: ab', 'stack');
+// operands that are objects
+is([Object(6n) & 3n, { valueOf: () => 2n } * 3n, 2n ** Object(3n), 7n / { toString: () => '2', valueOf: () => 2n }, 1n < { valueOf: () => 2n }, 1n > '0.', 9007199254740993n > '9007199254740992', '0x10' <= 16n].join(), '2,6,8,3,true,false,true,true', 'BigInt with objects');
+throws(TypeError, () => 1n + { valueOf: () => 1 }, 'BigInt and a number');
+let log = '';
+throws(TypeError, () => ({ valueOf() { log += 'a'; return Symbol(); } }) * ({ valueOf() { log += 'b'; } }), 'a symbol is no number');
+is(log, 'a', 'the left operand comes first');
+// descriptors
+const made = {};
+throws(TypeError, () => Object.defineProperties(made, { a: { value: 1 }, b: 2 }), 'a descriptor that is a number');
+is('a' in made, false, 'nothing is defined before all is read');
+is(JSON.stringify(Object.create({}, Object.assign(() => 1, { p: { value: 3, enumerable: true } }))), '{"p":3}', 'properties of a function');
+const getter = () => 1, far = Object.create(new Proxy({}, { getOwnPropertyDescriptor: () => ({ get: getter, configurable: true }) }));
+is(far.__lookupGetter__('x'), getter, '__lookupGetter__ asks a proxy');
+throws(TypeError, () => Object.freeze({}).__defineGetter__('x', getter), '__defineGetter__ on a frozen object');
+is(Object.prototype.isPrototypeOf.call(null, 1), false, 'isPrototypeOf of a number');
+is(tag.call(new Proxy(getter, {})) + tag.call(Object.defineProperty(Object(Symbol()), Symbol.toStringTag, { value: 1 })), '[object Function][object Object]', 'tags of proxies and symbols');
+// sets and what is like one
+const calls = [];
+const like = (size, list) => ({
+  get size() { calls.push('size'); return size; },
+  has(v) { calls.push('has ' + v); return list.includes(v); },
+  keys() { calls.push('keys'); let i = 0; return { next() { calls.push('next'); return { done: i >= list.length, value: list[i++] }; }, return() { calls.push('return'); return {}; } }; },
+});
+const s = new Set([1, 2, 3, 4]);
+is([...s.difference(like(2, [2, 9]))].join() + ' ' + calls.splice(0), '1,3,4 size,keys,next,next,next', 'difference by keys');
+is([...s.difference(like(9, [2, 9]))].join() + ' ' + calls.splice(0), '1,3,4 size,has 1,has 2,has 3,has 4', 'difference by has');
+is(s.isDisjointFrom(like(3, [8, 2, 9])) + ' ' + calls.splice(0), 'false size,keys,next,next,return', 'isDisjointFrom closes');
+is(s.isSupersetOf(like(3, [2, 8, 9])) + ' ' + calls.splice(0), 'false size,keys,next,next,return', 'isSupersetOf closes');
+is([...s.union(new Set([7, 1]))].join() + ' ' + [...s.intersection(new Set([9, 4, 2]))].join() + ' ' + [...s.symmetricDifference(new Set([1, 5]))].join(), '1,2,3,4,7 4,2 2,3,4,5', 'sets');
+for (const m of ['union', 'intersection', 'difference', 'symmetricDifference', 'isSubsetOf', 'isSupersetOf', 'isDisjointFrom']) {
+  throws(TypeError, () => s[m]([1]), m + ' of an array');
+  throws(RangeError, () => s[m]({ size: -1, has() {}, keys() {} }), m + ' of a negative size');
+}
+class Odd extends Set { has() { return true; } }
+is(s.isSubsetOf(new Odd([6, 7, 8, 9])), true, 'a set with its own has()');
+// views
+const ab = new ArrayBuffer(4, { maxByteLength: 8 }), dv = new DataView(ab, 1), nt = function () {}.bind();
+Object.defineProperty(nt, 'prototype', { get() { ab.resize(1); return DataView.prototype; } });
+throws(RangeError, () => Reflect.construct(DataView, [ab, 2], nt), 'DataView of a buffer that shrinks');
+// JSON
+is(JSON.stringify({ get a() { delete this.b; return 1; }, b: 2 }, (k, v) => k == 'b' ? String(v) : v), '{"a":1,"b":"undefined"}', 'a key that is gone');
+if (Uint8Array.fromBase64) {
+  const u = (t, o) => Uint8Array.fromBase64(t, o).join();
+  is(u('Zg') + '|' + u('Z g = =') + '|' + u('Zm8=') + '|' + u('Zm9vYg', { lastChunkHandling: 'stop-before-partial' }) + '|' + u('_-8', { alphabet: 'base64url' }), '102|102|102,111|102,111,111|255,239', 'fromBase64');
+  for (const t of ['Z', 'Zg=', 'Zg===', 'Zm9v=', 'Z*', 'Zm8=a', '_-8']) throws(SyntaxError, () => u(t), t);
+  throws(SyntaxError, () => u('Zh==', { lastChunkHandling: 'strict' }), 'bits left');
+  throws(TypeError, () => u('', { alphabet: Object('base64') }), 'an alphabet is not converted');
+  const to = new Uint8Array(5).fill(255);
+  throws(SyntaxError, () => to.setFromBase64('MjYyZm.9v'), 'error in the middle');
+  is(to.join(), '50,54,50,255,255', 'what came before an error');
+  const r = to.setFromBase64('Zm9vYmFyYg');
+  is(r.read + ' ' + r.written + ' ' + to.join(), '4 3 102,111,111,255,255', 'as much as fits');
+  const h = to.setFromHex('0102030405ff');
+  is(h.read + ' ' + h.written + ' ' + to.toHex() + ' ' + to.toBase64({ omitPadding: true }), '10 5 0102030405 AQIDBAU', 'hex');
+}
+if (bad) throw new Error('\n' + bad);
+)JS";
+
 // A class definition touches nothing that compiled code has looked through, a method set later on does
 static bool runClassEpochTest() {
   JSRuntime rt(false);
@@ -3637,6 +3847,90 @@ const all = out.join("\n"), want = `2503 27 1
 1309
 1004:12`;
 if (all !== want) bad = all.split("\n").filter((x, i) => x !== want.split("\n")[i]).slice(0, 5).join(" | ") || "less";
+}
+)JS";
+// Generators, the helpers of iterators, descriptors of proxies and Array.fromAsync as ECMA-262 has them
+static const char* kIteratorRulesScript = R"JS(var bad = "";
+{
+const is = (name, got, want) => { if (got !== want) bad += name + ": " + String(got) + " instead of " + String(want) + "\n"; };
+const fails = (name, f, type) => { try { f(); bad += name + ": no error\n"; } catch (e) { if (!(e instanceof type)) bad += name + ": " + e + "\n"; } };
+const closing = (next = () => ({ done: true })) => ({ __proto__: Iterator.prototype, closed: 0, next, return() { this.closed++; return {}; } });
+// Objects of generators have the prototype of their function
+function* gen() { yield this === undefined ? 0 : 1; yield 2; }
+gen.prototype.more = function() { return [...this].length; };
+is("prototype", Object.getPrototypeOf(gen()), gen.prototype);
+is("instanceof", gen() instanceof gen, true);
+is("method", gen().more(), 2);
+const own = { *m() { yield 1; }, async *a() {} };
+is("of a method", Object.getPrototypeOf(own.m()), own.m.prototype);
+is("of an async one", Object.getPrototypeOf(own.a()), own.a.prototype);
+is("tag", Object.getPrototypeOf(gen.prototype)[Symbol.toStringTag] + Object.getPrototypeOf(own.a.prototype)[Symbol.toStringTag], "GeneratorAsyncGenerator");
+function* odd() { yield 3; }
+odd.prototype = null;
+is("no prototype", Object.getPrototypeOf(odd()), Object.getPrototypeOf(gen.prototype));
+odd.prototype = [];
+is("an array as prototype", Array.isArray(Object.getPrototypeOf(odd())), true);
+fails("next of another kind", () => gen.prototype.next.call(own.a()), TypeError);
+let sum = 0;
+for (let i = 0; i < 3000; i++) { const g = gen(); sum += g.next().value + g.next().value + (g.next().done ? 1 : 0); }
+is("many steps", sum, 12000);
+// Limits
+for (const name of ["take", "drop"])
+  for (const wrong of [NaN, undefined, -1, 2 ** 53, { valueOf() { return -Infinity; } }]) {
+    const it = closing();
+    fails(name + " " + typeof wrong, () => it[name](wrong), RangeError);
+    is(name + " closes", it.closed, 1);
+  }
+is("limits that are right", [..."abc"].values().take(Infinity).drop(null).toArray().join(), "a,b,c");
+let reads = 0;
+closing(function() { return { done: false, get value() { return ++reads; } }; }).drop(3).next();
+is("values of what is dropped", reads, 1);
+// The accessors of Iterator.prototype
+const acc = Object.getOwnPropertyDescriptor(Iterator.prototype, "constructor");
+is("constructor", typeof acc.get + typeof acc.set + acc.enumerable + acc.configurable, "functionfunctionfalsetrue");
+is("its value", Iterator.prototype.constructor, Iterator);
+fails("set on the prototype", () => { "use strict"; Iterator.prototype.constructor = 1; }, TypeError);
+const below = Object.create(Iterator.prototype);
+below.constructor = 5;
+is("set below it", JSON.stringify(Object.getOwnPropertyDescriptor(below, "constructor")), '{"value":5,"writable":true,"enumerable":true,"configurable":true}');
+// An error of the value of a step does not close
+const broken = { [Symbol.iterator]() { return this; }, closed: 0, next() { return { done: false, get value() { throw new RangeError; } }; }, return() { this.closed++; return {}; } };
+for (let i = 0; i < 300; i++)
+  fails("value", () => { for (const x of broken); }, RangeError);
+is("loops close", broken.closed, 0);
+// Proxies give complete descriptors, which fit those of the target
+const part = new Proxy({}, { getOwnPropertyDescriptor: () => ({ configurable: true }) });
+is("completed", JSON.stringify(Object.getOwnPropertyDescriptor(part, "x")), '{"writable":false,"enumerable":false,"configurable":true}');
+const target = Object.defineProperty({}, "x", { value: 1, writable: true });
+fails("writable as not writable", () => Object.getOwnPropertyDescriptor(new Proxy(target, { getOwnPropertyDescriptor: () => ({ value: 1 }) }), "x"), TypeError);
+fails("defined otherwise", () => Object.defineProperty(new Proxy(target, { defineProperty: () => true }), "x", { value: 1, writable: false }), TypeError);
+const dead = Proxy.revocable({}, {});
+dead.revoke();
+is("of a revoked proxy", typeof new Proxy(dead.proxy, {}), "object");
+// What is asynchronous throws at the end
+const log = [], note = (name, p) => p.then(v => log.push(name + " " + JSON.stringify(v)), e => log.push(name + " " + e.constructor.name));
+async function* slow() { yield 1; yield 2; }
+const closable = { closed: 0, i: 0, [Symbol.iterator]() { return this; }, next() { return { done: false, value: Promise.resolve(this.i++) }; }, return() { this.closed++; return {}; } };
+const before = bad;
+bad = "never ended";
+(async () => {
+  await note("async", Array.fromAsync(slow(), async x => x * 2));
+  await note("promises", Array.fromAsync([Promise.resolve(1), 2]));
+  await note("array-like", Array.fromAsync({ length: 2, 0: Promise.resolve("a"), 1: "b" }, (x, i) => x + i));
+  await note("wrong", Array.fromAsync({ [Symbol.asyncIterator]: 1 }));
+  await note("closes", Array.fromAsync(closable, x => { if (x === 2) throw new RangeError; return x; }));
+  await note("closed", Promise.resolve(closable.closed));
+  const poisoned = Promise.resolve(0);
+  Object.defineProperty(poisoned, "constructor", { get() { throw new EvalError; } });
+  const it = { closed: 0, [Symbol.iterator]() { return this; }, next() { return { done: false, value: poisoned }; }, return() { this.closed++; return {}; } };
+  await note("poisoned", (async () => { for await (const x of it); })());
+  await note("closed", Promise.resolve(it.closed));
+  const P = Object.getPrototypeOf(Object.getPrototypeOf(slow.prototype));
+  await note("dispose", P[Symbol.asyncDispose].call({ get return() { throw new SyntaxError; } }));
+  await note("receiver", Object.getPrototypeOf(slow.prototype).next.call({}));
+  const want = 'async [2,4]|promises [1,2]|array-like ["a0","b1"]|wrong TypeError|closes RangeError|closed 1|poisoned EvalError|closed 1|dispose SyntaxError|receiver TypeError';
+  bad = before + (log.join("|") !== want ? log.join("|") : "");
+})();
 }
 )JS";
 // RegExp() by ECMA-262 22.2.4.1. The results are those of node
@@ -16622,6 +16916,9 @@ static bool runHostFrameRegressions(bool verifyIr) {
     ok &= runScriptRegressions("sets of characters", {kDenseSetsScript}, verifyIr);
     ok &= runScriptRegressions("arguments of RegExp()", {kRegExpCtorScript}, verifyIr);
     ok &= runScriptRegressions("rules of RegExp", {kRegExpRulesScript}, verifyIr);
+    ok &= runScriptRegressions("rules of iterators", {kIteratorRulesScript}, verifyIr);
+    ok &= runScriptRegressions("rules of arrays", {kArrayRulesScript}, verifyIr);
+    ok &= runScriptRegressions("rules of values", {kValueRulesScript}, verifyIr);
     ok &= runScriptRegressions("sets of characters beyond ASCII", {kReSetsScript}, verifyIr);
     ok &= runScriptRegressions("names of built-in objects", {kNativeNamesScript}, verifyIr);
     ok &= runScriptRegressions("lastIndex", {kLastIndexScript}, verifyIr);
