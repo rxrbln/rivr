@@ -13170,6 +13170,64 @@ T("watchNoTypedArray transition", () => sameFirst + ":" + (t2 === gTaSlot) + ":"
   return ok;
 }
 
+// Places of locals: values that are numbers anyway share one, an array and a number do not, and a store only clears the
+// places that may hold something. A read outside of a typed array is known of that read alone
+[[gnu::noinline, gnu::cold]] static bool runPlaceRegressions(bool verifyIr) {
+  JSRuntime rt(false);
+  rt.verifyIr = verifyIr;
+  rt.asyncJit.enabled = true;
+  std::string many = "function many(f) { var x; ";
+  for (int i = 0; i < 400; i++)
+    many += "x = f(); f(x); ";
+  many += "return x; }\n";
+  many += R"JS(
+function numbers(a, b) {
+  var x, y, z;
+  x = a & 255; y = x * b; z = y + 1;
+  x = a >> 8 & 255; y = y + x * b; z = z + y;
+  x = b | 0; y = x * 0.5; z = y + x;
+  return x + y + z;
+}
+function kinds(a) { var v = [a, 2], n = v.length; v = n * 2.5; return v * 2; }
+function reads(a, i, n) {
+  var s = 0;
+  for (var k = 0; k < n; k++) s += a[k];
+  return s + (a[i] === undefined ? 1000 : a[i]);
+}
+var got = [numbers(0x1234, 3), kinds(1), many(() => 7)].join(), bytes = new Uint8Array(64).fill(1);
+for (var i = 0; i < 20000; i++) if (reads(bytes, i & 63, 64) !== 65) got += ' in';
+)JS";
+  if (!evalRegression(rt, many.c_str(), false))
+    return false;
+  const auto proto = [&](const char* name) { return asPtr<JSClosure>(*rt.globalSlotAddr(rt.internGlobal(name)))->proto; };
+  const JSProto* const reads = proto("reads");
+  rt.jitCompileBatch(proto("reads"), UINT32_MAX, true, 2u, true, true);
+  rt.asyncJit.flush();
+  rt.installAsyncJit();
+  bool ok = evalRegression(rt, "for (var i = 0; i < 200; i++) if (reads(bytes, 64 + i, 64) !== 1064 || reads(bytes, i & 63, 64) !== 65) got += ' out';", false);
+  const auto want = [&](bool right, const char* what, size_t is) {
+    if (!right)
+      fprintf(stderr, "FAIL places: %s, %zu\n", what, is);
+    ok &= right;
+  };
+  const std::string got = rt.toString(*rt.globalSlotAddr(rt.internGlobal("got")));
+  want(got == "9,10,7", got.c_str(), 0);
+  want(proto("numbers")->nlocals == 5, "locals of numbers()", proto("numbers")->nlocals);
+  want(proto("kinds")->nlocals == 4, "locals of kinds()", proto("kinds")->nlocals);
+  size_t stores = 0, clears = 0;
+  for (const BcInst& bi : proto("many")->code)
+    if (bi.op == BcOp::StoreLocal) {
+      stores++;
+      clears += bi.aux ? proto("many")->splits[bi.aux - 1].size() : 0;
+    }
+  want(stores >= 400 && clears <= stores, "places that stores of many() clear", clears);
+  size_t left = 0;
+  for (const ElemIC& ic : reads->elemICs)
+    left += ic.sawOob;
+  want(!reads->sawTaOob && left >= 1 && left < reads->elemICs.size(), "reads outside of the array", left);
+  return ok;
+}
+
 // Scripts and RegExps compiled by several runtimes at the same time, one per thread. For ThreadSanitizer too.
 static const char* const kThreadScript = R"JS(
 var out = [];
@@ -17428,6 +17486,7 @@ struct TestGroups {
     ok &= TEST_GROUP(runScriptRegressions("wrappers of WebAssembly calls", {kWasmWrapperScript}, verifyIr));
 #endif
     ok &= TEST_GROUP(runNumericEntryRegressions(verifyIr));
+    ok &= TEST_GROUP(runPlaceRegressions(verifyIr));
     ok &= TEST_GROUP(runScriptRegressions("decided joins and rare ways", {kDecidedJoinScript}, verifyIr));
     ok &= TEST_GROUP(runScriptRegressions("cells after closures", {kCellAfterClosureScript, kCellsTogetherScript}, verifyIr));
     ok &= TEST_GROUP(runScriptRegressions("running loops with try", {kTryOsrScript}, verifyIr));

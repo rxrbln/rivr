@@ -6028,7 +6028,9 @@ std::vector<u64> JitLower::localsOfHandlers(const JSProto* jf) {
                       ? (u8)jf->elemICs[in.imm].kind
                       : 0x7fu;
         u8 effTk = provenTa ? tk : eicK;
-        if (specTaInBounds && (provenTa || eicK <= TA_I8) && (idx.k == LT_I32 || idx.k == LT_CTR) && effTk <= TA_I8) {
+        // Only where the read is compiled to leave the code outside of the array
+        const bool leaves = provenTa ? in.imm < jf->elemICs.size() && !jf->elemICs[in.imm].sawOob && !jf->elemICs[in.imm].noDeopt : eicK <= TA_I8;
+        if (specTaInBounds && leaves && (idx.k == LT_I32 || idx.k == LT_CTR) && effTk <= TA_I8) {
           if (effTk == TA_F32 || effTk == TA_F64) {
             stk.push_back({LT_NUM, false, 0x7f});
           } else {

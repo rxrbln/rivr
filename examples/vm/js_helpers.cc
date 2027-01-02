@@ -1185,6 +1185,23 @@ void JSRuntime::replaceOldCode(JitCode& c) {
   }
 }
 
+// Code was left at pc by an index outside of a typed array. False if that code was made before this was known, else new
+// code has to be made: where it is one read or write, the others of the function keep what they assume
+static bool markOutOfBounds(JSRuntime* rt, JSProto* proto, u32 pc, uintptr_t codeAddress) {
+  if (proto->sawTaOob)
+    return false;
+  if (JitCode* const from = rt->codeOfAddress(codeAddress); from && from->no < proto->correctedNo)
+    return false;
+  const BcInst* const at = pc < proto->code.size() ? &proto->code[pc] : nullptr;
+  ElemIC* const ic = at && (at->op == BcOp::GetElem || at->op == BcOp::SetElem) && at->imm < proto->elemICs.size() ? &proto->elemICs[at->imm] : nullptr;
+  if (ic && !(ic->sawOob && ic->madeForOob))
+    ic->sawOob = ic->madeForOob = true;
+  else
+    proto->sawTaOob = true;
+  proto->correctedNo = ++rt->jitNo;
+  return true;
+}
+
 JSVal js_bailout(JSRuntime* rt, JSClosure* cl, JSVal thisVal, u64 pcAndCounts, const JSVal* buf) {
   const uintptr_t codeAddress = (uintptr_t)__builtin_return_address(0);
   rt->slowCallEpoch++;
@@ -1202,8 +1219,7 @@ JSVal js_bailout(JSRuntime* rt, JSClosure* cl, JSVal thisVal, u64 pcAndCounts, c
     if (rt->restoreBaselineOrDrop(proto) && rt->asyncJit.enabled && !rt->isOwnAsyncJitFull())
       rt->jitCompileBatch(proto, UINT32_MAX, true, 2u, true, true);
     rt->dropJitLoops(proto);
-  } else if (isTaOobDeopt && !proto->sawTaOob) {
-    proto->sawTaOob = true;
+  } else if (isTaOobDeopt && markOutOfBounds(rt, proto, (u32)(pcAndCounts & 0xffffffffu), codeAddress)) {
     if (rt->restoreBaselineOrDrop(proto) && rt->asyncJit.enabled && !rt->isOwnAsyncJitFull())
       rt->jitCompileBatch(proto, UINT32_MAX, true, 2u, true, true);
     rt->dropJitLoops(proto);

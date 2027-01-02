@@ -3578,6 +3578,77 @@ void Compiler::splitLocals(JSProto* p) {
       });
     });
   }
+  // Values of a name that are numbers anyway share a place: nothing would be gained, and many locals cost more
+  enum : u8 { kNothing, kInt, kNumber, kBool, kOther };
+  const auto join = [](u8 a, u8 b) -> u8 { return !a || a == b ? b : !b ? a : a <= kNumber && b <= kNumber ? kNumber : kOther; };
+  std::vector<u8> kind(set.size(), kNothing), vals;
+  std::vector<u32> webAt(n, kNone);
+  for (const Use& u : at)
+    webAt[u.pc] = u.v;
+  eachIn(0, [&](u32, u32 k) { kind[find(base[0] + k)] = kOther; });
+  for (bool more = true; std::exchange(more, false);)
+    for (u32 b = 0; b < nB; b++) {
+      vals.clear();
+      const auto pop = [&]() -> u8 {
+        if (vals.empty())
+          return kOther;
+        const u8 k = vals.back();
+        vals.pop_back();
+        return k;
+      };
+      for (u32 pc = start[b]; pc < start[b + 1]; pc++) {
+        const BcInst& bi = p->code[pc];
+        switch (bi.op) {
+        case BcOp::PushNum: {
+          const double d = p->nums[bi.imm];
+          vals.push_back(d >= -2147483648.0 && d <= 2147483647.0 && d == (double)(i32)d && (d || !std::signbit(d)) ? kInt : kNumber);
+          break;
+        }
+        case BcOp::LoadLocal: vals.push_back(webAt[pc] == kNone ? (u8)kOther : kind[find(webAt[pc])]); break;
+        case BcOp::StoreLocal: {
+          const u8 k = pop();
+          vals.push_back(k);
+          if (webAt[pc] != kNone) {
+            u8& to = kind[find(webAt[pc])];
+            more |= join(to, k) != to;
+            to = join(to, k);
+          }
+          break;
+        }
+        case BcOp::BinOp: {
+          const u8 y = pop(), x = pop();
+          const u32 op = bi.imm;
+          if (op >= B_EQ)
+            vals.push_back(op <= B_GE ? kBool : kOther);
+          else if (op >= B_OR && op <= B_SHR)
+            vals.push_back(kInt);
+          else if (op != B_ADD || bi.aux || (x <= kNumber && y <= kNumber))
+            vals.push_back(op == B_ADD && !bi.aux && (!x || !y) ? kNothing : kNumber);
+          else
+            vals.push_back(kOther);
+          break;
+        }
+        case BcOp::GetElem: pop(); [[fallthrough]];
+        case BcOp::GetProp:
+        case BcOp::UnOp:
+          pop();
+          vals.push_back(kOther);
+          break;
+        case BcOp::Pop: pop(); break;
+        case BcOp::PushVal:
+        case BcOp::PushThis:
+        case BcOp::LoadUpval:
+        case BcOp::LoadGlobal: vals.push_back(kOther); break;
+        default: vals.clear(); break;  // what is not known is kOther
+        }
+      }
+    }
+  std::map<std::pair<u32, u8>, u32> sameKind;
+  for (const Use& u : at) {
+    const u32 v = find(u.v);
+    if (const u8 k = kind[v]; k == kInt || k == kNumber || k == kBool)
+      set[v] = find(sameKind.try_emplace({cand[p->code[u.pc].imm], k}, v).first->second);
+  }
   // The value from the start of the function keeps its place, and so does the first one of a local that is no parameter
   std::vector<u32> slot(set.size(), kNone);
   std::vector<bool> taken(nl, false);
@@ -3596,35 +3667,115 @@ void Compiler::splitLocals(JSProto* p) {
     taken[l] = true;
     return to;
   };
-  // A new value of a name ends the others, whose places would keep their cells until the function returns
-  std::vector<std::vector<u32>> places(locals.size());
-  const auto holds = [&](u32 c, u32 to) {
-    if (std::find(places[c].begin(), places[c].end(), to) == places[c].end())
-      places[c].push_back(to);
+  // A new value of a name ends the others, whose places would keep their cells until the function returns. Places that
+  // no way to the store has filled since they were cleared are left out: a name may have hundreds of values
+  struct Place {
+    u32 c, to;
   };
+  struct Step {
+    u32 b, pc, to;
+    bool ends, holds;  // it is a new value, and may be a cell
+  };
+  std::vector<std::vector<u32>> places(locals.size());
+  std::vector<std::vector<Step>> steps(locals.size());
   std::vector<u32> isSplit(locals.size(), 0);
   for (const Use& u : at) {
     BcInst& bi = p->code[u.pc];
     const u32 l = bi.imm, c = cand[l], to = slotOf(u.v, l);
     bi.imm = to;
+    bi.aux = 0;
     isSplit[c] |= to != l;
+    if (bi.op != BcOp::StoreLocal)
+      continue;
     const BcInst& val = p->code[u.pc ? u.pc - 1 : 0];
-    if (bi.op == BcOp::LoadLocal ? to < p->nparams : val.op != BcOp::PushNum && val.op != BcOp::PushVal && !(val.op == BcOp::BinOp && val.imm >= B_LT && val.imm <= B_GE))
-      holds(c, to);
-    bi.aux = bi.op == BcOp::StoreLocal && (u.before == kNone || find(u.before) != find(u.v)) ? c + 1 : 0;
+    const bool holds = val.op != BcOp::PushNum && val.op != BcOp::PushVal && !(val.op == BcOp::BinOp && val.imm >= B_LT && val.imm <= B_GE);
+    steps[c].push_back({bbOf[u.pc], u.pc, to, u.before == kNone || find(u.before) != find(u.v), holds});
+    if (holds)
+      places[c].push_back(to);
   }
-  for (size_t c = 0; c < locals.size(); c++)
-    if (isSplit[c] && !places[c].empty()) {
+  std::vector<Place> all;
+  for (u32 c = 0; c < locals.size(); c++)
+    if (isSplit[c]) {
+      std::vector<u32>& own = places[c];
       if (locals[c] < p->nparams)
-        holds((u32)c, locals[c]);
-      p->splits.push_back(std::move(places[c]));
-      isSplit[c] = (u32)p->splits.size();
-    } else {
-      isSplit[c] = 0;
+        own.push_back(locals[c]);
+      std::sort(own.begin(), own.end());
+      own.erase(std::unique(own.begin(), own.end()), own.end());
+      for (u32 to : own)
+        all.push_back({c, to});
     }
-  for (const Use& u : at)
-    if (u32& aux = p->code[u.pc].aux)
-      aux = isSplit[aux - 1];
+  std::map<u32, std::vector<u32>> ended;  // by instruction
+  if (!all.empty()) {
+    std::vector<u64> fills(nB), clears(nB), full(nB);
+    std::vector<u8> isHandler(nB, 0);
+    for (const BcInst& bi : p->code)
+      if (bi.op == BcOp::PushTry && bi.imm < n)
+        isHandler[bbOf[bi.imm]] = 1;
+    for (size_t k0 = 0; k0 < all.size(); k0 += 64) {
+      const size_t k1 = std::min(all.size(), k0 + 64);
+      const auto eachStep = [&](auto&& fn) {
+        for (size_t k = k0; k < k1;) {
+          const u32 c = all[k].c;
+          u64 own = 0;
+          const size_t from = k;
+          for (; k < k1 && all[k].c == c; k++)
+            own |= 1ULL << (k - k0);
+          for (const Step& st : steps[c]) {
+            u64 bit = 0;
+            if (st.holds) {
+              const auto end = all.begin() + (ptrdiff_t)k;
+              const auto q = std::lower_bound(all.begin() + (ptrdiff_t)from, end, st.to, [](const Place& x, u32 to) { return x.to < to; });
+              if (q != end && q->to == st.to)
+                bit = 1ULL << ((size_t)(q - all.begin()) - k0);
+            }
+            fn(st, own, bit);
+          }
+        }
+      };
+      std::fill(fills.begin(), fills.end(), 0);
+      std::fill(clears.begin(), clears.end(), 0);
+      std::fill(full.begin(), full.end(), 0);
+      eachStep([&](const Step& st, u64 own, u64 bit) {
+        if (st.ends)
+          clears[st.b] |= own, fills[st.b] &= ~own;
+        fills[st.b] |= bit;
+      });
+      for (size_t k = k0; k < k1; k++)
+        if (all[k].to < p->nparams)
+          full[0] |= 1ULL << (k - k0);
+      for (u32 b = 0; b < nB; b++)
+        if (isHandler[b])
+          full[b] = ~0ull;
+      for (bool more = true; std::exchange(more, false);)
+        for (u32 b = 0; b < nB; b++) {
+          const u64 now = (full[b] & ~clears[b]) | fills[b];
+          eachNext(b, [&](u32 to) {
+            more |= (now & ~full[to]) && to <= b;
+            full[to] |= now;
+          });
+        }
+      u32 inBlock = kNone;
+      u64 now = 0, last = 0;
+      eachStep([&](const Step& st, u64 own, u64 bit) {
+        if (st.b != inBlock || own != last)
+          now = full[st.b], inBlock = st.b, last = own;
+        if (st.ends) {
+          for (u64 v = now & own; v; v &= v - 1)
+            if (const u32 to = all[k0 + (size_t)__builtin_ctzll(v)].to; to != st.to)
+              ended[st.pc].push_back(to);
+          now &= ~own;
+        }
+        now |= bit;
+      });
+    }
+  }
+  std::map<std::vector<u32>, u32> known;
+  for (auto& [pc, list] : ended) {
+    const auto [it, isNew] = known.try_emplace(list, (u32)p->splits.size() + 1);
+    if (isNew)
+      p->splits.push_back(std::move(list));
+    p->code[pc].aux = it->second;
+  }
   for (ForLoopHint& h : p->loops)
     for (u32* l : {&h.ivLocal, &h.boundLocal, &h.stepLocal})
       if (const u32 b = h.headerPc < n ? bbOf[h.headerPc] : 0, old = *l; old < nl && cand[old] != kNone)

@@ -1088,6 +1088,7 @@ struct ElemIC {
   bool sawNonInt = false;
   bool sawNonNum = false;
   bool sawOob = false;
+  bool madeForOob = false;  // compiled code was left for that
   bool sawI32 = false;
   bool sawBoxed = false;  // an array with elements that is not ARR_I32
   bool sawOther = false;  // the object was neither an array nor a typed array
@@ -1489,7 +1490,7 @@ struct JSProto {
   std::vector<CalleeText> callees;         // by call IC: where the expression of the callee is in sourceBuf, or in calleeBuf
   std::unique_ptr<std::string> calleeBuf;  // of code without sourceBuf
   std::vector<ForLoopHint> loops;
-  std::vector<std::vector<u32>> splits;  // locals of one name that may hold cells: a StoreLocal with aux ends the values of splits[aux - 1]
+  std::vector<std::vector<u32>> splits;  // other places of the name that may hold cells at a StoreLocal: it ends the values in splits[aux - 1]
   std::vector<SwitchTable> switches;
   std::vector<EvalSite> evalSites;
   struct OsrState {
@@ -15562,8 +15563,7 @@ JSVal JSRuntime::execBytecode(JSClosure* cl, JSVal thisVal, const JSVal* argv, u
       localRef(in.imm) = top();
       if (__builtin_expect(in.aux, 0))
         for (u32 l : proto->splits[in.aux - 1])
-          if (l != in.imm)
-            localRef(l) = JS_UNDEF;
+          localRef(l) = JS_UNDEF;
       break;
     case BcOp::AllocUpval:
       maybeGC();
@@ -17369,11 +17369,10 @@ struct JitLower {
 
   // The bits of fromNum(): others would be the tag of an object, or a pointer that the script made
   static Inst* cleanNum(IRFunc* f, Block* b, u32& at, Inst* d) {
-    Inst* bits = f->emitAt(b, at++, Op::Bitcast, kValTy, IRFunc::zeroLoc, d);
     Inst* isNumber = f->emitAt(b, at++, Op::FEq, IT_W, IRFunc::zeroLoc, d, d);
-    Inst* nan = f->emitConstAt(b, at++, (i64)fromNum(std::numeric_limits<double>::quiet_NaN()), kValTy);
-    Inst* val = f->emitAt(b, at++, Op::Select, kValTy, IRFunc::zeroLoc, isNumber, bits, nan);
-    return f->emitAt(b, at++, Op::Bitcast, IT_F64, IRFunc::zeroLoc, val);
+    Inst* bits = f->emitConstAt(b, at++, (i64)fromNum(std::numeric_limits<double>::quiet_NaN()), kValTy);
+    Inst* nan = f->emitAt(b, at++, Op::Bitcast, IT_F64, IRFunc::zeroLoc, bits);
+    return f->emitAt(b, at++, Op::Select, IT_F64, IRFunc::zeroLoc, isNumber, d, nan);
   }
   static void cleanNaNs(IRFunc* f);
 
