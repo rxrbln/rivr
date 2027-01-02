@@ -4036,6 +4036,12 @@ bool Opt::lftr() {
       };
       if (!sr && !isEqNe && !diffMult(down ? i0 : n, down ? n : i0, astep))
         continue;
+      // a 32-bit x != n may hold until the low bits went past zero, and for 2^32 rounds from i0 == n on where x is
+      // tested after its step: n - i0 in words is not the way then
+      bool wraps = isEqNe && cmp->imm == 32 && !(testPre && isK(down ? n : i0, 0)) &&
+                   !guarded(L.P, cmp, down ? n : i0, down ? i0 : n, nullptr, true);
+      if (wraps && (astep & (astep - 1)))
+        continue;
       auto ptrAccess = [&](auto& self, Inst* p) -> bool {
         for (Inst* u : p->users) {
           bool mem = (u->op == Op::Load || u->op == Op::Store || u->op == Op::VLoad || u->op == Op::VStore) && u->args[0] == p;
@@ -4125,7 +4131,17 @@ bool Opt::lftr() {
                (k && v->op == Op::Mul && v->args[0] == i0 && isK(v->args[1], (i64)(1ull << k))) ||
                (!k && v == i0);
       };
-      if (up && isK(n, 0) && q0->op == Op::Add && (isScaledI0(q0->args[0]) || isScaledI0(q0->args[1]))) {
+      if (wraps) {
+        // the steps are of a power of two: from the first value that is tested to n in 32 bits
+        Inst* first = i0;
+        if (!testPre)
+          first = op2(Op::Add, i0, f->emitConstAt(P, j++, step, IT_W, loc), P, j, loc);
+        Inst* way = op2(Op::ZExt, down ? op2(Op::Sub, first, n, P, j, loc) : op2(Op::Sub, n, first, P, j, loc), nullptr, P, j, loc);
+        way->imm = 32;
+        if (!testPre)
+          way = op2(Op::Add, way, f->emitConstAt(P, j++, (i64)astep, IT_W, loc), P, j, loc);
+        end = op2(y->args[1]->imm > 0 ? Op::Add : Op::Sub, q0, scaleK(way, (i64)(1ull << k), P, j, loc), P, j, loc);
+      } else if (up && isK(n, 0) && q0->op == Op::Add && (isScaledI0(q0->args[0]) || isScaledI0(q0->args[1]))) {
         end = isScaledI0(q0->args[0]) ? q0->args[1] : q0->args[0];
       } else if (up && !down && k && q0->op == Op::Shl && q0->args[0] == i0 && isC(q0->args[1]) && q0->args[1]->imm == (i64)k) {
         end = scaleK(n, (i64)(1ull << k), P, j, loc);
