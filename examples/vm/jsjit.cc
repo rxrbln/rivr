@@ -64597,7 +64597,7 @@ struct JitLower {
         return false;
       };
       bool hasNonHoistSetElem = false;
-      u32 mutCalls = 0;
+      u32 mutCalls = 0, hotMutCalls = 0;
       std::vector<int> lsim;
       std::unordered_map<u32, u32> gTaUses, uTaUses;
       std::unordered_set<u32> gStored, uStored;
@@ -64612,8 +64612,10 @@ struct JitLower {
         if (!inFastLoopFallback(pc) &&
             (bi.op == BcOp::CallVal || bi.op == BcOp::CallMethod || bi.op == BcOp::CallSpread ||
              bi.op == BcOp::Construct || bi.op == BcOp::CallSuper || bi.op == BcOp::ArrPush ||
-             bi.op == BcOp::SetProp || bi.op == BcOp::DelElem))
+             bi.op == BcOp::SetProp || bi.op == BcOp::DelElem)) {
           mutCalls++;
+          hotMutCalls += inAnyBackLoop(pc);
+        }
         if (bi.op == BcOp::LoadLocal) {
           lsim.push_back(locAliasOf[bi.imm] >= 0 ? locAliasOf[bi.imm] : (int)bi.imm);
         } else if (bi.op == BcOp::LoadGlobal) {
@@ -64743,7 +64745,7 @@ struct JitLower {
         if (hk <= TA_I8) {
           hoistedTaKind[i] = (u8)hk;
           mkTaSlots(i);
-        } else if (hk == EK_ARR && (isEntryArr || (!obsSparse[i] && hoistedArrList.size() < 6 && mutCalls <= 8))) {
+        } else if (hk == EK_ARR && (isEntryArr || (!obsSparse[i] && (mutCalls <= 8 || hotMutCalls <= hotUses[i])))) {
           hoistedArr[i] = true;
           hoistedArrWr[i] = obsSet[i];
           hoistedArrNum[i] = isEntryArr || (!hasNonHoistSetElem && hotNumReads[i] > 0 && !rt.hasAnyBigInt);
