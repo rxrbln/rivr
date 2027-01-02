@@ -3382,6 +3382,8 @@ void irVerify(const IRModule& m, IRFunc* f, const char* stage) {
         fail("signature index out of range", b, i);
       if (i->op == Op::Arg && (u64)i->imm >= f->nparams)
         fail("arg index out of range", b, i);
+      if (i->op == Op::Arg && b != f->blocks[0])
+        fail("Arg outside of the entry block", b, i);
       if (i->op == Op::Asm && (u64)i->imm >= m.asms.n)
         fail("asm index out of range", b, i);
       if (isFence(i) && (u64)fenceKind(i) >= FENCE_KINDS)

@@ -1700,6 +1700,9 @@ struct WasmCompiler {
     Inst* ctx = peel ? peel->ctx : emit(f, cur, Op::Arg, IT_W);
     if (!peel)
       ctx->imm = 0;
+    Inst* enterLocals = entersLoop ? emit(f, cur, Op::Arg, IT_W) : nullptr;  // here, where its register still holds it
+    if (entersLoop)
+      enterLocals->imm = 1;
 
     // Create stack slots for params + declared locals (all Op::Arg must be in entry block B0)
     std::vector<ValType> localTypes;
@@ -1884,10 +1887,7 @@ struct WasmCompiler {
     }
     Block* selfTailHdr = newBlk(f);
     Block* const enterB = entersLoop ? newBlk(f) : nullptr;
-    Inst* enterLocals = nullptr;
     if (entersLoop) {
-      enterLocals = emit(f, cur, Op::Arg, IT_W);
-      enterLocals->imm = 1;
       condBr(f, cur, cnst(f, cur, 0), selfTailHdr, enterB);  // not from the start
     } else {
       br(f, cur, selfTailHdr);
