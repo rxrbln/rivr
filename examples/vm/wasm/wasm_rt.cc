@@ -82,9 +82,10 @@ thread_local ExnFrame* gExnFrame = nullptr;
 thread_local uint64_t gActivation = 0;  // counts the outermost calls
 
 #ifdef RIVR_WASM_HAS_GUARD_MEM
+// Read by other threads and the handler of the signal at any time: between two uses `base` is beyond every address
 struct GuardRegion {
-  uintptr_t base = 0;
-  uintptr_t end = 0;
+  std::atomic<uintptr_t> base{UINTPTR_MAX};
+  std::atomic<uintptr_t> end{0};
   std::atomic<bool> active{true};
   GuardRegion* next = nullptr;
 };
@@ -113,7 +114,7 @@ void registerGuardRegion(uintptr_t base, size_t len) {
 void unregisterGuardRegion(uintptr_t base) {
   for (GuardRegion* r = gGuardRegions.load(std::memory_order_acquire); r; r = r->next) {
     if (r->active.load(std::memory_order_relaxed) && r->base == base) {
-      r->base = 0;
+      r->base = UINTPTR_MAX;
       r->end = 0;
       r->active.store(false, std::memory_order_release);
       return;
