@@ -5585,6 +5585,23 @@ const end = it => { let r; do r = it.next(); while (!r.done); return r.value; };
   return ok;
 }
 
+// The order of jobs of every kind, as in Chromium
+static const char* const kJobScript = R"JS(
+var bad = ["no end"]; const T = (n, got, want) => { if (String(got) !== String(want)) bad.push(n + ": " + got + " for " + want); };
+const log = []; const tick = typeof process === "object" && process.nextTick ? process.nextTick : (f, ...a) => queueMicrotask(() => f(...a));
+tick((...a) => log.push("t0" + a.length)); tick((...a) => log.push("t1" + a), 1); tick((...a) => log.push("t3" + a), 1, "b", null);
+const p = Promise.resolve(1), q = Promise.reject(2); let keep;
+p.then(v => log.push("a" + v)); q.then(v => log.push("no"), v => log.push("r" + v)); q.catch(v => log.push("c" + v)).then(v => log.push("cc" + v)); q.then(1).then(null, v => log.push("through" + v)); p.then().then(v => log.push("pass" + v));
+new Promise(r => r({ then(ok, no) { log.push("then" + (typeof ok) + ok.length + (ok === no)); ok(5); no(6); throw 7; } })).then(v => log.push("th" + v));
+new Promise(r => r({ then(ok, no) { throw 8; } })).then(null, v => log.push("thrown" + v)); new Promise(r => r({ get then() { throw 9; } })).catch(v => log.push("get" + v));
+new Promise(r => r(new Promise(k => { keep = k; }))).then(v => log.push("inner" + v)); queueMicrotask(() => { log.push("m"); keep("later"); });
+class P2 extends Promise { then(a, b) { log.push("own"); return super.then(a, b); } } new Promise(r => r(P2.resolve(3))).then(v => log.push("p2" + v));
+const self = new Promise(r => queueMicrotask(() => r(self))); self.catch(e => log.push(e.constructor.name));
+(async () => { try { await q; } catch (e) { log.push("await" + e); } log.push("x" + await p + await 4 + await { then(r) { r("thenable"); } }); for await (const v of [p, 7]) log.push("for" + v); })();
+let many = 0; for (let i = 0; i < 3000; i++) p.then(() => { many++; if (i % 3 === 0) Promise.resolve(i).then(() => many++); });
+const pend = new Promise(r => { keep2 = r; }); var keep2; for (let i = 0; i < 5; i++) pend.then(v => log.push("pend" + i + v)); queueMicrotask(() => keep2("!"));
+(async () => { for (let i = 0; i < 60; i++) await 0; bad.pop(); T("many", many, 4000); T("log", log.join(" "), "t00 t11 t31,b, a1 r2 c2 thenfunction1false get9 m own await2 cc6 through2 pass1 th5 thrown8 TypeError pend0! pend1! pend2! pend3! pend4! innerlater p23 x14thenable for1 for7"); })();
+)JS";
 static const char* const kPromisePropScript = R"JS(
 var bad = ["no end"]; const T = (n, got, want) => { if (String(got) !== String(want)) bad.push(n + ": " + got + " for " + want); };
 // promises with properties of their own, before and after they have jobs
@@ -16161,6 +16178,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
     ok &= runScriptRegressions("classes evaluated again", {kClassAgainScript}, verifyIr);
     ok &= runScriptRegressions("exchanged prototypes", {kProtoSwapScript}, verifyIr);
     ok &= runScriptRegressions("late wide text", {kLateWideTextScript}, verifyIr);
+    ok &= runScriptRegressions("jobs", {kJobScript}, verifyIr);
     ok &= runScriptRegressions("properties of promises", {kPromisePropScript}, verifyIr);
     ok &= runScriptRegressions("equality of all types", {kEqualityScript}, verifyIr);
     ok &= runScriptRegressions("generators with old caches", {kGenStaleScript}, verifyIr);

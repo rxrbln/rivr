@@ -9854,6 +9854,7 @@ inline std::pair<JSVal, JSVal> makeResolveRejectPair(JSRuntime* rt, JSObject* pO
   JSClosure* rejCl = rt->newClosure(nullptr, natPromiseRejectFn, 2);
   rejCl->upvals[0] = pUv;
   rejCl->upvals[1] = settled;
+  resCl->nativeLen = rejCl->nativeLen = 1;
   return {fromPtr(TAG_FUNC, resCl), fromPtr(TAG_FUNC, rejCl)};
 }
 
