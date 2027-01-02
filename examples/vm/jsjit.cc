@@ -85843,7 +85843,7 @@ bool JSRuntime::canJitTryProto(JSProto* p) {
 
 #ifdef RIVR_JS_WASM
 // Direct Wasm->JS JIT Bridge: compiles pure-numeric JS callbacks straight into native Wasm-ABI
-// machine code (zero C++ trampoline, zero boxing, zero exnDepth/syncFastCtx), and compiles 4
+// machine code (zero C++ trampoline, zero boxing, zero exnDepth), and compiles 4
 // universal direct Wasm-ABI thunks for general jitFastFixed JS callbacks.
 static void* jsCompileWasmPureHost(JSRuntime* rt, JSProto* p, uint8_t fastKind) {
   if (!rt || !rt->wasmState || !p || fastKind < 1 || fastKind > 4)
@@ -86174,13 +86174,10 @@ static void wasmMakeCall(JSRuntime* rt, JSWasmFunc* wf) {
   VmIRBuilder{f}.ret(general, J::kVal(f, general, (i64)JS_HOLE));
   if (!params.empty())
     need(J::binW(f, b, Op::LeU, J::kW(f, b, (i64)params.size()), arg[4]));
-  // The realm of the function runs, the context knows all memories and tables, and no new code waits
+  // The realm of the function runs, and no new code waits
   Inst* const ctx = J::ldOffPtr(f, b, wfA, offsetof(JSWasmFunc, ctx));
   Inst* const cl = J::ptrOf(f, b, arg[2]);
   Inst* ok = J::binW(f, b, Op::Eq, J::ldOff(f, b, cl, offsetof(JSClosure, realm), IT_W, 4), J::ldOff(f, b, rtA, inRt(&rt->curRealm), IT_W, 4));
-  ok = J::binW(f, b, Op::And, ok,
-               J::binW(f, b, Op::Eq, J::ldOff(f, b, J::kW(f, b, (i64)(uintptr_t)&gGrowEpoch), 0, IT_W, 4),
-                       J::ldOff(f, b, ctx, offsetof(WasmCtx, lastGrowEpoch), IT_W, 4)));
   ok = J::binW(f, b, Op::And, ok, J::binC(f, b, Op::Eq, J::ldOff(f, b, J::ldOffPtr(f, b, wfA, offsetof(JSWasmFunc, hasReady)), 0, IT_W, 1), 0));
   need(ok);
   std::vector<Inst*> vals;
@@ -86291,8 +86288,6 @@ static void* jsGetWasmDirectThunk(JSRuntime* rt, uint8_t fastKind) {
                               : vmAddIRFunc(M, "wasm_host_fb", argTy, {IT_W, IT_W, argTy}, false))
                       ->index;
 
-  syms.push(JitSym{"rivr_wasm_sync_fast_ctx", (void*)&rivr_wasm::rivr_wasm_sync_fast_ctx});
-  u32 hSync = vmAddIRFunc(M, "rivr_wasm_sync_fast_ctx", IT_VOID, {IT_W}, false)->index;
 
   u32 hRetSlow = UINT32_MAX;
   if (isI32) {
@@ -86331,7 +86326,7 @@ static void* jsGetWasmDirectThunk(JSRuntime* rt, uint8_t fastKind) {
   IRFunc* f = nArgs == 2 ? vmAddIRFunc(M, "wasm_js_direct", argTy, {IT_W, IT_W, argTy, argTy}, true)
                          : vmAddIRFunc(M, "wasm_js_direct", argTy, {IT_W, IT_W, argTy}, true);
   Block *bEntry = f->newBlock(nullptr), *bChkFixed = f->newBlock(nullptr), *bFast = f->newBlock(nullptr),
-        *bSlow = f->newBlock(nullptr), *bSync = f->newBlock(nullptr), *bUnbox = f->newBlock(nullptr),
+        *bSlow = f->newBlock(nullptr),
         *bNum = f->newBlock(nullptr), *bRetSlow = f->newBlock(nullptr);
 
   Inst* ctx = f->emitEnd(bEntry, Op::Arg, IT_W);
@@ -86402,19 +86397,8 @@ static void* jsGetWasmDirectThunk(JSRuntime* rt, uint8_t fastKind) {
   if (v1)
     addArg(jcall, v1);
 
-  // 4. Sync WasmCtx only if global grow epoch advanced
-  Inst* gEpPtr = JitLower::kW(f, bFast, (i64)(uintptr_t)&rivr_wasm::gGrowEpoch);
-  Inst* curEp = JitLower::ldOff(f, bFast, gEpPtr, 0, IT_W, 4, false, TC_ANY);
-  Inst* lastEp =
-      JitLower::ldOff(f, bFast, ctx, (i64)offsetof(rivr_wasm::WasmCtx, lastGrowEpoch), IT_W, 4, false, TC_ANY);
-  JitLower::condBr(f, bFast, JitLower::binW(f, bFast, Op::Eq, curEp, lastEp), bUnbox, bSync, 999);
-
-  Inst* syCall = f->emitEnd(bSync, Op::Call, IT_VOID, IRFunc::zeroLoc, ctx);
-  syCall->imm = hSync;
-  JitLower::br(f, bSync, bUnbox);
-
-  // 5. Unbox JSVal return inline
-  JitLower::condBr(f, bUnbox, JitLower::isNumIR(f, bUnbox, jcall), bNum, bRetSlow, 999);
+  // 4. Unbox JSVal return inline
+  JitLower::condBr(f, bFast, JitLower::isNumIR(f, bFast, jcall), bNum, bRetSlow, 999);
   Inst* df = JitLower::bitcastF(f, bNum, jcall);
   if (!isI32) {
     f->emitEnd(bNum, Op::Ret, IT_VOID, IRFunc::zeroLoc, df);

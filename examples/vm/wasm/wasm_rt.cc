@@ -440,8 +440,8 @@ int64_t Memory::grow(uint64_t delta) {
     }
     newBase = _base;
     shared = _shared;
-    _gen.fetch_add(1, std::memory_order_release);
-    gGrowEpoch.fetch_add(1, std::memory_order_release);
+    for (Instance* user : _users)
+      user->placeMemory(*this, newBytes);
     cbs = _callbacks;
   }
 
@@ -449,6 +449,17 @@ int64_t Memory::grow(uint64_t delta) {
     if (cb)
       cb(newBase, newBytes, shared);
   return (int64_t)prevPages;
+}
+
+void Memory::attach(Instance* user) {
+  std::lock_guard<std::mutex> lk(_mu);
+  _users.insert(user);
+  user->placeMemory(*this, byteSize());
+}
+
+void Memory::detach(Instance* user) {
+  std::lock_guard<std::mutex> lk(_mu);
+  _users.erase(user);
 }
 
 void Memory::addGrowCallback(GrowCallback cb) {
@@ -557,6 +568,11 @@ uint32_t Memory::atomicNotify(uint64_t addr, uint32_t count) {
 // Table
 // ============================================================================
 
+void Table::attach(Instance* user) {
+  _users.insert(user);
+  user->placeTable(*this);
+}
+
 int32_t Table::grow(uint32_t delta, const TableEntry& init) {
   static constexpr uint32_t MAX_TABLE_ENTRIES = 1u << 24;
   uint32_t cur = (uint32_t)_entries.size();
@@ -567,8 +583,8 @@ int32_t Table::grow(uint32_t delta, const TableEntry& init) {
   if (delta > MAX_TABLE_ENTRIES || cur > MAX_TABLE_ENTRIES - delta)
     return -1;
   _entries.resize((size_t)cur + delta, init);
-  _gen++;
-  gGrowEpoch.fetch_add(1, std::memory_order_release);
+  for (Instance* user : _users)
+    user->placeTable(*this);
   return (int32_t)cur;
 }
 
@@ -753,6 +769,7 @@ void Instance::replaceStubs() {
 
 Instance::~Instance() {
   leaveCode();
+  leaveViews();
   if (_heap)
     _heap->instances.erase(std::remove(_heap->instances.begin(), _heap->instances.end(), this), _heap->instances.end());
 }
@@ -1119,6 +1136,7 @@ bool Instance::instantiate(std::shared_ptr<Module> mod, const HostImports& impor
     return fail("null wasm module");
 
   leaveCode();
+  leaveViews();
   _mod = std::move(mod);
   if (!_heap) {
     static thread_local const std::shared_ptr<GcHeap> ofThread = std::make_shared<GcHeap>();
@@ -1136,10 +1154,6 @@ bool Instance::instantiate(std::shared_ptr<Module> mod, const HostImports& impor
   _globals.clear();
   _tags.clear();
   _globalPtrs.clear();
-  _memViews.clear();
-  _tableViews.clear();
-  _memGens.clear();
-  _tableGens.clear();
   _hostFuncs.clear();
   _fastHosts.clear();
   _dataDropped.clear();
@@ -1277,7 +1291,13 @@ bool Instance::instantiate(std::shared_ptr<Module> mod, const HostImports& impor
   }
 
   // Sync context before active element segments expose ownerCtx = &_ctx in imported tables.
+  _memViews.assign(_mems.size(), {});
+  _tableViews.assign(_tables.size(), {});
   syncCtx();
+  for (const auto& m : _mems)
+    m->attach(this);
+  for (const auto& t : _tables)
+    t->attach(this);
 
   // 5. Evaluate element segments and apply active ones.
   _elemDropped.assign(_mod->elems.size(), false);
@@ -1373,24 +1393,6 @@ void Instance::syncCtx() {
   for (size_t i = 0; i < _globals.size(); i++)
     _globalPtrs[i] = _globals[i] ? _globals[i]->storage : nullptr;
 
-  _memViews.resize(_mems.size());
-  _memGens.resize(_mems.size());
-  for (size_t i = 0; i < _mems.size(); i++) {
-    _memViews[i].base = _mems[i] ? _mems[i]->data() : nullptr;
-    _memViews[i].size = _mems[i] ? _mems[i]->byteSize() : 0;
-    _memGens[i] = _mems[i] ? _mems[i]->gen() : 0;
-  }
-
-  _tableViews.resize(_tables.size());
-  _tableGens.resize(_tables.size());
-  for (size_t i = 0; i < _tables.size(); i++) {
-    _tableViews[i].entries = _tables[i] ? _tables[i]->data() : nullptr;
-    _tableViews[i].len = _tables[i] ? _tables[i]->size() : 0;
-    _tableGens[i] = _tables[i] ? _tables[i]->gen() : 0;
-  }
-
-  _ctx.memBase = (!_mems.empty() && _mems[0]) ? _mems[0]->data() : nullptr;
-  _ctx.memSize = (!_mems.empty() && _mems[0]) ? _mems[0]->byteSize() : 0;
   _ctx.globalPtrs = _globalPtrs.empty() ? nullptr : _globalPtrs.data();
   _ctx.tables = _tableViews.empty() ? nullptr : _tableViews.data();
   _ctx.numTables = (uint32_t)_tableViews.size();
@@ -1406,40 +1408,38 @@ void Instance::syncCtx() {
   _ctx.stackLimit = vmGetStackLimit();
   _ctx.fastHosts = _fastHosts.empty() ? nullptr : _fastHosts.data();
   _ctx.exnDepth = 0;
-  _ctx.lastGrowEpoch = gGrowEpoch.load(std::memory_order_acquire);
 }
 
-void Instance::syncFastCtx() {
-  takeCode();
-  _ctx.trap = 0;
-  uint32_t curEpoch = gGrowEpoch.load(std::memory_order_acquire);
-  if (__builtin_expect(curEpoch == _ctx.lastGrowEpoch, 1))
-    return;
-  _ctx.lastGrowEpoch = curEpoch;
-  for (size_t i = 0; i < _mems.size(); i++) {
-    if (_mems[i]) {
-      uint64_t g = _mems[i]->gen();
-      if (__builtin_expect(g != _memGens[i], 0)) {
-        _memGens[i] = g;
-        _memViews[i].base = _mems[i]->data();
-        _memViews[i].size = _mems[i]->byteSize();
-        if (i == 0) {
-          _ctx.memBase = _memViews[0].base;
-          _ctx.memSize = _memViews[0].size;
-        }
-      }
+// Code of other threads may run with a shared memory, which grows but never moves
+void Instance::placeMemory(const Memory& mem, size_t bytes) {
+  const auto place = [&](uint8_t*& base, uint64_t& size) {
+    if (!mem.isShared() || !base)
+      base = const_cast<uint8_t*>(mem.data());
+    __atomic_store_n(&size, (uint64_t)bytes, __ATOMIC_RELEASE);
+  };
+  for (size_t i = 0; i < _mems.size(); i++)
+    if (_mems[i].get() == &mem) {
+      place(_memViews[i].base, _memViews[i].size);
+      if (!i)
+        place(_ctx.memBase, _ctx.memSize);
     }
-  }
-  for (size_t i = 0; i < _tables.size(); i++) {
-    if (_tables[i]) {
-      uint64_t g = _tables[i]->gen();
-      if (__builtin_expect(g != _tableGens[i], 0)) {
-        _tableGens[i] = g;
-        _tableViews[i].entries = _tables[i]->data();
-        _tableViews[i].len = _tables[i]->size();
-      }
+}
+
+void Instance::placeTable(Table& table) {
+  for (size_t i = 0; i < _tables.size(); i++)
+    if (_tables[i].get() == &table) {
+      _tableViews[i].entries = table.data();
+      _tableViews[i].len = table.size();
     }
-  }
+}
+
+void Instance::leaveViews() {
+  for (const auto& m : _mems)
+    m->detach(this);
+  for (const auto& t : _tables)
+    t->detach(this);
+  _ctx.memBase = nullptr;
+  _ctx.memSize = 0;
 }
 
 [[gnu::noinline]] int Instance::invokeEntryWithTrap(EntryFn entry, uint64_t* rawArgs, uint64_t* rawRes, void* fn) {
@@ -1459,7 +1459,8 @@ void Instance::syncFastCtx() {
 }
 
 void Instance::enter(EntryFn entry, void* fn, uint64_t* args, uint64_t* res, TrapExit leave, void* host) {
-  syncFastCtx();
+  takeCode();
+  _ctx.trap = 0;
   TrapFrame frame;
   link(frame, &_ctx, leave, host);
   entry(&_ctx, args, res, fn);
@@ -1471,7 +1472,8 @@ bool Instance::callRaw(uint32_t funcIdx, uint64_t* args, uint64_t* res, std::str
   const EntryFn entry = fn ? entryOf(funcIdx, err) : nullptr;
   if (!entry)
     return false;
-  syncFastCtx();
+  takeCode();
+  _ctx.trap = 0;
   const int trap = invokeEntryWithTrap(entry, args, res, fn);
   if (trap)
     err = trapMessage(trap);
@@ -1542,9 +1544,7 @@ bool Instance::callFuncIndex(uint32_t funcIdx, const std::vector<Val>& args, std
 int64_t Instance::growMemory(uint32_t memIdx, uint64_t delta) {
   if (memIdx >= _mems.size() || !_mems[memIdx])
     return -1;
-  int64_t prev = _mems[memIdx]->grow(delta);
-  syncCtx();
-  return prev;
+  return _mems[memIdx]->grow(delta);
 }
 
 void Instance::memInit(uint32_t dataIdx, uint32_t memIdx, uint64_t dst, uint32_t src, uint32_t len) {
@@ -1588,9 +1588,7 @@ void Instance::tableCopy(uint32_t dstTbl, uint32_t srcTbl, uint32_t dst, uint32_
 int32_t Instance::tableGrow(uint32_t tblIdx, uint64_t initRef, uint32_t delta) {
   if (tblIdx >= _tables.size())
     return -1;
-  int32_t prev = _tables[tblIdx]->grow(delta, tableEntry(_tables[tblIdx]->elemType(), initRef));
-  syncCtx();
-  return prev;
+  return _tables[tblIdx]->grow(delta, tableEntry(_tables[tblIdx]->elemType(), initRef));
 }
 
 void Instance::tableFill(uint32_t tblIdx, uint32_t dst, uint64_t valRef, uint32_t len) {
@@ -1638,7 +1636,7 @@ bool Instance::callHost(uint32_t importIdx, uint32_t nArgs) {
       _retBuf[2 * i + 1] = 0;
     }
   }
-  syncFastCtx();
+  takeCode();
   return true;
 }
 
@@ -1810,14 +1808,7 @@ inline uint64_t doAtomicCmpxchg(uint8_t* ptr, uint64_t expected, uint64_t rep) {
 
 }  // namespace
 
-std::atomic<uint32_t> gGrowEpoch{1};
-
 extern "C" {
-
-void rivr_wasm_sync_fast_ctx(WasmCtx* ctx) {
-  if (ctx && ctx->inst)
-    ctx->inst->syncFastCtx();
-}
 
 void rivr_wasm_trap(WasmCtx* ctx, int32_t code) {
   if (ctx)

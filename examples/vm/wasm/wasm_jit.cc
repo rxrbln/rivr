@@ -2254,15 +2254,16 @@ struct WasmCompiler {
     };
 
     auto loadMemBaseSize = [&](uint32_t memIdx, Inst*& memBase, Inst*& memSz) {
+      const bool vol = mod.memIsShared(memIdx);  // another thread can make it longer at any time
       if (memIdx == 0) {
         memBase = loadField(f, cur, ctx, offsetof(WasmCtx, memBase), kPtrSz, IT_W, false, false,
                             (kIs64 && guardMem0) ? (u8)TC_RO : TC_WASM_CTX);
-        memSz = loadField(f, cur, ctx, offsetof(WasmCtx, memSize), 8, kI64Ty, false, false, TC_WASM_CTX);
+        memSz = loadField(f, cur, ctx, offsetof(WasmCtx, memSize), 8, kI64Ty, false, vol, TC_WASM_CTX);
       } else {
         Inst* mems = loadField(f, cur, ctx, offsetof(WasmCtx, mems), kPtrSz, IT_W, false, false, TC_RO);
         Inst* mvPtr = emit(f, cur, Op::Add, IT_W, mems, cnst(f, cur, (i64)memIdx * (i64)sizeof(MemView)));
         memBase = loadField(f, cur, mvPtr, offsetof(MemView, base), kPtrSz, IT_W, false, false, TC_WASM_CTX);
-        memSz = loadField(f, cur, mvPtr, offsetof(MemView, size), 8, kI64Ty, false, false, TC_WASM_CTX);
+        memSz = loadField(f, cur, mvPtr, offsetof(MemView, size), 8, kI64Ty, false, vol, TC_WASM_CTX);
       }
     };
 

@@ -1559,8 +1559,6 @@ static inline int32_t wasmJsRetToI32(JSRuntime* rt, JSVal ret) {
     JSVal ret = rt->call(fh->fnVal, JS_UNDEF, ca, n);
     int32_t r = wasmJsRetToI32(rt, ret);
     rt->errTop = ef.prev;
-    if (ctx->numMems || ctx->numTables)
-      ctx->inst->syncFastCtx();
     return r;
   }
   rt->errTop = ef.prev;
@@ -1579,8 +1577,6 @@ static inline int32_t wasmJsRetToI32(JSRuntime* rt, JSVal ret) {
     JSVal ret = rt->call(fh->fnVal, JS_UNDEF, ca, n);
     double r = isNum(ret) ? asNum(ret) : rt->toNumberVal(ret);
     rt->errTop = ef.prev;
-    if (ctx->numMems || ctx->numTables)
-      ctx->inst->syncFastCtx();
     return r;
   }
   rt->errTop = ef.prev;
@@ -1596,13 +1592,6 @@ static inline int32_t wasmJsRetToI32(JSRuntime* rt, JSVal ret) {
 }
 static void* jsCompileWasmPureHost(JSRuntime* rt, JSProto* p, uint8_t fastKind);
 static void* jsGetWasmDirectThunk(JSRuntime* rt, uint8_t fastKind);
-
-static inline void wasmMaybeSyncFastCtx(rivr_wasm::WasmCtx* ctx) {
-  if (__builtin_expect((ctx->numMems | ctx->numTables) != 0 &&
-                           rivr_wasm::gGrowEpoch.load(std::memory_order_acquire) != ctx->lastGrowEpoch,
-                       0))
-    ctx->inst->syncFastCtx();
-}
 
 static inline bool wasmCallsDirectly(const JSWasmFastHostCtx* fh, u32 numArgs) {
   const JSProto* p = fh->cl ? fh->cl->proto : nullptr;
@@ -1623,7 +1612,6 @@ static int32_t wasmFastHostI32_1(rivr_wasm::WasmCtx* ctx, void* ud, int32_t a0) 
                                                                                                 v0);
   else
     ret = fh->rt->call(fh->fnVal, JS_UNDEF, &v0, 1);
-  wasmMaybeSyncFastCtx(ctx);
   return wasmJsRetToI32(fh->rt, ret);
 }
 
@@ -1644,7 +1632,6 @@ static int32_t wasmFastHostI32_2(rivr_wasm::WasmCtx* ctx, void* ud, int32_t a0, 
     JSVal ca[2] = {v0, v1};
     ret = fh->rt->call(fh->fnVal, JS_UNDEF, ca, 2);
   }
-  wasmMaybeSyncFastCtx(ctx);
   return wasmJsRetToI32(fh->rt, ret);
 }
 
@@ -1661,7 +1648,6 @@ static double wasmFastHostF64_1(rivr_wasm::WasmCtx* ctx, void* ud, double a0) {
                                                                                                 v0);
   else
     ret = fh->rt->call(fh->fnVal, JS_UNDEF, &v0, 1);
-  wasmMaybeSyncFastCtx(ctx);
   return isNum(ret) ? asNum(ret) : fh->rt->toNumberVal(ret);
 }
 
@@ -1682,7 +1668,6 @@ static double wasmFastHostF64_2(rivr_wasm::WasmCtx* ctx, void* ud, double a0, do
     JSVal ca[2] = {v0, v1};
     ret = fh->rt->call(fh->fnVal, JS_UNDEF, ca, 2);
   }
-  wasmMaybeSyncFastCtx(ctx);
   return isNum(ret) ? asNum(ret) : fh->rt->toNumberVal(ret);
 }
 

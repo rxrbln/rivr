@@ -16,6 +16,7 @@
 #include <mutex>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 struct VmAsyncJit;
@@ -482,6 +483,8 @@ struct Module {
   std::vector<uint8_t> directFuncs;  // Import::isDirect of the imported functions, if there is any
   bool isDirect(uint32_t func) const { return func < directFuncs.size() && directFuncs[func]; }
   bool isFuncType(uint32_t idx) const { return idx < rtts.size() && rtts[idx]->kind == Rtt::Func; }
+  std::vector<uint8_t> memsShared;
+  bool memIsShared(uint32_t idx) const { return idx < memsShared.size() && memsShared[idx]; }
   std::vector<uint8_t> mems64;  // of each memory, the imported ones first: whether its addresses have 64 bits
   bool memIs64(uint32_t idx) const { return idx < mems64.size() && mems64[idx]; }
   uint32_t totalMems() const { return numImportedMems + (uint32_t)memories.size(); }
@@ -616,6 +619,8 @@ bool parseModule(const uint8_t* data, size_t size, Module& out, std::string* err
 bool validateModule(const Module& mod, std::string* err = nullptr);
 bool validate(const uint8_t* data, size_t size, std::string* err = nullptr);
 
+class Instance;
+
 // Runtime linear memory (supports unshared growable, shared fixed-base atomic, and memory64).
 class Memory {
 public:
@@ -652,7 +657,8 @@ public:
   bool is64() const { return _is64; }
   bool isGuarded() const { return _guarded; }
   size_t reservedBytes() const { return _reservedBytes; }
-  uint64_t gen() const { return _gen.load(std::memory_order_acquire); }
+  void attach(Instance* user);  // which has the place and the size from now on, whoever makes the memory longer
+  void detach(Instance* user);
 
   using GrowCallback = std::function<void(uint8_t* newBase, size_t newBytes, bool shared)>;
   void addGrowCallback(GrowCallback cb);
@@ -667,13 +673,13 @@ private:
   uint8_t* _base = nullptr;
   size_t _reservedBytes = 0;
   std::atomic<uint64_t> _pages{0};
-  std::atomic<uint64_t> _gen{0};
   std::atomic<uint64_t> _maxPages{MAX_PAGES};
   bool _hasMax = false;
   bool _shared = false;
   bool _is64 = false;
   bool _guarded = false;
   std::vector<GrowCallback> _callbacks;
+  std::unordered_set<Instance*> _users;  // also those of other threads
   std::unique_ptr<WaitState> _waiters;
 };
 
@@ -736,7 +742,8 @@ public:
   bool hasMax() const { return _hasMax; }
   TableEntry* data() { return _entries.data(); }
   const TableEntry* data() const { return _entries.data(); }
-  uint64_t gen() const { return _gen; }
+  void attach(Instance* user);  // as in Memory
+  void detach(Instance* user) { _users.erase(user); }
 
   int32_t grow(uint32_t delta, const TableEntry& init);
   bool get(uint32_t idx, TableEntry& out) const;
@@ -748,8 +755,8 @@ private:
   ValType _elemType = ValType::FuncRef;
   uint32_t _max = 0xFFFFFFFFu;
   bool _hasMax = false;
-  uint64_t _gen = 0;
   std::vector<TableEntry> _entries;
+  std::unordered_set<Instance*> _users;
 };
 
 struct alignas(16) Global {
@@ -825,7 +832,6 @@ enum TrapCode : int32_t {
 
 const char* trapMessage(int32_t code);
 
-class Instance;
 class GcHeap;
 
 struct FastHost {
@@ -854,14 +860,11 @@ struct alignas(16) WasmCtx {
   void** codeFns = nullptr;             // offset 96: what the stubs call
   uint32_t numMems = 0;                 // offset 104
   uint32_t exnDepth = 0;                // offset 108: try blocks around the code that runs
-  uint32_t lastGrowEpoch = 0;           // offset 112: cached gGrowEpoch from last sync
-  uint32_t lazyIdx = 0;                 // offset 116: the function whose stub runs
+  uint32_t lazyIdx = 0;                 // offset 112: the function whose stub runs
   void** gcFree = nullptr;              // offset 120: GcHeap::freeCells()
   GcHeap* heap = nullptr;               // offset 128
   int32_t rounds = 0;                   // offset 136: of loops until rivr_wasm_poll() is called, when the module is polled
 };
-
-extern std::atomic<uint32_t> gGrowEpoch;
 
 #if UINTPTR_MAX == 0xFFFFFFFFFFFFFFFFULL
 static_assert(offsetof(WasmCtx, memBase) == 0);
@@ -880,8 +883,7 @@ static_assert(offsetof(WasmCtx, fastHosts) == 88);
 static_assert(offsetof(WasmCtx, codeFns) == 96);
 static_assert(offsetof(WasmCtx, numMems) == 104);
 static_assert(offsetof(WasmCtx, exnDepth) == 108);
-static_assert(offsetof(WasmCtx, lastGrowEpoch) == 112);
-static_assert(offsetof(WasmCtx, lazyIdx) == 116);
+static_assert(offsetof(WasmCtx, lazyIdx) == 112);
 static_assert(offsetof(WasmCtx, gcFree) == 120);
 static_assert(offsetof(WasmCtx, heap) == 128);
 static_assert(offsetof(WasmCtx, rounds) == 136);
@@ -1034,7 +1036,8 @@ public:
   int32_t pollHost();
   void markRoots(GcHeap& heap) const;  // what globals, tables, segments, exceptions and the buffers refer to
   void syncCtx();
-  void syncFastCtx();
+  void placeMemory(const Memory& mem, size_t bytes);  // called with the lock of the memory, from any thread
+  void placeTable(Table& table);
 
   const Rtt* funcRtt(uint32_t funcIdx) const { return _mod->rtts[_compiled->funcTypeIds[funcIdx]]; }
   std::shared_ptr<Module> module() const { return _mod; }
@@ -1059,6 +1062,7 @@ private:
   void linkFunctions();
   uint64_t arrayOf(const Rtt* rtt, uint32_t length);
   void leaveCode();
+  void leaveViews();
   void takeCode();
   void placeCode(uint32_t funcIdx);
 
@@ -1077,8 +1081,6 @@ private:
   std::vector<uint64_t*> _globalPtrs;
   std::vector<MemView> _memViews;
   std::vector<TableView> _tableViews;
-  std::vector<uint64_t> _memGens;
-  std::vector<uint64_t> _tableGens;
   std::vector<HostFunc> _hostFuncs;
   std::vector<FastHost> _fastHosts;
   std::vector<FuncCell> _funcCells;
@@ -1128,7 +1130,6 @@ void rivr_wasm_array_copy(WasmCtx* ctx, uint64_t dst, uint32_t dstAt, uint64_t s
 void rivr_wasm_array_fill(WasmCtx* ctx, uint64_t dst, uint32_t at, const void* value, uint32_t n);
 void rivr_wasm_array_init_data(WasmCtx* ctx, uint64_t dst, uint32_t at, uint32_t dataIdx, uint32_t from, uint32_t n);
 void rivr_wasm_array_init_elem(WasmCtx* ctx, uint64_t dst, uint32_t at, uint32_t elemIdx, uint32_t from, uint32_t n);
-void rivr_wasm_sync_fast_ctx(WasmCtx* ctx);
 double rivr_wasm_f64_nearest(double x);
 float rivr_wasm_f32_nearest(float x);
 // Exception handling helpers (Wasm 3.0 try_table / throw / throw_ref)
