@@ -14766,6 +14766,7 @@ struct JSRuntime : JSIntrinsics {
   std::string resolveModulePathTier1(std::string_view reqPath, const std::string& fromDir, bool isImport);
   JSVal loadModuleTier1(std::string_view reqPath, JSObject** outAsyncPromise, bool isImport);
   void setCliArgs(const char* prog, int argc, char** argv, int fileIdx);
+  JSVal callNative(JSClosure* cl, JSVal thisVal, const JSVal* args, u32 argc);
   JSVal call(JSVal callee, JSVal thisVal, const JSVal* args, u32 argc);
   JSVal construct(JSVal ctorVal, const JSVal* args, u32 argc, JSVal newTarget = JS_UNDEF);
   JSVal protoFromNewTarget(JSVal r, JSVal newTarget);
@@ -18393,7 +18394,8 @@ static JSVal natParseInt(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
     if (ad >= 1e-6 && ad < 1e21)
       return fromNum(std::trunc(d));
   }
-  std::string s = rt->toString(a[0]);
+  std::string made;
+  std::string_view s = isTag(a[0], TAG_STR) ? strView(asPtr<JSString>(a[0])) : (made = rt->toString(a[0]));
   size_t i = s.size() - trimWs(s, true, false).size();
   bool neg = false;
   if (i < s.size() && (s[i] == '-' || s[i] == '+'))
@@ -18415,7 +18417,7 @@ static JSVal natParseInt(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
     val = val * radix + d;
   const bool any = i > first;
   if (val >= 9007199254740992.0)  // each step has rounded
-    val = longInteger(s.substr(first, i - first), radix);
+    val = longInteger(std::string(s.substr(first, i - first)), radix);
   return fromNum(any ? (neg ? -val : val) : std::nan(""));
 }
 static JSVal natParseFloat(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
@@ -18518,6 +18520,17 @@ static JSVal natObjectCtor(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   auto pushKey = [&](JSVal kv) {
     rt->arrAppend(asPtr<JSArray>(roots[1]), kv);
   };
+  // The shape of an ordinary object has its names in their order
+  constexpr u32 kOwnWay = OBJ_PROXY | OBJ_HAS_ACC | OBJ_DICT | OBJ_HAS_META | OBJ_CTOR_META | OBJ_ARGS_META | OBJ_ODD;
+  if (JSObject* o = isTag(a[0], TAG_OBJ) ? asPtr<JSObject>(a[0]) : nullptr; o && !(o->flags & kOwnWay) && !rt->shapes[o->shapeId].hasIdxKey) {
+    const std::vector<u32>& names = rt->shapes[o->shapeId].propOrder;
+    rt->arrEnsure(out, (u32)names.size());
+    for (u32 pid : names)
+      if (!rt->propIsSym[pid])
+        pushKey(fromPtr(TAG_STR, rt->propStrs[pid]));
+    rt->gcTop = gf.prev;
+    return outV;
+  }
   auto pushObjKeys = [&](JSObject* o, bool ofFunc = false, bool ofArr = false) {
     if (o->flags & OBJ_PROXY) {
       roots[2] = rt->proxyOwnKeys(o);
@@ -19236,6 +19249,28 @@ static void argsFromArrayLike(JSRuntime* rt, JSVal list, std::vector<JSVal>& out
     out[i] = arr ? rt->arrRead(arr, i) : rt->getElem(list, fromNum((double)i));
   rt->gcTop = gf.prev;
 }
+static JSVal js_call_val(JSRuntime* rt, JSVal callee, JSVal thisVal, uintptr_t argc, JSVal* args, CallIC* ic);
+// Calls with copies of two lists of arguments, which the callee may change
+static JSVal callWithCopy(JSRuntime* rt, JSVal callee, JSVal thisVal, const JSVal* head, u32 nHead, const JSVal* tail = nullptr, u32 nTail = 0) {
+  constexpr u32 kFew = 16;  // on the stack
+  JSVal few[kFew];
+  const u64 n = (u64)nHead + nTail;
+  OnFrame<std::vector<JSVal>> many(n > kFew ? rt : nullptr);
+  JSVal* args = few;
+  if (n > kFew) {
+    many.resize(n);
+    args = many.data();
+  }
+  std::copy_n(head, nHead, args);
+  std::copy_n(tail, nTail, args + nHead);
+  JSVal roots[2] = {callee, thisVal};
+  GcFrame gf{rt->gcTop, roots, 2};
+  GcFrame gfArgs{&gf, args, n};
+  rt->gcTop = &gfArgs;
+  const JSVal r = js_call_val(rt, callee, thisVal, n, args, nullptr);
+  rt->gcTop = gf.prev;
+  return r;
+}
 static JSVal natFnApply(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   if (!isTag(th, TAG_FUNC) && !rt->isFnProto(th) &&
       !(isTag(th, TAG_OBJ) && (asPtr<JSObject>(th)->flags & OBJ_PROXY)))
@@ -19245,12 +19280,12 @@ static JSVal natFnApply(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
     return rt->call(th, thisArg, nullptr, 0);
   if (isTag(a[1], TAG_ARR))
     if (JSArray* arr = asPtr<JSArray>(a[1]); !(arr->flags & (ARR_BIG_SPARSE | ARR_SPARSE | ARR_I32)) && arr->len <= 65536u)
-      return rt->call(th, thisArg, arr->data, arr->len);
+      return callWithCopy(rt, th, thisArg, arr->data, arr->len);
   OnFrame<std::vector<JSVal>> args(rt);
   argsFromArrayLike(rt, a[1], args);
   GcFrame gf{rt->gcTop, args.data(), args.size()};
   rt->gcTop = &gf;
-  JSVal r = rt->call(th, thisArg, args.data(), (u32)args.size());
+  JSVal r = js_call_val(rt, th, thisArg, args.size(), args.data(), nullptr);
   rt->gcTop = gf.prev;
   return r;
 }
@@ -19267,25 +19302,9 @@ static JSVal natCallWrapped(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) { re
   return roots[1];
 }
 static JSVal natBoundFn(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
-  JSClosure* cl = rt->curNativeCl;
-  JSVal target = cl->upvals[0]->val;
-  JSVal boundThis = cl->upvals[1]->val;
-  JSArray* pre = asPtr<JSArray>(cl->upvals[2]->val);
-  std::vector<JSVal> all;
-  all.reserve(pre->len + n);
-  for (u32 i = 0; i < pre->len; i++)
-    all.push_back(pre->data[i]);
-  for (u32 i = 0; i < n; i++)
-    all.push_back(a[i]);
-  JSVal roots[2] = {target, boundThis};
-  GcFrame gf{rt->gcTop, roots, 2};
-  rt->gcTop = &gf;
-  GcFrame gfAll{rt->gcTop, all.data(), all.size()};
-  if (!all.empty())
-    rt->gcTop = &gfAll;
-  JSVal r = rt->call(roots[0], roots[1], all.empty() ? nullptr : all.data(), (u32)all.size());
-  rt->gcTop = gf.prev;
-  return r;
+  const JSClosure* cl = rt->curNativeCl;
+  const JSArray* pre = asPtr<JSArray>(cl->upvals[2]->val);
+  return callWithCopy(rt, cl->upvals[0]->val, cl->upvals[1]->val, pre->data, pre->len, a, n);
 }
 [[gnu::noinline, gnu::cold]] static JSVal natFnBind(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   if (!JSRuntime::isCallableTarget(th) && !rt->isFnProto(th))
@@ -38260,6 +38279,28 @@ static JSVal js_get_new_target(JSRuntime* rt, JSClosure* cl) {
   rt->pendingNewTargetCl = nullptr;
   return nt;
 }
+// Calls a built-in function of the realm that runs
+[[gnu::always_inline]] inline JSVal JSRuntime::callNative(JSClosure* cl, JSVal thisVal, const JSVal* args, u32 argc) {
+  const InCompiled in(this);
+  ++callDepth;
+  JSClosure* prev = curNativeCl;
+  JSVal natRoots[3] = {fromPtr(TAG_FUNC, cl), thisVal, prev ? fromPtr(TAG_FUNC, prev) : JS_UNDEF};
+  GcFrame gfNat{gcTop, natRoots, 3};
+  gcTop = &gfNat;
+  const JSVal* vbase = vstack.data();
+  bool argsInVstack = args && args >= vbase && args < vbase + vstack.size();
+  GcFrame gfArgs{gcTop, const_cast<JSVal*>(args), (!argsInVstack && args) ? argc : 0};
+  if (!argsInVstack && args && argc)
+    gcTop = &gfArgs;
+  if (cl->nupvals)
+    curNativeCl = cl;
+  JSVal r = cl->native(this, thisVal, args, argc);
+  if (cl->nupvals)
+    curNativeCl = prev;
+  gcTop = gfNat.prev;
+  --callDepth;
+  return r;
+}
 static JSVal js_call_val(JSRuntime* rt, JSVal callee, JSVal thisVal, uintptr_t argc, JSVal* args, CallIC* ic) {
   for (uintptr_t i = 0; i < argc; i++) {
     if (__builtin_expect(isTag(args[i], TAG_FUNC) && (asPtr<JSClosure>(args[i])->flags & CL_STACK_HO), 0)) {
@@ -38309,6 +38350,10 @@ static JSVal js_call_val(JSRuntime* rt, JSVal callee, JSVal thisVal, uintptr_t a
         return out;
     }
 #endif
+    if (!p && ic && ic->count && ic->targets[0] == callee && !(ic->icFlags & 2u) && cl->native && !(cl->flags & CL_NEW_ONLY) && !rt->needsRealm(cl)) {
+      rt->checkStack();
+      return rt->callNative(cl, thisVal, args, (u32)argc);
+    }
   }
 slow:
   rt->checkCallee(callee, false, ic);
@@ -38323,7 +38368,7 @@ static JSVal js_call_val_scope(JSRuntime* rt, JSVal callee, JSVal thisVal, uintp
 static JSVal js_call_apply_args(JSRuntime* rt, JSVal callee, JSVal tv, JSVal thisArg, JSClosure* curCl,
                                 const JSVal* origArgs, uint64_t origArgc) {
   if (__builtin_expect(callee == rt->fnFnApply && isTag(tv, TAG_FUNC), 1))
-    return rt->call(tv, thisArg, origArgs, (u32)origArgc);
+    return callWithCopy(rt, tv, thisArg, origArgs, (u32)origArgc);
   JSVal roots[4] = {callee, tv, thisArg, JS_UNDEF};
   GcFrame gf{rt->gcTop, roots, 4};
   rt->gcTop = &gf;
@@ -38439,7 +38484,7 @@ static JSVal js_call_super_spread(JSRuntime* rt, JSClosure* cl, JSVal thisVal, J
   rt->gcTop = &gf;
   JSArray* a = isTag(argArr, TAG_ARR) ? asPtr<JSArray>(argArr) : nullptr;
   if (a && (a->flags & (ARR_BIG_SPARSE | ARR_SPARSE | ARR_I32))) {
-    std::vector<JSVal> tmp(a->len);
+    OnFrame<std::vector<JSVal>> tmp(rt, a->len);
     for (u32 i = 0; i < a->len; i++)
       tmp[i] = rt->arrGetAt(a, i);
     GcFrame gfTmp{rt->gcTop, tmp.data(), tmp.size()};
@@ -38462,7 +38507,7 @@ static JSVal js_call_spread(JSRuntime* rt, uintptr_t mode, JSVal callee, JSVal t
   rt->gcTop = &gf;
   JSArray* a = asPtr<JSArray>(argArr);
   if (a->flags & (ARR_BIG_SPARSE | ARR_SPARSE | ARR_I32)) {
-    std::vector<JSVal> tmp(a->len);
+    OnFrame<std::vector<JSVal>> tmp(rt, a->len);
     for (u32 i = 0; i < a->len; i++)
       tmp[i] = rt->arrGetAt(a, i);
     GcFrame gfTmp{rt->gcTop, tmp.data(), tmp.size()};
@@ -38473,7 +38518,7 @@ static JSVal js_call_spread(JSRuntime* rt, uintptr_t mode, JSVal callee, JSVal t
     rt->gcTop = gf.prev;
     return r;
   }
-  JSVal r = (mode == 2) ? rt->construct(callee, a->data, a->len) : rt->call(callee, thisVal, a->data, a->len);
+  JSVal r = (mode == 2) ? rt->construct(callee, a->data, a->len) : callWithCopy(rt, callee, thisVal, a->data, a->len);
   rt->gcTop = gf.prev;
   return r;
 }
@@ -51792,25 +51837,7 @@ JSVal JSRuntime::call(JSVal callee, JSVal thisVal, const JSVal* args, u32 argc) 
       ScopeSwitch in(this, cl);
       return call(callee, thisVal, args, argc);
     }
-    const InCompiled in(this);
-    ++callDepth;
-    JSClosure* prev = curNativeCl;
-    JSVal natRoots[3] = {callee, thisVal, prev ? fromPtr(TAG_FUNC, prev) : JS_UNDEF};
-    GcFrame gfNat{gcTop, natRoots, 3};
-    gcTop = &gfNat;
-    const JSVal* vbase = vstack.data();
-    bool argsInVstack = args && args >= vbase && args < vbase + vstack.size();
-    GcFrame gfArgs{gcTop, const_cast<JSVal*>(args), (!argsInVstack && args) ? argc : 0};
-    if (!argsInVstack && args && argc)
-      gcTop = &gfArgs;
-    if (cl->nupvals)
-      curNativeCl = cl;
-    JSVal r = cl->native(this, thisVal, args, argc);
-    if (cl->nupvals)
-      curNativeCl = prev;
-    gcTop = gfNat.prev;
-    --callDepth;
-    return r;
+    return callNative(cl, thisVal, args, argc);
   }
   return runFunc(cl, thisVal, args, argc);
 }
@@ -89967,6 +89994,43 @@ false true true
 if (all !== want) bad = all.split("\n").filter((x, i) => x !== want.split("\n")[i]).slice(0, 5).join(" | ") || "less";
 }
 )JS";
+// Calls with copies of a list of arguments. The results are those of node
+static const char* kApplyScript = R"JS(
+var bad;
+{
+const out = [], log = (...a) => out.push(a.map(x => typeof x === "string" ? x : JSON.stringify(x) ?? String(x)).join(" "));
+const arr = [1, 2, 3]; function g(a) { arr.length = 0; for (let i = 0; i < 40; i++) arr.push("new" + i); return [a, arguments[1], arguments.length, [].slice.call(arguments, 1)]; }
+function h(a, ...r) { arr.length = 0; for (let i = 0; i < 40; i++) arr.push("x" + i); return [a, r]; }
+function s(a, b) { "use strict"; a = 9; arguments[1] = 8; return [a, b, arguments[0], arr]; } function m(a, b) { a = 9; arguments[1] = 8; return [a, b, arguments[0], arr]; }
+const set = (...v) => { arr.length = 0; arr.push(...v); };
+for (let k = 0; k < 2000; k++) for (const f of [g, h, s, m]) { set(1, 2, 3); const r = f.apply(null, arr); set(1, 2, 3); const q = f(...arr); set(1, 2, 3); const b = f.bind(null, ...arr)(4); if (k === 0 || k === 1999) log(r, q, b); }
+function cnt() { return arguments.length; } const long = Array.from({ length: 1000 }, (_, i) => i); log(cnt.apply(null, long), cnt(...long), cnt.bind(null, ...long)(1, 2), Math.max.apply(null, long), Math.max(...long));
+function fwd() { return cnt.apply(this, arguments); } for (let i = 0; i < 3000; i++) fwd(i, 2); log(fwd(1, 2, 3), fwd.apply(null, long));
+class A { m(...a) { return [this.v, ...a]; } } const o = new A; o.v = 5; log(o.m.apply(o, [1, , 3]), o.m.call(o, 1), o.m.bind(o)(...[1, 2]), o.m(...new Set([1, 2])), o.m.apply(o, { length: 2, 0: "a" }));
+function thr(a) { if (a > 5) throw new Error("t" + a); return a; } let n = 0; const bt = thr.bind(null); for (let i = 0; i < 3000; i++) try { bt(i % 10); thr.apply(null, [i % 10]); thr(...[i % 10]); } catch (e) { n++; } log(n);
+const str = function () { "use strict"; return typeof this; }, slo = function () { return typeof this; }; log(str.apply(1), slo.apply(1), str.bind("a")(), slo.bind("a")(), slo.apply(null) , [parseInt("12px"), parseInt(" -0x1F"), parseInt("z", 36), parseInt("9".repeat(30)), parseInt("  "), parseInt("1".repeat(20) + "é"), parseInt({ toString: () => "77" }), parseInt("a" + 1, 16)]);
+for (const f of [() => cnt.apply(null, 1), () => cnt.apply.call(1, null, []), () => A.apply(null, []), () => cnt.apply(null, { length: 3 })]) try { log(f()); } catch (e) { log(e.name); }
+bad = "";
+const all = out.join("\n"), want = `[1,2,3,[2,3]] [1,2,3,[2,3]] [1,2,4,[2,3,4]]
+[1,[2,3]] [1,[2,3]] [1,[2,3,4]]
+[9,2,1,[1,2,3]] [9,2,1,[1,2,3]] [9,2,1,[1,2,3]]
+[9,8,9,[1,2,3]] [9,8,9,[1,2,3]] [9,8,9,[1,2,3]]
+[1,2,3,[2,3]] [1,2,3,[2,3]] [1,2,4,[2,3,4]]
+[1,[2,3]] [1,[2,3]] [1,[2,3,4]]
+[9,2,1,[1,2,3]] [9,2,1,[1,2,3]] [9,2,1,[1,2,3]]
+[9,8,9,[1,2,3]] [9,8,9,[1,2,3]] [9,8,9,[1,2,3]]
+1000 1000 1002 999 999
+3 1000
+[5,1,null,3] [5,1] [5,1,2] [5,1,2] [5,"a",null]
+1200
+number object string object object [12,-31,35,1e+30,null,11111111111111110000,77,161]
+TypeError
+TypeError
+TypeError
+3`;
+if (all !== want) bad = all.split("\n").filter((x, i) => x !== want.split("\n")[i]).slice(0, 5).join(" | ") || "less";
+}
+)JS";
 [[gnu::noinline, gnu::cold]] static bool runScriptRegressions(const char* what, std::initializer_list<const char*> srcs, bool verifyIr,
                                                               void (*setup)(JSRuntime&) = nullptr, int step = 1, bool ownGlobal = false) {
   bool ok = true;
@@ -101276,6 +101340,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
     ok &= runScriptRegressions("names of built-in objects", {kNativeNamesScript}, verifyIr);
     ok &= runScriptRegressions("lastIndex", {kLastIndexScript}, verifyIr);
     ok &= runScriptRegressions("promises together", {kJoinScript}, verifyIr);
+    ok &= runScriptRegressions("arguments from lists", {kApplyScript}, verifyIr);
     ok &= runScriptRegressions("items of collections", {kCollScript}, verifyIr);
     ok &= runScriptRegressions("own properties by key", {kOwnScript}, verifyIr);
     ok &= runScriptRegressions("symbols as weak keys", {kWeakScript}, verifyIr);
