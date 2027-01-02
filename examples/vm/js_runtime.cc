@@ -875,7 +875,7 @@ void JSRuntime::invalidateAllJit(const char*) {
   tier3TokensAt = 0.0;
   icRecompileTokensAt = 0.0;
   hasNoDeadlineJit = false;
-  std::fill(propConstFolded.begin(), propConstFolded.end(), 0);
+  std::fill(propFolded.begin(), propFolded.end(), 0);
   std::fill(std::begin(protoPropBucketCnt), std::end(protoPropBucketCnt), (u16)0);
   protoPropDeps.clear();
   allProtoDeps.clear();
@@ -7389,7 +7389,8 @@ JSVal JSRuntime::getProp(JSVal objVal, u32 pid, PropIC* ic) {
 }
 
 bool JSRuntime::setObjPropBool(JSObject* o, u32 pid, JSVal val, PropIC* ic, JSVal receiver, bool wideShape, bool skipMega) {
-  if (__builtin_expect(!(o->flags & (OBJ_SLOW_SET & ~OBJ_HAS_ACC)) && (!receiver || receiver == fromPtr(TAG_OBJ, o)), 1)) {
+  const bool isFreeWrite = (o->flags & OBJ_SLOW_SET) == OBJ_CONST_FOLDED && !isPropConstFolded(pid) && shapes[o->shapeId].propSlot.find(pid) != SmallU32Map::EMPTY;
+  if (__builtin_expect((!(o->flags & (OBJ_SLOW_SET & ~OBJ_HAS_ACC)) || isFreeWrite) && (!receiver || receiver == fromPtr(TAG_OBJ, o)), 1)) {
     bool accPid = hasAnyAccessor(pid);
     bool objHasAcc = (o->flags & OBJ_HAS_ACC) != 0;
     if (!objHasAcc || !accPid) {

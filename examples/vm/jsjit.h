@@ -2830,7 +2830,8 @@ struct JSRuntime : JSIntrinsics {
   u32 compileScope = 0;                // for the code that is being compiled
   std::vector<uint8_t> globalLexical;  // 1 for let, const and class, which are not properties of globalThis
   std::vector<uint8_t> propMutInFn;
-  std::vector<uint8_t> propConstFolded;
+  // By name: OBJ_CONST_FOLDED if code relies on the value that some object has there. Compiled writes load it, so it stays in place
+  std::deque<u32> propFolded;
   JSProto* curWatchProto = nullptr;
   std::unordered_map<u32, std::vector<JSProto*>> protoPropDeps;
   std::vector<JSProto*> allProtoDeps;
@@ -2865,16 +2866,21 @@ struct JSRuntime : JSIntrinsics {
       propMutInFn.resize(pid + 1, 0);
     propMutInFn[pid] = 1;
   }
+  inline u32* propFoldedAddr(u32 pid) {
+    if (pid >= propFolded.size())
+      propFolded.resize(pid + 1, 0);
+    return &propFolded[pid];
+  }
   inline void notePropConstFolded(u32 pid) {
-    if (pid >= propConstFolded.size())
-      propConstFolded.resize(pid + 1, 0);
-    propConstFolded[pid] = 1;
+    *propFoldedAddr(pid) = OBJ_CONST_FOLDED;
   }
   inline void watchConstObjProp(JSObject* o, u32 pid) {
     if (!o)
       return;
     setObjSlowFlags(o, OBJ_CONST_FOLDED);
     notePropConstFolded(pid);
+    if (shapes[o->shapeId].hoistedWatched)
+      shapeGuardEpoch++;
     if (JSProto* p = curWatchProto) {
       auto& vec = constObjDeps[o];
       for (const auto& e : vec)
@@ -2883,8 +2889,13 @@ struct JSRuntime : JSIntrinsics {
       vec.push_back({pid, p});
     }
   }
+  // Whether a write of an own property must go the whole way. Code relies on some values of OBJ_CONST_FOLDED, the others are free
+  inline bool isSlowWrite(const JSObject* o, u32 pid) const {
+    const u32 fl = o->flags & OBJ_SLOW_SET;
+    return __builtin_expect(fl != 0, 0) && (fl != OBJ_CONST_FOLDED || isPropConstFolded(pid));
+  }
   inline bool isPropConstFolded(u32 pid) const {
-    return pid < propConstFolded.size() && propConstFolded[pid] != 0;
+    return pid < propFolded.size() && propFolded[pid] != 0;
   }
   [[gnu::noinline, gnu::cold]] void noteConstObjMut(JSObject* o, u32 pid = UINT32_MAX);
   inline void noteGlobalFolded(u32 gid) {
@@ -15429,7 +15440,7 @@ JSVal JSRuntime::execBytecode(JSClosure* cl, JSVal thisVal, const JSVal* argv, u
       if (__builtin_expect(isTag(o, TAG_OBJ) && !ic.mega && ic.count > 0, 1)) {
         JSObject* obj = asPtr<JSObject>(o);
         const PropICEntry& e = ic.entries[0];
-        if (__builtin_expect(e.kind == PK_OWN && obj->shapeId == e.shapeId && !(obj->flags & OBJ_SLOW_SET), 1)) {
+        if (__builtin_expect(e.kind == PK_OWN && obj->shapeId == e.shapeId && !isSlowWrite(obj, ic.propId), 1)) {
           u32 sl = e.slot;
           const Shape& esh = shapes[e.shapeId];
           if (__builtin_expect(sl >= MAX_NUM_TRACK_SLOTS ||
@@ -16568,6 +16579,19 @@ struct JitLower {
   Inst* ownArrFlags(IRFunc* f, Block* b, Inst* fl, u32 mask) { return binC(f, b, Op::Eq, binC(f, b, Op::And, fl, (i64)(mask | ARR_CUSTOM_PROTO | ARR_REALM_MASK)), (i64)rt.realmBits()); }
   static Inst* dictEntry(IRFunc* f, Block*& b, Inst* obj, const PropIC* ic, u32 pid, Block* bMiss);
   static inline Inst* flagMaskZero(IRFunc* f, Block* b, Inst* fl, i64 mask) { return binC(f, b, Op::Eq, binC(f, b, Op::And, fl, mask), 0); }
+  // JSRuntime::isSlowWrite() of an object with these flags is false for all of the names
+  Inst* areFreeWrites(IRFunc* f, Block* b, Inst* fl, const std::vector<u32>& pids) {
+    Inst* mask = nullptr;
+    for (size_t i = 0; i < pids.size(); i++) {
+      if (std::find(pids.begin(), pids.begin() + (ptrdiff_t)i, pids[i]) != pids.begin() + (ptrdiff_t)i)
+        continue;
+      Inst* m = ld(f, b, kW(f, b, (i64)(uintptr_t)rt.propFoldedAddr(pids[i])), IT_W, 4, false, TC_EPOCH);
+      mask = mask ? binW(f, b, Op::Or, mask, m) : m;
+    }
+    if (!mask)
+      return flagMaskZero(f, b, fl, OBJ_SLOW_SET);
+    return binC(f, b, Op::Eq, binW(f, b, Op::And, fl, binC(f, b, Op::Or, mask, OBJ_SLOW_SET & ~OBJ_CONST_FOLDED)), 0);
+  }
   [[gnu::noinline]] static Inst* emitTaAddr(IRFunc* f, Block* b, Inst* dp, Inst* idx, u32 k);
   [[gnu::noinline]] static Inst* emitTaLoad(IRFunc* f, Block* b, u32 k, Inst* addr, bool rawInt);
   [[gnu::noinline]] static void emitTaStore(IRFunc* f, Block* b, u32 k, Inst* addr, Inst* val);
@@ -16883,6 +16907,7 @@ struct JitLower {
     bool polyProp = false;
     bool usesArr = false;
     u32 mutThisSid = 0;
+    std::vector<u32> mutThisPids;
     SimpleCtorInfo retCtor;
     bool thisEscapes = false;
     bool sloppyThis = false;       // reads this, and is no strict code

@@ -5468,6 +5468,77 @@ for (let round = 0; round < 3; round++) {
                                             R"JS({ const src = "function G(x) { this.v = x; } function P() { } P.make = function () { return 'P' + this.n; }; G.n = 1; const use = () => G.make ? G.make() : 'none', one = x => new G(x) instanceof G; for (let i = 0; i < 3000; i++) { use(); one(i); } const a = use(); Object.setPrototypeOf(G, P); const b = use(); let c; for (let i = 0; i < 3000; i++) c = use(); P.make = () => 'P2'; return [a, b, c, use(), one(1)].join()"; T("by name", new Function(src)(), "none,P1,P1,P2,true"); }
 )JS";
 
+// Writes of objects of which compiled code knows other values, and of the names that it knows later
+static const char* const kKnownValueScript = R"JS(
+var bad = []; const T = (n, got, want) => { if (String(got) !== String(want)) bad.push(n + ": " + got + " for " + want); };
+// objects of which code knows some values, here the functions and `c`, and writes others
+const mk = () => ({ c: 7, k: 0, a: 1, b: 2, one() { return 1; }, inc() { return ++this.k; }, set(v) { this.k = v; }, move(d) { this.a = this.a + d; this.b = this.b - d; return this.a * this.b; } });
+const M = mk(), P = mk(), Q = mk(), R = mk(), S = mk(), list = [mk(), mk(), mk()];
+function hot(n) { let s = 0; for (let i = 0; i < n; i++) s += M.one() + M.c + M.inc(); return s; }
+const sum = (from, n) => { let s = 0; for (let i = 1; i <= n; i++) s += 8 + from + i; return s; };
+for (let i = 0; i < 6; i++) T("counter " + i, hot(3000), sum(i * 3000, 3000));
+// now a loop that takes the written name as a value that stays, and then writes of every kind
+const read = { M: n => { let s = 0; for (let i = 0; i < n; i++) s += M.k; return s; }, P: n => { let s = 0; for (let i = 0; i < n; i++) s += P.k + P.a; return s; }, Q: n => { let s = 0; for (let i = 0; i < n; i++) s += Q.a + Q.b; return s; }, R: n => { let s = 0; for (let i = 0; i < n; i++) s += R.k + R.c; return s; }, S: n => { let s = 0; for (let i = 0; i < n; i++) s += S.k; return s; } };
+const k0 = M.k; for (let i = 0; i < 20; i++) T("known k " + i, read.M(1000), k0 * 1000);
+hot(1); T("k after a write", read.M(1000), (k0 + 1) * 1000); hot(2500); T("k after writes", read.M(1000), (k0 + 2501) * 1000);
+function put(o, v) { o.k = v; } function both(o, d) { const x = o.a + d, y = o.b - d; o.a = x; o.b = y; return x * y; }
+function useP(n) { let s = 0; for (let i = 0; i < n; i++) { s += P.one() + P.c; put(P, i); } return s; }
+T("put", [useP(4000), P.k], [32000, 3999]); for (let i = 0; i < 20; i++) T("known P.k", read.P(1000), 4000000); put(P, 5); T("put after", read.P(1000), 6000);
+function useQ(n) { let s = 0; for (let i = 0; i < n; i++) { s += Q.one(); both(Q, 1); Q.move(1); } return s; }
+useQ(4000); T("both", [Q.a, Q.b], [8001, -7998]); for (let i = 0; i < 20; i++) T("known Q", read.Q(1000), 3000); both(Q, 4); Q.b = 1; T("both after", read.Q(1000), 8006000); Q.move(6); T("move after", read.Q(1000), 8006000); Q.b = 0; T("b after", read.Q(1000), 8011000);
+function run(o, n) { for (let i = 0; i < n; i++) { o.k = o.k + 1; o.a = o.a + o.k; } return o.a; }
+for (let i = 0; i < 20; i++) { R.one(); T("R.c", read.R(1000), (R.k + 7) * 1000); } run(R, 3000); T("loop", [R.k, R.a], [3000, 4501501]); T("loop after", read.R(1000), 3007000); run(R, 1); T("loop after 1", read.R(1000), 3008000);
+// the value becomes one that stays while a loop that writes it is at work
+function during(n) { let s = 0; for (let i = 0; i < n; i++) { S.set(i); if (i === n - 50) for (let j = 0; j < 40; j++) s += read.S(500); } return s + S.k; }
+for (let i = 0; i < 4; i++) T("during " + i, during(4000), 3950 * 500 * 40 + 3999);
+const A = list[0], B = list[1]; let t = 0; for (let i = 0; i < 3000; i++) t += A.one() + B.one() + A.c; T("t", t, 27000);
+function all(n) { for (let r = 0; r < n; r++) for (let i = 0; i < list.length; i++) { const o = list[i]; o.a = o.a + 1; o.b = o.b + o.a; } }
+all(1000); const ra = n => { let s = 0; for (let i = 0; i < n; i++) s += A.a; return s; }; for (let i = 0; i < 20; i++) T("known A.a", ra(1000), 1001000); all(2); T("A.a after", ra(1000), 1003000);
+Object.freeze(M); M.k = 1; T("frozen", M.k, k0 + 2501); Object.defineProperty(P, "k", { set(v) { this.a = v; }, get() { return 3; } }); put(P, 9); T("accessor", [P.k, P.a], [3, 9]);
+delete R.k; put(R, 4); T("again", [R.k, Object.keys(R).pop()], [4, "k"]);
+// names that no function has written yet are taken as values that stay; the functions that write them come later
+const kinds = { one: "for (let i = 0; i < n; i++) o.NAME = v", param: "for (let i = 0; i < n; i++) w1(o, v)", two: "for (let i = 0; i < n; i++) w2(o, v)", method: "for (let i = 0; i < n; i++) { this.NAME = v; }", list: "const l = [o, o, o]; for (let j = 0; j < n; j++) for (let i = 0; i < l.length; i++) { const e = l[i]; e.NAME = e.NAME * 0 + v; }", row: "let a = 1, b = 2; for (let i = 0; i < n; i++) { const x = o.p0 + a, y = o.p1 - b; o.NAME = x * 0 + y * 0 + v; o.p0 = y; o.p1 = x; a = 1 - a; b = 2 - b; }" };
+for (const [kind, body] of Object.entries(kinds)) {
+  const name = "late_" + kind, mk = () => ({ p0: 1, p1: 2, [name]: 5, ["z_" + name]: 1 }), v = globalThis["V" + kind] = mk(), w = globalThis["U" + kind] = mk();
+  const rd = new Function("n", `let s = 0; for (let i = 0; i < n; i++) s += V${kind}.${name} + V${kind}.z_${name}; return s;`), ru = new Function("n", `let s = 0; for (let i = 0; i < n; i++) s += U${kind}.z_${name}; return s;`);
+  for (let i = 0; i < 20; i++) { T(kind, rd(1000), 6000); T(kind, ru(1000), 1000); }
+  w["z_" + name] = 2; T(kind, ru(1000), 2000);
+  const wr = new Function("o", "v", "n", `const w1 = (o, v) => { o.NAME = v; }, w2 = (o, v) => { const t = o.p0; o.NAME = v; o.p1 = t; o.p0 = t; }; ${body}`.replaceAll("NAME", name));
+  for (let i = 0; i < 20; i++) wr.call(w, w, i, 1000); T(kind + " other", w[name], 19); T(kind + " before", rd(1000), 6000);
+  wr.call(v, v, 9, 1); T(kind + " after", rd(1000), 10000); wr.call(v, v, 11, 2000); T(kind + " after all", rd(1000), 12000);
+}
+)JS";
+[[gnu::noinline, gnu::cold]] static bool runKnownValueRegressions() {
+  JSRuntime rt(false);
+  bool ok = evalRegression(rt, kKnownValueScript, false);
+  if (const std::string bad = rt.toString(*rt.globalSlotAddr(rt.internGlobal("bad"))); !bad.empty()) {
+    fprintf(stderr, "FAIL writes beside known values: %s\n", bad.c_str());
+    ok = false;
+  }
+  return ok;
+}
+// bump() meets its object only when a value of it is known
+[[gnu::noinline, gnu::cold]] static bool runKnownValueCacheRegressions() {
+  JSRuntime rt(false);
+  bool ok = evalRegression(rt, R"JS(
+globalThis.K = { k: 0, c: 5 }; var sum = 0; const rk = new Function("n", "let s = 0; for (let i = 0; i < n; i++) s += K.c; return s;");
+for (let i = 0; i < 40; i++) sum += rk(2000);
+)JS", false);
+  const JSVal known = *rt.globalSlotAddr(rt.internGlobal("K"));
+  if (!isTag(known, TAG_OBJ) || !(asPtr<JSObject>(known)->flags & OBJ_CONST_FOLDED)) {
+    fprintf(stderr, "FAIL no value of the object is known\n");
+    ok = false;
+  }
+  ok &= evalRegression(rt, "function bump(o, n) { for (let i = 0; i < n; i++) o.k = i; } bump(K, 3000);", false);
+  for (const auto& p : rt.protos)
+    for (const PropIC& ic : p->propICs)
+      if (p->name == "bump" && ic.propId == rt.internProp("k") && !ic.count) {
+        fprintf(stderr, "FAIL a write beside a known value has no cache\n");
+        ok = false;
+      }
+  return ok;
+}
+
 // The first text that is not ASCII comes after the code was compiled
 static const char* const kLateWideTextScript = R"JS(
 var bad = [];
@@ -16004,6 +16075,9 @@ static bool runHostFrameRegressions(bool verifyIr) {
     ok &= runScriptRegressions("classes evaluated again", {kClassAgainScript}, verifyIr);
     ok &= runScriptRegressions("exchanged prototypes", {kProtoSwapScript}, verifyIr);
     ok &= runScriptRegressions("late wide text", {kLateWideTextScript}, verifyIr);
+    ok &= runScriptRegressions("writes beside known values", {kKnownValueScript}, verifyIr);
+    ok &= runKnownValueRegressions();
+    ok &= runKnownValueCacheRegressions();
     ok &= runGenJobRegressions();
     ok &= runScriptRegressions("loops that leave their code", {kLoopExitScript}, verifyIr);
     ok &= runLoopExitRegressions();
