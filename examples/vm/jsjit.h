@@ -784,6 +784,13 @@ inline size_t wsHead(std::string_view s) {
                                                                                                                    : 0;
 }
 inline std::string_view trimWs(std::string_view s, bool head = true, bool tail = true) {
+  const auto space = [](char c) { return c == ' ' || (c >= '\t' && c <= '\r'); };
+  while (head && !s.empty() && space(s.front()))
+    s.remove_prefix(1);
+  while (tail && !s.empty() && space(s.back()))
+    s.remove_suffix(1);
+  if (s.empty() || ((u8)s.front() < 0x80 && (u8)s.back() < 0x80))
+    return s;
   while (size_t n = head ? wsHead(s) : 0)
     s.remove_prefix(n);
   while (tail && !s.empty()) {
@@ -1743,6 +1750,24 @@ inline bool jsStrEqual(const JSString* sa, const JSString* sb) {
   if (__builtin_expect(sb->flags & STR_ROPE, 0))
     jsStrFlattenMalloc(const_cast<JSString*>(sb));
   return memcmp(sa->data, sb->data, sa->len) == 0;
+}
+// Below, equal to or above 0, by the units of UTF-16. Short texts lie in the string itself, with zeros behind them
+inline int jsStrOrder(const JSString* a, const JSString* b) {
+  if (!(a->flags & b->flags & STR_ASCII) || a->len > STR_INLINE_MAX || b->len > STR_INLINE_MAX)
+    return utf16Compare(strView(a), strView(b));
+  for (u32 i = 0; i < sizeof(a->inlineBuf); i += 8) {
+    u64 x, y;
+    memcpy(&x, a->inlineBuf + i, 8);
+    memcpy(&y, b->inlineBuf + i, 8);
+    if (x != y) {
+#if !defined(__BYTE_ORDER__) || __BYTE_ORDER__ != __ORDER_BIG_ENDIAN__
+      x = __builtin_bswap64(x);
+      y = __builtin_bswap64(y);
+#endif
+      return x < y ? -1 : 1;
+    }
+  }
+  return (int)a->len - (int)b->len;
 }
 inline bool jsSameValueZero(JSVal a, JSVal b) {
   if (a == b)
@@ -5876,16 +5901,16 @@ struct JSRuntime : JSIntrinsics {
   // The prototype that a string or an array without names of its own takes its methods from
   const JSObject* methodHome(JSVal v) const {
     JSVal p = JS_UNDEF;
-    if (isTag(v, TAG_STR) && strProto)
-      p = fromPtr(TAG_OBJ, strProto);
-    else if (isTag(v, TAG_ARR) && !(asPtr<JSArray>(v)->flags & (ARR_HAS_PROPS | ARR_RE_MATCH | ARR_CUSTOM_PROTO)))
+    if (isTag(v, TAG_STR))
+      return strProto;  // odd by its length and indices only, which recMethod() leaves out
+    if (isTag(v, TAG_ARR) && !(asPtr<JSArray>(v)->flags & (ARR_HAS_PROPS | ARR_RE_MATCH | ARR_CUSTOM_PROTO)))
       p = arrProtoValFor(asPtr<JSArray>(v));
     return isTag(p, TAG_OBJ) && !(asPtr<JSObject>(p)->flags & (OBJ_PROXY | OBJ_ODD)) ? asPtr<JSObject>(p) : nullptr;
   }
   // Finds the method again that recMethod() has noted, in the table of the prototype or by its shape
   const JSVal* methodHit(const JSObject* home, const PropIC* ic) const {
     if (home->flags & OBJ_DICT) {
-      const JSDict::Entry* e = dictHit(home, ic);
+      const JSDict::Entry* e = asDict(home)->at(ic->dictIdx, ic->propId);
       return e ? &e->val : nullptr;
     }
     const u32 pid = ic->propId;

@@ -796,7 +796,7 @@ JSVal natArrJoin(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
         }
       if (allStr) {
         stableSortValsFn(rt, vals, [](JSVal x, JSVal y) {
-          return utf16Compare(strView(asPtr<JSString>(x)), strView(asPtr<JSString>(y))) < 0;
+          return jsStrOrder(asPtr<JSString>(x), asPtr<JSString>(y)) < 0;
         });
       } else {
         std::vector<std::string> keys;
@@ -2377,6 +2377,8 @@ JSVal natStringFromCharCode(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
         break;
       }
     }
+    if (okFast && allAsc && bl <= 8)
+      return hostStrSlice8(rt, buf, bl);
     if (okFast)
       return fromPtr(TAG_STR, rt->newStringRaw(buf, bl, false, allAsc));
   }
@@ -3844,6 +3846,8 @@ JSVal natStrRepeat(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
     return c.done(fromPtr(TAG_STR, rt->emptyStr));
   if (d * (double)s.size() > (double)kMaxStrLen)
     rt->throwRangeError("Invalid string length");
+  if (c.ascii())
+    return c.done(c.madeAscii((u32)(s.size() * (size_t)d), [&](char* to) { fillWith(to, s.size() * (size_t)d, s); }));
   std::string out;
   out.reserve(s.size() * (size_t)d);
   for (size_t i = (size_t)d; i > 0; i--)

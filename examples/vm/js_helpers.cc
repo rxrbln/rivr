@@ -346,9 +346,21 @@ JSVal js_store_global_tdz(JSRuntime* rt, uintptr_t gid, JSVal val, uintptr_t aux
   return val;
 }
 
+// The values but strings that are numbers without a question to anyone
+static inline bool simpleToNum(JSVal v, double& to) {
+  to = isNum(v) ? asNum(v) : v == JS_TRUE ? 1.0 : v == JS_UNDEF ? std::nan("") : 0.0;
+  return isNum(v) || v == JS_TRUE || v == JS_FALSE || v == JS_NULL || v == JS_UNDEF;
+}
+
 JSVal js_binop(JSRuntime* rt, uintptr_t sub, JSVal a, JSVal b) {
   if (__builtin_expect(sub >= kBinStep, 0))
     return rt->evalStep((u32)(sub - kBinStep), a);
+  const bool order = sub >= B_LT && sub <= B_GE;
+  if (order && isTag(a, TAG_STR) && isTag(b, TAG_STR))
+    return JSRuntime::evalBinNum((u32)sub, fromNum(jsStrOrder(asPtr<JSString>(a), asPtr<JSString>(b))), fromNum(0.0));
+  double x, y;
+  if ((order || sub <= B_USHR) && simpleToNum(a, x) && simpleToNum(b, y))
+    return JSRuntime::evalBinNum((u32)sub, fromNum(x), fromNum(y));
   if (__builtin_expect((sub == B_EQ || sub == B_NE) &&
                            ((isTag(a, TAG_OBJ) || isNullish(a)) && (isTag(b, TAG_OBJ) || isNullish(b))),
                        0)) {

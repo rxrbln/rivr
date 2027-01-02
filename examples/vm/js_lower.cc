@@ -11539,6 +11539,13 @@
           vst.pop_back();
           auto va = vst.back();
           u32 sub = in.imm;
+          if ((sub <= B_USHR || (sub >= B_LT && sub <= B_GE)) && (va.kind == VK_BOOL || vb.kind == VK_BOOL) && va.kind != VK_ANY && vb.kind != VK_ANY)
+            for (VItem* v : {&va, &vb})
+              if (v->kind == VK_BOOL) {
+                *v = {zext64(f, cur, condOf(f, cur, *v)), VK_INT};
+                v->intBits = 2;
+                v->intNonNeg = true;
+              }
           if (sub == B_IN && !coldFb) {
             Inst *av = asBoxed(cur, va), *bv = asBoxed(cur, vb), *op = nullptr;
             Block *bHit = f->newBlock(nullptr), *bSlow = f->newBlock(nullptr), *bM = f->newBlock(nullptr);
@@ -15296,7 +15303,8 @@
             std::vector<Inst*> primVals;
             for (const u8 kind : {PRIM_STR, PRIM_ARR}) {
               const JSObject* const home = kind == PRIM_STR ? rt.strProto : rt.arrProto;
-              if (coldFb || !(ic->prims & kind) || ic->priv || !home || (home->flags & (OBJ_DICT | OBJ_PROXY | OBJ_ODD | OBJ_HAS_ACC)))
+              const u32 other = OBJ_DICT | OBJ_PROXY | OBJ_HAS_ACC | (kind == PRIM_STR ? 0u : OBJ_ODD);
+              if (coldFb || !(ic->prims & kind) || ic->priv || !home || (home->flags & other))
                 continue;
               const u32 slot = rt.shapes[home->shapeId].propSlot.find(ic->propId);
               if (slot == SmallU32Map::EMPTY)
@@ -15312,7 +15320,7 @@
               }
               Inst* hp = kW(f, bHome, (i64)(uintptr_t)home);
               Inst* same = binC(f, bHome, Op::Eq, ld(f, bHome, hp, IT_W, 4, false, TC_OBJ_SHAPE), (i64)home->shapeId);
-              condBr(f, bHome, binW(f, bHome, Op::And, same, flagMaskZero(f, bHome, ldOff(f, bHome, hp, (i64)offsetof(JSObject, flags), IT_W, 4, false, TC_OBJ_FLAGS), OBJ_DICT | OBJ_PROXY | OBJ_ODD | OBJ_HAS_ACC)), bHit, bNext, 999);
+              condBr(f, bHome, binW(f, bHome, Op::And, same, flagMaskZero(f, bHome, ldOff(f, bHome, hp, (i64)offsetof(JSObject, flags), IT_W, 4, false, TC_OBJ_FLAGS), other)), bHit, bNext, 999);
               primVals.push_back(ldVal(f, bHit, elemPtr(f, bHit, ldOffPtr(f, bHit, hp, (i64)offsetof(JSObject, slots), TC_OBJ_SLOTS_PTR), kW(f, bHit, slot), 3), TC_ANY));
               if (!bPrimM)
                 bPrimM = f->newBlock(nullptr);

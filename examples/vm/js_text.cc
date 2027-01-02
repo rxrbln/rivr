@@ -821,9 +821,17 @@ JSVal natStrSplit(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   if (lim == 0) {
   } else if (noSep) {
     rt->arrAppend(out, roots[0]);
+  } else if (sep.empty() && ascii) {
+    const u32 count = std::min((u32)s.size(), lim);
+    rt->arrEnsure(out, count);
+    for (u32 i = 0; i < count; i++)
+      out->data[i] = fromPtr(TAG_STR, rt->asciiStrs[(u8)s[i]]);
+    out->len = count;
+    if (count)
+      out->flags |= arrValFlags(out->data[0]);
   } else if (sep.empty()) {
     for (size_t i = 0, e; i < s.size(); i = e) {
-      e = ascii ? i + 1 : i + reCharLen((const u8*)s.data() + i, (const u8*)s.data() + s.size());
+      e = i + reCharLen((const u8*)s.data() + i, (const u8*)s.data() + s.size());
       if (!push(i, e))
         break;
     }

@@ -9590,7 +9590,7 @@ JSVal JSRuntime::evalBin(u32 sub, JSVal a, JSVal b) {
     return (sub == B_LT ? c < 0 : sub == B_LE ? c <= 0 : sub == B_GT ? c > 0 : c >= 0) ? JS_TRUE : JS_FALSE;
   };
   if (isTag(a, TAG_STR) && isTag(b, TAG_STR))
-    return ordered(utf16Compare(strView(asPtr<JSString>(a)), strView(asPtr<JSString>(b))));
+    return ordered(jsStrOrder(asPtr<JSString>(a), asPtr<JSString>(b)));
   if (isBigInt(a) ? isTag(b, TAG_STR) : isBigInt(b) && isTag(a, TAG_STR)) {
     bool ok = false;
     const VmBigInt t = strToBigInt(strView(asPtr<JSString>(isBigInt(a) ? b : a)), &ok);
