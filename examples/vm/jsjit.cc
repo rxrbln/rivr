@@ -11585,6 +11585,15 @@ struct JSRuntime : JSIntrinsics {
                ? e
                : nullptr;
   }
+  // Whether no getter, trap or host can take part when this property is read
+  bool readsNoCode(const JSObject* o, u32 pid) const {
+    if (hasAnyAccessor(pid))
+      return false;
+    for (; o; o = o->proto)
+      if (o->flags & (OBJ_PROXY | OBJ_ODD | OBJ_EXOTIC_PROTO | OBJ_ARGS_META))
+        return false;
+    return true;
+  }
   JSVal peekProp(JSObject* o, u32 pid) {
     if (__builtin_expect(propIsSym[pid] == 2, 0)) {
       JSVal v = JS_UNDEF;
@@ -28451,18 +28460,22 @@ void JSRuntime::resolvePromise(JSObject* pObj, JSVal val) {
   }
   if (isObjectLike(roots[1])) {
     JSVal thenFn = JS_UNDEF;
-    ErrFrame ef;
-    pushErrFrame(ef);
-    if (setjmp(ef.env) != 0) {
+    if (isTag(roots[1], TAG_OBJ) && readsNoCode(asPtr<JSObject>(roots[1]), propThen)) {
+      thenFn = getObjProp(asPtr<JSObject>(roots[1]), propThen);
+    } else {
+      ErrFrame ef;
+      pushErrFrame(ef);
+      if (setjmp(ef.env) != 0) {
+        errTop = ef.prev;
+        gcTop = gf.prev;
+        if (execTimedOut)
+          throwVal(thrownVal);
+        rejectPromise(pObj, thrownVal);
+        return;
+      }
+      thenFn = getProp(roots[1], propThen);
       errTop = ef.prev;
-      gcTop = gf.prev;
-      if (execTimedOut)
-        throwVal(thrownVal);
-      rejectPromise(pObj, thrownVal);
-      return;
     }
-    thenFn = getProp(roots[1], propThen);
-    errTop = ef.prev;
     if (const JSVal f = asFunc(thenFn); f != JS_UNDEF) {
       thenFn = f;
       roots[2] = thenFn;
