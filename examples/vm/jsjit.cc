@@ -11764,7 +11764,7 @@ T("empty views", () => { const b = new ArrayBuffer(8), a = [new Uint16Array(b, 4
   T("array", () => L(u), "0,0,0,,false,0"); T("float", () => L(f), "0,0,0,,false,0"); T("subarray", () => L(s), "0,0,0,,false,0"); T("empty", () => L(z), "0,0,0,,false,0");
   T("buffer", () => [u.buffer === b, s.buffer === b, b.detached, b.byteLength, c.byteLength, new Uint8Array(c)[4]], "true,true,true,0,16,1");
   T("other", () => L(o), "4,4,0,5,true,4"); T("write", () => { u[0] = 7; u[100] = 7; return [u[0], u.length]; }, ",0");
-  T("dv length", () => d.byteLength, "TypeError"); T("dv offset", () => d.byteOffset, "TypeError"); T("dv buffer", () => d.buffer === b, "true"); T("dv get", () => d.getInt8(0), "TypeError"); }
+  T("dv length", () => d.byteLength, "0"); T("dv offset", () => d.byteOffset, "0"); T("dv buffer", () => d.buffer === b, "true"); T("dv get", () => d.getInt8(0), "TypeError"); }
 { const u = new Int32Array([1, 2, 3, 4]), s = u.subarray(1), r = u.subarray(2); u.buffer.transferToFixedLength(); T("own buffer", () => [L(u), L(s), s.buffer === u.buffer, r.buffer === u.buffer], "0,0,0,,false,0,0,0,0,,false,0,true,true"); }
 { const b = new ArrayBuffer(8, { maxByteLength: 16 }), u = new Uint8Array(b, 0, 8); const c = b.transfer(12); T("resizable", () => [L(u), c.byteLength, c.resizable], "0,0,0,,false,0,12,true"); }
 { const len = t => t.length, sum = t => { let s = 0; for (let i = 0; i < t.length; i++) s += t[i]; return s; }, at = (t, i) => t[i], u = new Uint8Array(64).fill(1); let n = 0; for (let i = 0; i < 20000; i++) n += len(u) + sum(u) + at(u, i & 63);

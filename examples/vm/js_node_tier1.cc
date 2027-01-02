@@ -3571,6 +3571,7 @@ JSVal JSRuntime::loadModuleTier1(std::string_view reqPath, JSObject** outAsyncPr
   bool isTla = false;
   {
     Parser probe(fileSrc, this);
+    probe.inHostModule = true;
     Ast* probeProg = probe.parseProgram();
     isTla = Compiler::hasTopLevelAwait(probeProg);
   }
