@@ -5720,6 +5720,28 @@ globalThis.run = (s, a) => eval(s); globalThis.text = "const f = () => a + 1; f(
   return ok;
 }
 
+// A function that is inlined meets other objects: old code of its callers goes on for a while, which is no reason to
+// give up what the new code of the function knows
+[[gnu::noinline, gnu::cold]] static bool runOldCodeRegressions() {
+  JSRuntime rt(true);
+  rt.jitPace = 1;
+  bool ok = evalRegression(rt, R"JS(
+var bad = ""; const objs = [{ array: [1, 2, 3, 4] }, { t: 1, array: [1, 2, 3, 4] }];
+function inner(o, n) { const a = o.array; let s = 0; while (--n >= 0) s += a[n] & 0x3fff; return s; }
+function one(o) { let s = 0; for (let i = 0; i < 4; i++) s += inner(o, 4); return s; }
+function two(o) { let s = 1; for (let i = 0; i < 4; i++) s += inner(o, 4); return s; }
+function both(o, n) { for (let i = 0; i < n; i++) if (one(o) !== 40 || two(o) !== 41) bad += i + " "; }
+both(objs[0], 30000); both(objs[1], 30000); for (let i = 0; i < 3000; i++) both(objs[i & 1], 3);
+if (bad) throw new Error(bad.slice(0, 200));
+)JS", false);
+  for (const auto& p : rt.protos)
+    if (p && p->name == "inner" && p->noSpecDeopt) {
+      fprintf(stderr, "FAIL old code of callers counts against a function (%d exits)\n", p->deoptCount);
+      ok = false;
+    }
+  return ok;
+}
+
 // Writes of objects of which compiled code knows other values, and of the names that it knows later
 static const char* const kKnownValueScript = R"JS(
 var bad = []; const T = (n, got, want) => { if (String(got) !== String(want)) bad.push(n + ": " + got + " for " + want); };
@@ -16533,6 +16555,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
     ok &= runScriptRegressions("the same eval again", {kEvalCodeScript}, verifyIr);
     ok &= runScriptRegressions("the same eval again, many collections", {kEvalCodeScript}, verifyIr, collectOften);
     ok &= runEvalCodeRegressions();
+    ok &= runOldCodeRegressions();
     ok &= runScriptRegressions("properties of promises", {kPromisePropScript}, verifyIr);
     ok &= runScriptRegressions("equality of all types", {kEqualityScript}, verifyIr);
     ok &= runScriptRegressions("generators with old caches", {kGenStaleScript}, verifyIr);

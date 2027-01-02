@@ -658,16 +658,12 @@ void JSRuntime::SourceLines::walk(const std::string& s, Mark& m, u32 end, std::v
 }
 
 void JSRuntime::FrameWalk::code(uintptr_t ip) {
-  auto it = rt->jitCodeAt.upper_bound(ip);
-  if (it == rt->jitCodeAt.begin())
-    return;
-  --it;
-  JitCode& c = *it->second;
-  if (ip - it->first >= c.img->size)
+  JitCode* const c = rt->codeOfAddress(ip);
+  if (!c)
     return;
   compiled = true;
-  const JitCode::Places& t = c.placeTable();
-  const u32 off = (u32)(ip - it->first);
+  const JitCode::Places& t = c->placeTable();
+  const u32 off = (u32)(ip - (uintptr_t)c->img->base);
   auto r = std::upper_bound(t.rows.begin(), t.rows.end(), std::make_pair(off, ~0u));
   if (r != t.rows.begin())
     for (u32 i = std::prev(r)->second; i && out.size() < limit; i = t.places[i - 1].parent)
@@ -1155,7 +1151,13 @@ void JSRuntime::patchJitCallers(JSProto* p, void* entryPtr, void* fastPtr) {
   for (auto& res : ready) {
     if (!res)
       continue;
+    const auto note = [&](const char* what) {
+      if (stats && !res->exports.empty() && res->exports[0].target)
+        fprintf(stderr, "  [jit] %-20s osr=%4d tier=%d %s\n", reinterpret_cast<JSProto*>(res->exports[0].target)->name.c_str(), (int)(u32)res->tag,
+                res->tier, what);
+    };
     if (res->epoch != curEp) {
+      note("out of date with everything");
       asyncEpochDrops++;
       continue;
     }
@@ -1169,6 +1171,7 @@ void JSRuntime::patchJitCallers(JSProto* p, void* entryPtr, void* fastPtr) {
         break;
       }
     }
+    note(res->failed ? "failed" : res->dropped ? "made place" : batchStale ? "out of date" : "installed");
     if (batchStale) {
       u64 lastDec = 0;
       for (const auto& ex : res->exports) {

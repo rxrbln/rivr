@@ -1518,6 +1518,7 @@ struct JSProto {
   u32 icGen = 0;
   u32 jitProtoEpoch = 0;
   u32 lastDeoptPc = UINT32_MAX;
+  u32 correctedNo = 0;  // JSRuntime::jitNo when code was left last: older code does not know why
   u8 asyncQueued = 0;
 };
 
@@ -1596,6 +1597,7 @@ struct JitCode {
   std::vector<JSProto*> holds;                 // whose addresses it has, or that it calls
   std::vector<std::pair<JSProto*, u32>> made;  // functions it is the code of, and their jitProtoEpoch
   const JitImage* img = nullptr;               // null until it is installed
+  u32 no = 0;                                  // JSRuntime::jitNo when it was lowered
 };
 // An object on the stack whose destructor runs also when an error passes its frame, which longjmp() alone would not do
 struct Unwind {
@@ -3310,6 +3312,12 @@ struct JSRuntime : JSIntrinsics {
     u32 off;
   };
   std::map<uintptr_t, JitCode*> jitCodeAt;  // by the start of the image
+  u32 jitNo = 1;
+  JitCode* codeOfAddress(uintptr_t ip) const {
+    const auto it = jitCodeAt.upper_bound(ip);
+    return it != jitCodeAt.begin() && ip - std::prev(it)->first < std::prev(it)->second->img->size ? std::prev(it)->second : nullptr;
+  }
+  void replaceOldCode(JitCode& c);
   struct FrameWalk {
     JSRuntime* rt;
     size_t limit, next;  // entries of callStack to come
