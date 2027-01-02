@@ -2867,6 +2867,215 @@ void baseFirstCall(BaseCode& out) {
   a.out.resize(a.n);
 }
 
+namespace {
+
+// Where each parameter of a function is, behind `hidden` pointers: a register, or the n-th place on the stack
+struct ArgPlaces {
+  struct Place {
+    ValType type;
+    uint32_t reg, stack;
+  };
+  std::vector<Place> each;
+  uint32_t onStack = 0;
+  ArgPlaces(const FuncType& f, size_t hidden) {
+    size_t nFloat = 0;
+    for (const ValType t : f.params)
+      if (isFloat(t) ? nFloat < 8 : hidden < std::size(kIntArgs))
+        each.push_back({t, isFloat(t) ? XMM0 + (uint32_t)nFloat++ : kIntArgs[hidden++], 0});
+      else
+        each.push_back({t, NO_REG, onStack++});
+  }
+};
+
+// Code around a call. A vector is passed by its address, and is returned in the buffer like the results after the first
+class Wrapper {
+public:
+  explicit Wrapper(BaseCode& o) : code(o), a(o.bytes) {}
+
+  void entry(const FuncType& f) {
+    const ArgPlaces args(f, 1);
+    enter({RBX, R12}, args.onStack);
+    a.mov(1, RBX, RDI);
+    a.mov(1, R12, RDX);
+    a.mov(1, TMP, RCX);
+    a.mov(1, RAX, RSI);
+    int32_t at = 0;
+    for (const auto& p : args.each) {
+      const Mem from{RAX, NO_REG, 0, at};
+      const uint32_t to = p.reg == NO_REG ? (uint32_t)R10 : p.reg;
+      if (p.type == ValType::V128)
+        a.lea(1, to, from);
+      else if (isXmm(to))
+        a.fload(p.type == ValType::F64, to, from);
+      else
+        a.load(isWide(p.type), to, from);
+      if (p.reg == NO_REG)
+        a.store(1, {RSP, NO_REG, 0, 8 * (int32_t)p.stack}, to);
+      at += 16;
+    }
+    a.op(0, 0, 0xFF, 2, TMP);
+    const bool inBuffer = isInBuffer(f);
+    if (!f.results.empty() && !inBuffer)
+      storeRaw(f.results[0], {R12}, isFloat(f.results[0]) ? XMM0 : RAX);
+    if (inBuffer || f.results.size() > 1) {
+      a.load(1, RAX, {RBX, NO_REG, 0, offsetof(WasmCtx, retBuf)});
+      copyResults(f, R12, RAX);
+    }
+    leave({RBX, R12});
+  }
+
+  void import(const FuncType& f, uint32_t func, bool isDirect, bool canBeFast) {
+    if (isDirect || canBeFast) {
+      const int32_t at = (int32_t)(func * sizeof(FastHost));
+      Label slow;
+      a.load(1, RAX, {RDI, NO_REG, 0, offsetof(WasmCtx, fastHosts)});
+      if (!isDirect) {
+        a.test(1, RAX, RAX);
+        a.jump(CC_E, slow);
+        a.aluImm(1, CMP, Mem{RAX, NO_REG, 0, at + (int32_t)offsetof(FastHost, fn)}, 0);
+        a.jump(CC_E, slow);
+      }
+      const ArgPlaces from(f, 1), to(f, 2);
+      enter({}, to.onStack);
+      for (size_t i = 0; i < to.each.size(); i++)
+        if (to.each[i].reg == NO_REG)
+          passOnStack(from.each[i], to.each[i].stack);
+      for (size_t i = to.each.size(); i-- > 0;)
+        if (const uint32_t reg = to.each[i].reg; reg != NO_REG && reg != from.each[i].reg)
+          a.mov(1, reg, from.each[i].reg);
+      a.load(1, RSI, {RAX, NO_REG, 0, at + (int32_t)offsetof(FastHost, ud)});
+      a.op(0, 0, 0xFF, 2, Mem{RAX, NO_REG, 0, at + (int32_t)offsetof(FastHost, fn)});
+      if (!f.results.empty() && f.results[0] == ValType::I32)
+        a.mov(0, RAX, RAX);  // the upper half can have anything
+      leave({});
+      if (isDirect)
+        return;
+      a.bind(slow);
+    }
+    // A function of another instance, by what its references name: that has its newest code
+    const int32_t at = (int32_t)(func * sizeof(FuncCell));
+    Label host;
+    a.load(1, RAX, {RDI, NO_REG, 0, offsetof(WasmCtx, funcCells)});
+    a.load(1, TMP, {RAX, NO_REG, 0, at + (int32_t)offsetof(FuncCell, ownerCtx)});
+    a.alu(1, CMP, TMP, RDI);
+    a.jump(CC_E, host);
+    a.load(1, RAX, {RAX, NO_REG, 0, at + (int32_t)offsetof(FuncCell, rawRef)});
+    const Mem linked{RAX, NO_REG, 0, offsetof(FuncCell, jitFn)};
+    if (f.results.size() <= 1 && !isInBuffer(f)) {
+      a.mov(1, RDI, TMP);
+      a.op(0, 0, 0xFF, 4, linked);
+    } else {  // its other results are in the buffer of its instance
+      const ArgPlaces args(f, 1);
+      enter({RBX, R12}, args.onStack);
+      a.mov(1, RBX, RDI);
+      a.mov(1, R12, TMP);
+      for (const auto& p : args.each)
+        if (p.reg == NO_REG)
+          passOnStack(p, p.stack);
+      a.mov(1, RDI, R12);
+      a.op(0, 0, 0xFF, 2, linked);
+      a.load(1, TMP, {R12, NO_REG, 0, offsetof(WasmCtx, retBuf)});
+      a.load(1, RCX, {RBX, NO_REG, 0, offsetof(WasmCtx, retBuf)});
+      copyResults(f, RCX, TMP);
+      leave({RBX, R12});
+    }
+    a.bind(host);
+    enter({RBX}, 0);
+    a.mov(1, RBX, RDI);
+    a.load(1, RAX, {RDI, NO_REG, 0, offsetof(WasmCtx, argBuf)});
+    int32_t to = 0;
+    for (const auto& p : ArgPlaces(f, 1).each) {
+      uint32_t reg = p.reg;
+      if (reg == NO_REG)
+        a.load(isWide(p.type), reg = TMP, stackArg(p.stack));
+      if (p.type == ValType::V128)
+        copy16({RAX, NO_REG, 0, to}, {(uint8_t)reg});
+      else if (p.reg == NO_REG)
+        a.store(1, {RAX, NO_REG, 0, to}, reg);
+      else
+        storeRaw(p.type, {RAX, NO_REG, 0, to}, reg);
+      to += 16;
+    }
+    a.imm(RSI, func);
+    a.imm(RDX, f.params.size());
+    a.need(32);
+    a.byte(0xE8);
+    code.hostCalls.push_back({(uint32_t)a.n, (const void*)rivr_wasm_host_call});
+    a.word(0);
+    if (!f.results.empty() && !isInBuffer(f)) {
+      a.load(1, RAX, {RBX, NO_REG, 0, offsetof(WasmCtx, retBuf)});
+      const ValType t = f.results[0];
+      isFloat(t) ? a.fload(t == ValType::F64, XMM0, {RAX}) : a.load(isWide(t), RAX, {RAX});
+    }
+    leave({RBX});
+  }
+
+  void end() { a.out.resize(a.n); }
+
+private:
+  BaseCode& code;
+  Asm a;
+
+  static bool isInBuffer(const FuncType& f) { return !f.results.empty() && f.results[0] == ValType::V128; }
+  static Mem stackArg(uint32_t n) { return {RBP, NO_REG, 0, 16 + 8 * (int32_t)n}; }
+  static Mem savedAt(size_t n) { return {RBP, NO_REG, 0, -8 * (int32_t)(n + 1)}; }
+
+  void enter(std::initializer_list<uint32_t> saved, uint32_t onStack) {
+    a.push(RBP);
+    a.mov(1, RBP, RSP);
+    if (const size_t bytes = (8 * (saved.size() + onStack) + 15) & ~(size_t)15)
+      a.aluImm(1, SUB, RSP, (int32_t)bytes);
+    size_t n = 0;
+    for (const uint32_t r : saved)
+      a.store(1, savedAt(n++), r);
+  }
+  void leave(std::initializer_list<uint32_t> saved) {
+    size_t n = 0;
+    for (const uint32_t r : saved)
+      a.load(1, r, savedAt(n++));
+    a.need(32);
+    a.byte(0xC9);
+    a.byte(0xC3);
+  }
+  void passOnStack(const ArgPlaces::Place& from, uint32_t to) {
+    const Mem m{RSP, NO_REG, 0, 8 * (int32_t)to};
+    if (from.reg != NO_REG)
+      return isXmm(from.reg) ? a.fstore(true, m, from.reg) : a.store(1, m, from.reg);
+    a.load(1, TMP, stackArg(from.stack));
+    a.store(1, m, TMP);
+  }
+  // All 8 bytes of a place in a buffer, changes the register
+  void storeRaw(ValType t, const Mem& m, uint32_t s) {
+    if (t == ValType::F32)
+      a.fromXmm(0, TMP, s);
+    else if (t == ValType::I32)
+      a.mov(0, s, s);
+    t == ValType::F64 ? a.fstore(true, m, s) : a.store(1, m, t == ValType::F32 ? (uint32_t)TMP : s);
+  }
+  void copy16(const Mem& to, const Mem& from) {
+    a.op(0, 0, 0x0F10, FTMP - XMM0, from);
+    a.op(0, 0, 0x0F11, FTMP - XMM0, to);
+  }
+  void copyResults(const FuncType& f, uint8_t to, uint8_t from) {
+    for (size_t k = isInBuffer(f) ? 0 : 1; k < f.results.size(); k++)
+      copy16({to, NO_REG, 0, 16 * (int32_t)k}, {from, NO_REG, 0, 16 * (int32_t)k});
+  }
+};
+
+}  // namespace
+
+void baseEntry(const FuncType& type, BaseCode& out) {
+  Wrapper w(out);
+  w.entry(type);
+  w.end();
+}
+
+void baseImport(const FuncType& type, uint32_t func, bool isDirect, bool canBeFast, BaseCode& out) {
+  Wrapper w(out);
+  w.import(type, func, isDirect, canBeFast);
+  w.end();
+}
+
 }  // namespace rivr_wasm
 
 #else
@@ -2877,6 +3086,8 @@ bool hasBaseCompiler() { return false; }
 bool baseCompile(const BaseInput&, BaseCode&) { return false; }
 void baseStub(uint32_t, std::vector<uint8_t>&) {}
 void baseFirstCall(BaseCode&) {}
+void baseEntry(const FuncType&, BaseCode&) {}
+void baseImport(const FuncType&, uint32_t, bool, bool, BaseCode&) {}
 
 }  // namespace rivr_wasm
 
