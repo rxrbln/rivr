@@ -1580,8 +1580,10 @@ struct VmBucketPool {
     char* p;
     size_t size;
     u32 bucket;
+    bool ofHeap;
   };
   std::vector<Slab> slabs;
+  bool single = false;  // no memory for a slab: an element of its own then, for which the heap of malloc() can have a place
   void* freeList[N] = {};
   char* bump[N] = {};
   char* end[N] = {};
@@ -1592,7 +1594,7 @@ struct VmBucketPool {
 
   ~VmBucketPool() {
     for (const Slab& s : slabs)
-      vmFreeChunk(s.p, s.size);
+      freeSlab(s);
   }
 
   inline void* allocBucket(u32 b, size_t elemSz, size_t slabCount) {
@@ -1608,7 +1610,7 @@ struct VmBucketPool {
         __builtin_prefetch(freeList[b], 1, 3);
       return s;
     }
-    char* mem = addSlab(b, slabCount * elemSz);
+    char* mem = addSlab(b, elemSz, slabCount);
     if (!mem)
       return nullptr;
     bump[b] = mem + elemSz;
@@ -1618,7 +1620,7 @@ struct VmBucketPool {
 
   inline void* allocFreeList(u32 b, size_t elemSz, size_t slabCount) {
     if (!freeList[b]) {
-      char* mem = addSlab(b, slabCount * elemSz);
+      char* mem = addSlab(b, elemSz, slabCount);
       if (!mem)
         return nullptr;
       for (size_t i = 0; i < slabCount; i++) {
@@ -1681,7 +1683,7 @@ struct VmBucketPool {
     size_t w = 0;
     for (size_t i = 0; i < slabs.size(); i++)
       if (nFree[i])
-        vmFreeChunk(slabs[i].p, slabs[i].size);
+        freeSlab(slabs[i]);
       else
         slabs[w++] = slabs[i];
     slabs.resize(w);
@@ -1700,10 +1702,22 @@ struct VmBucketPool {
   }
 
 private:
-  char* addSlab(u32 b, size_t size) {
-    char* const p = (char*)vmAllocChunk(size, alignof(std::max_align_t));
+  // `count` becomes the number of elements that it has
+  char* addSlab(u32 b, size_t elemSz, size_t& count) {
+    char* p = (char*)vmAllocChunk(count * elemSz, alignof(std::max_align_t));
+    const bool ofHeap = !p && single;
+    if (ofHeap) {
+      count = 1;
+      p = (char*)std::malloc(elemSz);
+    }
     if (p)
-      slabs.push_back(Slab{p, size, b});
+      slabs.push_back(Slab{p, count * elemSz, b, ofHeap});
     return p;
+  }
+  static void freeSlab(const Slab& s) {
+    if (s.ofHeap)
+      std::free(s.p);
+    else
+      vmFreeChunk(s.p, s.size);
   }
 };

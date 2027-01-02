@@ -7735,7 +7735,11 @@ struct JSRuntime : JSIntrinsics {
       sweepAll();
       releasePools(true);
       releaseBuffers();
-      if (!(p = take()))
+      const auto single = [&](bool on) { smallStrPool.pool.single = recordPool.pool.single = arrDataPool.pool.single = objSlotsPool.pool.single = on; };
+      single(true);
+      p = take();
+      single(false);
+      if (!p)
         throwOutOfMemory();
     }
     return p;
