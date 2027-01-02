@@ -5325,9 +5325,13 @@ struct JSRuntime : JSIntrinsics {
   // Exception state
   ErrFrame* errTop = nullptr;
   // errFrame and tryDepth of an iterator that is opened now
-  OpenIter openIterNow(JSVal iter) const {
+  void noteOpenIter(JSVal iter) {
     const bool gen = errTop && errTop->gen && errTop->gen->inJit;
-    return {iter, errTop, gen ? errTop->gen->tries() : errTop && errTop->jit ? errTop->jit->tryDepth(errTop->jitRegion) : SIZE_MAX};
+    const size_t tries = gen ? errTop->gen->tries() : errTop && errTop->jit ? errTop->jit->tryDepth(errTop->jitRegion) : SIZE_MAX;
+    OpenIter& oi = openIters.emplace_back();  // filled in place: copying what was just written is slow
+    oi.iter = iter;
+    oi.errFrame = errTop;
+    oi.tryDepth = tries;
   }
   JSGenObj* activeSyncGen = nullptr;
   JSVal thrownVal = JS_UNDEF;  // until a script catches it
@@ -39550,7 +39554,7 @@ static JSVal js_iter_len(JSRuntime* rt, JSVal v) {
 // It is among openIters until it is done
 static JSVal patternStep(JSRuntime* rt, JSVal iter, PatStep what, bool first) {
   if (first)
-    rt->openIters.push_back(rt->openIterNow(iter));
+    rt->noteOpenIter(iter);
   size_t at = rt->openIters.size();
   while (at && rt->openIters[at - 1].iter != iter)
     at--;
@@ -39601,7 +39605,7 @@ static JSVal js_iter_track(JSRuntime* rt, JSVal iter, uintptr_t mode) {
     return JS_UNDEF;
   }
   if (mode == 0) {
-    rt->openIters.push_back(rt->openIterNow(iter));
+    rt->noteOpenIter(iter);
     return JS_UNDEF;
   }
   bool open = false;
