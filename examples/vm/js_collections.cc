@@ -3316,11 +3316,10 @@ void disposeSyncStack(JSRuntime* rt, JSVal th, bool initHasErr, JSVal initErr) {
   volatile JSVal curErr = initErr;
   if (!ds->disposed) {
     ds->disposed = true;
-    auto items = std::move(ds->stack);
-    ds->stack.clear();
+    const auto& items = ds->stack;  // as long as they are there, a collection finds them; nothing is added any more
     for (volatile size_t i = items.size(); i > 0;) {
       i = i - 1;
-      auto& e = items[i];
+      const auto& e = items[i];
       ErrFrame ef;
       rt->pushErrFrame(ef);
       if (setjmp(ef.env) == 0) {
@@ -3342,6 +3341,7 @@ void disposeSyncStack(JSRuntime* rt, JSVal th, bool initHasErr, JSVal initErr) {
         hasErr = true;
       }
     }
+    ds->stack.clear();
   }
   rt->gcTop = gf.prev;
   if (hasErr)
@@ -3416,8 +3416,7 @@ JSVal disposeAsyncStackImpl(JSRuntime* rt, JSVal th, bool hasPrevErr, JSVal prev
     return pv;
   }
   ds->disposed = true;
-  auto raw = std::move(ds->stack);
-  ds->stack.clear();
+  const auto& raw = ds->stack;  // as long as they are there, a collection finds them
   JSArray* arr = rt->newArray((u32)raw.size());
   JSVal av = fromPtr(TAG_ARR, arr);
   GcFrame gf2{rt->gcTop, &av, 1};
@@ -3428,7 +3427,9 @@ JSVal disposeAsyncStackImpl(JSRuntime* rt, JSVal th, bool hasPrevErr, JSVal prev
     rec->data[1] = raw[i].fn;
     rec->data[2] = raw[i].hasArg ? JS_TRUE : JS_FALSE;
     arr->data[i] = fromPtr(TAG_ARR, rec);
+    JSRuntime::wbArr(arr);
   }
+  ds->stack.clear();
   asyncDispPump(rt, outP, arr, arr->len, hasPrevErr, prevErr);
   rt->gcTop = gf.prev;
   return pv;
