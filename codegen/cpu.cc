@@ -1196,7 +1196,7 @@ static const CpuModel models[] = {
     {"cortex-a55", "arm64 arm64-krnl", "fp16,crc", false, 2, 0, false, a55, 0, 0, 0, false, false, 0, 0, 0, 0, 0, false, 0, 0, 0, 0, 0, 0, false, false, 8, 16},
     {"armv8.2", "arm64 arm64-macos arm64-krnl", "fp16,crc", true, 4, 0, false, a64, 0, 0, 0, false, false, 0, 16, 32, 0, 0, false, 2},
     {"armv9", "arm64 arm64-macos arm64-krnl", "fp16,crc,sve2", true, 4, 0, false, a64, 0, 0, 0, false, false, 0, 16, 32, 0, 0, false, 2},
-    {"pa8000", "hppa hppa-krnl hppa64", "fma,max2,prefetch", true, 4, 0, false, pa8k, 0, 0, 0, false, false, 0, 0, 0, 64},
+    {"pa8000", "hppa hppa-krnl hppa64 hppa64-krnl", "fma,max2,prefetch", true, 4, 0, false, pa8k, 0, 0, 0, false, false, 0, 0, 0, 64},
     {"i860", "i860", "", false, 1, 0, false, i860c, 0, 0, 0, false, false, 0},
 };
 

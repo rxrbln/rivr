@@ -1754,10 +1754,12 @@ static const auto& targetRegistry() {
       {"hppa", "hppa", targetHPPA},
       {"hppa-krnl", "hppa", targetHPPAKrnl},
       {"hppa64", "hppa", targetHPPA64},
+      {"hppa64-krnl", "hppa", targetHPPA64Krnl},
 #else
       {"hppa", "hppa", nullptr},
       {"hppa-krnl", "hppa", nullptr},
       {"hppa64", "hppa", nullptr},
+      {"hppa64-krnl", "hppa", nullptr},
 #endif
 #ifdef RIVR_BACKEND_SH
       {"sh4", "sh", targetSH4},

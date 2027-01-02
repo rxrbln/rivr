@@ -84,6 +84,8 @@ const char* hostTarget() {
   return "mips";
 #elif defined(__mips__) && _MIPS_SIM == _ABIO32 && !defined(__mips_soft_float)
   return "mipsel";
+#elif defined(__hppa__) && defined(__LP64__)
+  return "hppa64";
 #elif defined(__hppa__) && !defined(__LP64__)
   return "hppa";
 #elif defined(__SH4__) && defined(__LITTLE_ENDIAN__)
@@ -1182,10 +1184,10 @@ JitImage::~JitImage() {
 #endif
 }
 
-// ELFv1 and IA-64 calls go through a function descriptor (entry, TOC or
+// ELFv1, IA-64 and PA-RISC 64 calls go through a function descriptor (entry, TOC or
 // gp): rivr's ELFv2 code enters at its local entry point with r2 its TOC
-// pointer (LS_GP); IA-64's rivr code needs no gp
-#if (defined(__powerpc64__) && (!defined(_CALL_ELF) || _CALL_ELF == 1)) || defined(__ia64__)
+// pointer (LS_GP); IA-64's rivr code needs no gp; PA64 uses 32-byte {0, 0, entry, gp}
+#if (defined(__powerpc64__) && (!defined(_CALL_ELF) || _CALL_ELF == 1)) || defined(__ia64__) || (defined(__hppa__) && defined(__LP64__))
 // (the barrier hides the descriptor's origin: GCC's IA-64 backend turned a
 // call through it into a direct call of its address)
 template <class F>
@@ -1194,17 +1196,26 @@ static F fnPtr(void* d) {
   return (F)d;
 }
 // the local entry point's offset in st_other (ELFv2 ABI, 3.4.1)
-static void* entryOf(const JitImage& img, const Obj& o, u32 idx, void* desc[3]) {
+static void* entryOf(const JitImage& img, const Obj& o, u32 idx, void* desc[4]) {
+#if defined(__hppa__) && defined(__LP64__)
+  desc[0] = nullptr;
+  desc[1] = nullptr;
+  desc[2] = img.func(o, idx);
+  desc[3] = (void*)(uintptr_t)layoutAddr(o, img.L, LS_GP);
+  return desc;
+#else
   u32 k = o.funcs[idx].other >> 5 & 7;
   desc[0] = (u8*)img.func(o, idx) + ((1u << k) >> 2 << 2);
   desc[1] = (void*)(uintptr_t)layoutAddr(o, img.L, LS_GP);
   desc[2] = nullptr;
+  desc[3] = nullptr;
   return desc;
+#endif
 }
 #else
 template <class F>
 static F fnPtr(void* code) { return (F)code; }
-static void* entryOf(const JitImage& img, const Obj& o, u32 idx, void* [3]) { return img.func(o, idx); }
+static void* entryOf(const JitImage& img, const Obj& o, u32 idx, void* [4]) { return img.func(o, idx); }
 #endif
 
 // i386-windows: rivr's functions are stdcall
@@ -1230,8 +1241,13 @@ void* JitImage::lookup(const Obj& o, const char* name) const {
     return nullptr;
   std::string_view sv(name);
   for (u32 k = 0; k < o.funcs.n; k++)
-    if (o.funcs[k].emitted && sv == S(o.funcs[k].name))
+    if (o.funcs[k].emitted && sv == S(o.funcs[k].name)) {
+#if defined(__hppa__) && defined(__LP64__)
+      if (k < o.fdesc.n && o.fdesc[k] >= 0)
+        return (void*)(uintptr_t)(L.relroVA + (u64)o.fdesc[k]);
+#endif
       return func(o, k);
+    }
   return nullptr;
 }
 
@@ -1445,7 +1461,7 @@ bool jitCompileIR(IRModule& M, Target& T, const CompileOptions& opt, JitImage& i
 }
 
 i64 jitCallMain(const JitImage& img, const Obj& o, u32 idx, u8 retTy, bool is64, bool args, intptr_t argc, char** argv) {
-  void* desc[3];
+  void* desc[4];
   void* code = entryOf(img, o, idx, desc);
 #if defined(_MSC_VER) && defined(_M_IX86)
   // the x87 at 64-bit precision, as the start code of an executable sets it

@@ -227,7 +227,7 @@ HPPA::HPPA(bool wide, bool k) : w64(wide), krnl(k) {
   setRelocs(relocRows);
   trap = 0;  // break 0,0
   trapBytes = 4;
-  name = w64 ? "hppa64" : (krnl ? "hppa-krnl" : "hppa");
+  name = w64 ? (krnl ? "hppa64-krnl" : "hppa64") : (krnl ? "hppa-krnl" : "hppa");
   elfMachine = 15;                       // EM_PARISC
   elfOsabi = 3;                          // ELFOSABI_GNU, as GCC on hppa-linux
   elfFlags = w64 ? 0x00080214 : 0x0210;  // EFA_PARISC_2_0 | EF_PARISC_WIDE, EFA_PARISC_1_1
@@ -371,12 +371,18 @@ void HPPA::operands(const MInst& m, Vec<u32>& uses, Vec<u32>& defs, bool& clobbe
   // by the slot address in r19, which the kernel keeps
   case ATOMIC_CAS:
     uses.push(26);
-    for (u32 r : {25, 24})
-      (m.aux == 8 ? defs : uses).push(r);
-    if (m.aux == 8)
-      uses.push(R19);
-    for (u32 r : {R1, R20, R21, R22, R23, RET0, RET1, R31})
-      defs.push(r);
+    if (krnl) {
+      uses.push(25);
+      uses.push(24);
+      defs.push(RET0);
+    } else {
+      for (u32 r : {25, 24})
+        (m.aux == 8 ? defs : uses).push(r);
+      if (m.aux == 8)
+        uses.push(R19);
+      for (u32 r : {R1, R20, R21, R22, R23, RET0, RET1, R31})
+        defs.push(r);
+    }
     break;
   case P_SC:
     uses.push(R20);
@@ -1343,15 +1349,9 @@ struct HppaEmitter : Emitter {
     // it equals exp (then again)
     case SYNC: b32(0x00000400); break;
     case ATOMIC_CAS: {
-      if (T.krnl) {  // krnl starts the marked instructions again when anything interrupts them before the store
-        static const u32 MARK = 0x4b520000;
-        b32(ldil(RET1, MARK));
-        b32(bl(R31, 0, false));              // b,l the ldw, %r31
-        b32(ldo(RET1, RET1, 12));            // ldo 12(%r29), %r29: their length
-        b32(memop(0x12, 26, RET0, 0));       // ldw 0(%r26), %r28
-        b32(cmpb(C_NE, RET0, 25, 0, true));  // cmpb,<>,n %r28, %r25, past the stw
-        b32(memop(0x1a, 26, 24, 0));         // stw %r24, 0(%r26)
-        b32(copy(R0, RET1));
+      if (T.krnl) {
+        // SMP-safe kernel-assisted CAS trap: r26=ptr, r25=expected, r24=desired -> r28=old
+        b32(m.aux == 8 ? 0x0000000au : 0x00000009u);  // break 10, 0 (64-bit) / break 9, 0 (32-bit)
         break;
       }
       bool dw = m.aux == 8;
@@ -1442,14 +1442,19 @@ void HPPA::emit(MFunc& f, Obj& o) {
 // argc in r25 and argv in r24, main takes them in r26 and r25
 void HPPA::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
   if (krnl) {
-    // krnl places [sp-8]=argc, [sp-4]=argv below the 64-byte-aligned upward-growing sp.
+    // krnl places [sp-2*word]=argc, [sp-word]=argv below the 64-byte-aligned upward-growing sp.
     if (args) {
-      putN(o.text, memop(0x12, SP, 26, -8), 4, true);  // ldw -8(sp), r26 (argc)
-      putN(o.text, memop(0x12, SP, 25, -4), 4, true);  // ldw -4(sp), r25 (argv)
+      if (w64) {
+        putN(o.text, dmem(false, false, SP, 26, -16), 4, true);  // ldd -16(sp), r26 (argc)
+        putN(o.text, dmem(false, false, SP, 25, -8), 4, true);   // ldd -8(sp), r25 (argv)
+      } else {
+        putN(o.text, memop(0x12, SP, 26, -8), 4, true);  // ldw -8(sp), r26 (argc)
+        putN(o.text, memop(0x12, SP, 25, -4), 4, true);  // ldw -4(sp), r25 (argv)
+      }
     }
-    putN(o.text, ldo(SP, SP, 64), 4, true);  // allocate main's 64-byte frame
-    o.relocs.push(Reloc{o.text.n, REL_PCREL17, RS_FUNC, mainIdx, 0});
-    putN(o.text, bl(RP, 0, false), 4, true);
+    putN(o.text, ldo(SP, SP, w64 ? 128 : 64), 4, true);  // allocate main's frame
+    o.relocs.push(Reloc{o.text.n, w64 ? REL_PCREL22 : REL_PCREL17, RS_FUNC, mainIdx, 0});
+    putN(o.text, w64 ? bl22(0, false) : bl(RP, 0, false), 4, true);
     putN(o.text, NOP, 4, true);
     // Save main's exit code in r19.
     if (!w64 && mainTy == IT_I64)
@@ -1463,10 +1468,10 @@ void HPPA::emitStart(Obj& o, u32 mainIdx, u8 mainTy, bool args) {
     putN(o.text, ldo(SP, SP, 1408), 4, true);   // advance sp past ring + frame
     putN(o.text, copy(26, R21), 4, true);       // r21 = cursor
     putN(o.text, ldo(26, R22, 1344), 4, true);  // r22 = end
-    // Zero loop: stw r0, 0(r21); ldo 4(r21), r21; comb,<< r21, r22, -16; nop
+    // Zero loop: stw r0, 0(r21); ldo 4(r21), r21; cmpb,<< r21, r22, -16; nop
     putN(o.text, memop(0x1a, R21, R0, 0), 4, true);
     putN(o.text, ldo(R21, R21, 4), 4, true);
-    putN(o.text, cmpb(C_LTU, R21, R22, -16, false), 4, true);
+    putN(o.text, cmpb(C_LTU | (w64 ? C_DW : 0), R21, R22, -16, false), 4, true);
     putN(o.text, NOP, 4, true);
     // Populate abi::IoRing: [r26+4]=1, [r26+16]=16, [r26+20]=15, [r26+64]=5 (kExit), [r26+92]=r19
     putN(o.text, ldo(R0, R21, 1), 4, true);
@@ -1581,3 +1586,4 @@ u8 HPPA::symKind(u16 op) {
 Target* targetHPPA() { return new hppa::HPPA(false); }
 Target* targetHPPAKrnl() { return new hppa::HPPA(false, true); }
 Target* targetHPPA64() { return new hppa::HPPA(true); }
+Target* targetHPPA64Krnl() { return new hppa::HPPA(true, true); }

@@ -950,7 +950,7 @@ struct Sel : ISel {
       break;
     case ::Op::AtomicCmpXchg:
       putMov(26, reg(i->args[0]));
-      if (i->size == 8) {
+      if (i->size == 8 && !T.krnl) {
         u32 s = selSlot(cachedSlot(casSlot, 16, 8));
         putS(STD, s, reg(i->args[1]), 0);
         putS(STD, s, reg(i->args[2]), 8);

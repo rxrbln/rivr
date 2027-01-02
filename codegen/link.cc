@@ -189,7 +189,7 @@ u32 pltStubSize(const ObjTarget& T) {
   case EM_68K:
     return 16;
   case EM_PARISC:
-    return T.is64 ? 0 : 32;
+    return 32;
   case EM_MIPS:
     return T.is64 ? 32 : 16;
   case EM_PPC64:
@@ -256,9 +256,24 @@ bool emitPltStub(Vec<u8>& plt, const ObjTarget& T, u64 pltVA, u64 gotSlotVA) {
     w32(0x4e800420u);
     return true;
   }
-  case EM_PARISC: {  // hppa (32-bit): load target from gotSlotVA, deref plabel if bit 30 (0x2) set, jump
-    if (T.is64)
-      return false;
+  case EM_PARISC: {
+    if (T.is64) {  // hppa64: PC-relative load of OPD from gotSlotVA, jump to entry with target %dp
+      i64 off = (i64)gotSlotVA - (i64)pltVA;
+      if (off != (i32)off)
+        fatal("PLT relocation out of range");
+      u32 hi = (u32)off >> 11, lo = (u32)off & 0x7ff;
+      u32 a21 = (hi >> 20 & 1) | (hi >> 9 & 0x7ff) << 1 | (hi >> 7 & 3) << 14 | (hi >> 2 & 0x1f) << 16 | (hi & 3) << 12;
+      w32(0x000014a1u);                                          // mfia %r1
+      w32(0x28000000u | (1u << 21) | a21);                       // addil L'(gotSlotVA - pltVA), %r1
+      w32(0x34000000u | (1u << 21) | (1u << 16) | (lo << 1));    // ldo R'(gotSlotVA - pltVA)(%r1), %r1
+      w32(0x50000000u | (1u << 21) | (31u << 16));               // ldd 0(%r1), %r31
+      w32(0x50000000u | (31u << 21) | (1u << 16) | (2u << 4));   // ldd 16(%r31), %r1
+      w32(0xe800d000u | (1u << 21));                             // bve (%r1)
+      w32(0x50000000u | (31u << 21) | (27u << 16) | (3u << 4));  // ldd 24(%r31), %r27
+      w32(0x08000240u);                                          // nop
+      return true;
+    }
+    // hppa (32-bit): load target from gotSlotVA, deref plabel if bit 30 (0x2) set, jump
     u32 hi = (u32)gotSlotVA >> 11, lo = (u32)gotSlotVA & 0x7ff;
     u32 a21 = (hi >> 20 & 1) | (hi >> 9 & 0x7ff) << 1 | (hi >> 7 & 3) << 14 | (hi >> 2 & 0x1f) << 16 | (hi & 3) << 12;
     w32(0x20000000u | (1u << 21) | a21);                                        // ldil L'gotSlotVA, %r1

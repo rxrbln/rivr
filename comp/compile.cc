@@ -2062,6 +2062,10 @@ RIVR_NOINLINE static void emitDataSections(IRModule& M, Target& T, const Compile
     desc(o.dataRelocs[k].skind, o.dataRelocs[k].sym);
   for (const Reloc& r : o.relocs)
     desc(r.skind, r.sym);
+  if (T.jit)
+    for (u32 k = 0; k < M.funcs.n; k++)
+      if (o.funcs[k].emitted)
+        desc(RS_FDESC, k);
 }
 
 // Bottom-up interprocedural isConst / isPure inference over private functions
