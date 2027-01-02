@@ -5488,6 +5488,14 @@ const log = [], proxy = new Proxy({ a: 1, b: 2, c: 3 }, { ownKeys(t) { log.push(
 Object.defineProperty(proxy, "b", { enumerable: false }); log.length = 0; for (const k in proxy) log.push(k); T("proxy", log, "keys,prototype,descriptor a,a,descriptor b,descriptor c,c");
 log.length = 0; for (const k in Object.create(proxy)) log.push(k); T("proxy as prototype", log, "keys,prototype,descriptor a,a,descriptor b,descriptor c,c");
 Object.defineProperty(Object.prototype, "extra", { value: 1, enumerable: true, configurable: true }); T("enumerable in Object.prototype", keys({ a: 1 }), "aextra"); Object.defineProperty(Object.prototype, "extra", { enumerable: false }); T("no longer", keys({ a: 1 }), "a"); delete Object.prototype.extra;
+class Base { } class Sub extends Base { } const sub = new Sub(); sub.a = 1; const own = Object.defineProperty({ a: 1, b: 2, c: 3 }, "b", { enumerable: false });
+for (let round = 0; round < 300; round++) {
+  T("nothing above", keys(sub), "a"); Base.prototype.z = 1; T("new above", keys(sub), "az"); Object.defineProperty(Base.prototype, "z", { enumerable: false }); T("hidden above", keys(sub), "a"); delete Base.prototype.z;
+  Object.setPrototypeOf(Sub.prototype, { y: 1 }); T("other prototype above", keys(sub), "ay"); Object.setPrototypeOf(Sub.prototype, Base.prototype); T("as before", keys(sub), "a");
+  Object.defineProperty(Base.prototype, "g", { get() { return 1; }, enumerable: true, configurable: true }); T("getter above", keys(sub), "ag"); delete Base.prototype.g;
+  const q = { a: 1 }; Object.defineProperty(q, "id", { value: round }); q.b = 2; T("own hidden", keys(q), "ab"); T("redefined", keys(own), "ac"); Object.defineProperty(q, "id2", { value: 1, enumerable: true }); q[7] = 1; T("with an index", keys(q), "7abid2");
+  const late = { }; T("empty", keys(Object.create(late)), ""); late.k = 1; T("no more", keys(Object.create(late)), "k");
+}
 )JS";
 
 // Functions and classes that take their name from a computed key

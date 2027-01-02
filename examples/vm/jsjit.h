@@ -2661,6 +2661,11 @@ struct JSIntrinsics {
     bool isDefault = false;
   };
   ReProtoFn reExecFn, reMatchFn, reReplaceFn, reSplitFn, reFlagFns;
+  // Prototypes without a property for a for-in loop, nor one above them, valid for one protoEpoch
+  struct {
+    const JSObject* proto = nullptr;
+    u64 epoch = 0;
+  } noKeys[4];
   // Pinned builtin method closures for JIT inlining
   JSVal fnArrPush = JS_UNDEF, fnArrPop = JS_UNDEF, fnArrForEach = JS_UNDEF, fnArrMap = JS_UNDEF, fnArrFilter = JS_UNDEF, fnArrReduce = JS_UNDEF, fnArrSome = JS_UNDEF,
         fnArrEvery = JS_UNDEF, fnArrFind = JS_UNDEF, fnArrFindIndex = JS_UNDEF, fnStrCharCodeAt = JS_UNDEF, fnStrCharAt = JS_UNDEF, fnStrIndexOf = JS_UNDEF,
