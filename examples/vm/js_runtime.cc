@@ -408,6 +408,21 @@ void JSIntlLocale::rebuildStrings() {
   }
 }
 
+void JSPromise::add(JobKind kind, JSObject* child, JSVal onFulfilled, JSVal onRejected, JSVal alsSnap) {
+  if (hasFirst) {
+    if (!more)
+      more = std::make_unique<std::vector<Reaction>>();
+    more->push_back({child, onFulfilled, onRejected, alsSnap, kind});
+    return;
+  }
+  hasFirst = true;
+  firstKind = kind;
+  firstChild = child;
+  firstFulfilled = onFulfilled;
+  firstRejected = onRejected;
+  firstAls = alsSnap;
+}
+
 // False without memory
 bool GenLocals::growIn(SmallArrDataPool& pool, u32 m) {
   if (m <= cap)
@@ -1503,11 +1518,11 @@ bool JSRuntime::isValMarked(JSVal v) const {
     case NK_PROMISE: {
       auto* pr = static_cast<JSPromise*>(o->nativeData);
       markVal(pr->result);
-      pr->forEachReaction([&](const JSPromise::Reaction& rc) {
-        markObj(rc.child);
-        markVal(rc.onFulfilled);
-        markVal(rc.onRejected);
-        markVal(rc.alsSnap);
+      pr->forEachReaction([&](JobKind, JSObject* child, JSVal onFulfilled, JSVal onRejected, JSVal alsSnap) {
+        markObj(child);
+        markVal(onFulfilled);
+        markVal(onRejected);
+        markVal(alsSnap);
       });
       break;
     }
@@ -2563,6 +2578,21 @@ void JSRuntime::markVal(JSVal v) {
     markClosure(asPtr<JSClosure>(v));
   else if (t == TAG_UPVAL)
     markUpval(asPtr<Upval>(v));
+}
+
+void JSRuntime::dropNative(JSObject& o) {
+  if (o.flags & OBJ_PACKED)
+    static_cast<JSPromise*>(o.nativeData)->~JSPromise();
+  else if (o.nativeKind == NK_PROMISE && o.nativeData)
+    recordPool.free(static_cast<JSPromise*>(o.nativeData));
+  else if (o.nativeKind == NK_GEN && o.nativeData)
+    static_cast<JSGenObj*>(o.nativeData)->locals.giveBack(arrDataPool), recordPool.free(static_cast<JSGenObj*>(o.nativeData));
+  else if (o.nativeKind == NK_SEQ_ITER && o.nativeData)
+    recordPool.free(static_cast<JSSeqIter*>(o.nativeData));
+  else if (o.nativeKind == NK_REGEXP && o.nativeData)
+    recordPool.free(static_cast<JSRegExp*>(o.nativeData));
+  else
+    destroyNativeObj(o);
 }
 
 [[gnu::noinline]] void JSRuntime::finalizeSlowObj(JSObject& o) {
@@ -7386,6 +7416,17 @@ JSVal JSRuntime::getProp(JSVal objVal, u32 pid, PropIC* ic) {
 }
 
 [[gnu::noinline]] void JSRuntime::growSlots(JSObject* o, u32 slot) {
+  if (o->flags & OBJ_PACKED) {
+    auto* packed = static_cast<JSPromise*>(o->nativeData);
+    *attachRecord<JSPromise, NK_PROMISE>(o) = std::move(*packed);
+    packed->~JSPromise();
+    o->flags &= ~OBJ_PACKED;
+    o->slots = o->inlineSlots;
+    o->cap = INLINE_SLOTS;
+    std::fill(o->inlineSlots, o->inlineSlots + INLINE_SLOTS, JS_UNDEF);
+    if (slot < INLINE_SLOTS)
+      return;
+  }
   const u32 ncap = std::max(o->cap * 2, slot + 1);
   u32 acap = 0;
   bool pooled = false;

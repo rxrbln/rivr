@@ -86,12 +86,9 @@ void JSRuntime::addReaction(JSObject* pObj, JSObject* child, JSVal onFulfilled, 
     addReactionJob(pr, child, onFulfilled, onRejected, als, kind);
     return;
   }
-  JSPromise::Reaction& rc = pr->add();
-  rc.child = child;
-  rc.onFulfilled = onFulfilled;
-  rc.onRejected = onRejected;
-  rc.alsSnap = als;
-  rc.kind = kind;
+  pr->add(kind, child, onFulfilled, onRejected, als);
+  if (pr->more)
+    ObjSlabPool::markSlow(pObj);
   wbObj(pObj);
 }
 

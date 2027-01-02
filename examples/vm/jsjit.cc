@@ -5585,6 +5585,29 @@ const end = it => { let r; do r = it.next(); while (!r.done); return r.value; };
   return ok;
 }
 
+static const char* const kPromisePropScript = R"JS(
+var bad = ["no end"]; const T = (n, got, want) => { if (String(got) !== String(want)) bad.push(n + ": " + got + " for " + want); };
+// promises with properties of their own, before and after they have jobs
+const late = []; const mk = () => { let r; const p = new Promise((k, j) => { r = [k, j]; }); late.push(r); return p; };
+class P extends Promise { a = 1; b = [2]; static get [Symbol.species]() { return Promise; } sum() { return this.a + this.b[0]; } }
+const add = (p, i) => { p.x = i; p.y = { i }; return p.x; };
+(async () => {
+  const log = []; let n = 0;
+  for (let i = 0; i < 400; i++) {
+    const p = mk(); for (let k = 0; k < i % 4; k++) p.then(v => n += v, () => n += 10); if (i % 3) add(p, i); p.then(v => n += v, v => n -= v); if (i % 5 === 0) for (let k = 0; k < 9; k++) p["k" + k] = k;
+    if (i % 2) late[i][0](1); else if (i % 4) late[i][1](2); else late[i][0](Promise.resolve(3)); await p.catch(() => 0);
+    if (i % 3) T("x" + i, [p.x, p.y.i], [i, i]); T("keys " + i, Object.keys(p).length, (i % 3 ? 2 : 0) + (i % 5 ? 0 : 9)); if (!(i % 7)) { delete p.x; T("gone", "x" in p, false); }
+    if (i % 50 === 0) { const big = []; for (let k = 0; k < 20000; k++) big.push({ k }); }
+  }
+  T("sum", n, 2700);
+  const s = []; for (let i = 0; i < 300; i++) { const p = new P(r => r(i)); s.push(p.sum() + await p); T("class", [p instanceof P, p.constructor === P, p.then(() => 1) instanceof P, Object.keys(p)], [true, true, false, "a,b"]); } T("fields", s.reduce((a, b) => a + b), 300 * 3 + 299 * 150);
+  const q = Promise.resolve(5); Object.defineProperty(q, "hidden", { value: 1 }); Object.defineProperty(q, "acc", { get() { return 7; }, enumerable: true }); Object.defineProperty(q, Symbol.toStringTag, { value: "Q" }); T("defined", [q.hidden, q.acc, String(q), Object.keys(q), await q], [1, 7, "[object Q]", "acc", 5]);
+  const f = Object.freeze(Promise.resolve(6)); try { "use strict"; f.x = 1; } catch (e) {} T("frozen", [f.x, await f], [undefined, 6]); const o = Object.setPrototypeOf(Promise.resolve(8), { z: 9 }); o.w = 1; T("proto", [o.z, o.w, await Promise.prototype.then.call(o, v => v)], [9, 1, 8]);
+  const own = Promise.resolve(1); own.then = function (a) { a("mine"); }; T("own then", [await own, await new Promise(r => r(own))], [1, "mine"]); const sp = Object.assign(Promise.resolve(2), { m: 1, n: 2 }); T("assign", [sp.m, sp.n, JSON.stringify(sp), await sp], [1, 2, '{"m":1,"n":2}', 2]);
+  const all = []; for (let i = 0; i < 2000; i++) { const p = mk(); all.push(p); for (let k = 0; k < 3; k++) p.then(() => n++); } n = 0; for (const r of late.slice(-2000)) r[0](1); await Promise.all(all); T("all", n, 6000);
+  bad.shift();
+})();
+)JS";
 static const char* const kEqualityScript = R"JS(
 var bad = []; const T = (n, got, want) => { if (String(got) !== String(want)) bad.push(n + ": " + got + " for " + want); };
 // loose and strict comparison of values of all types in hot code, and of two results of typeof
@@ -16138,6 +16161,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
     ok &= runScriptRegressions("classes evaluated again", {kClassAgainScript}, verifyIr);
     ok &= runScriptRegressions("exchanged prototypes", {kProtoSwapScript}, verifyIr);
     ok &= runScriptRegressions("late wide text", {kLateWideTextScript}, verifyIr);
+    ok &= runScriptRegressions("properties of promises", {kPromisePropScript}, verifyIr);
     ok &= runScriptRegressions("equality of all types", {kEqualityScript}, verifyIr);
     ok &= runScriptRegressions("generators with old caches", {kGenStaleScript}, verifyIr);
     ok &= runGenStaleRegressions();

@@ -759,6 +759,8 @@ void JSRuntime::makeGlobalObject(JSVal obj, u32 scope) {
   t->flags |= o->flags & ~kOfGc;
   t->nativeKind = std::exchange(o->nativeKind, (u8)NK_NONE);
   t->nativeData = std::exchange(o->nativeData, nullptr);
+  if (t->flags & OBJ_PACKED)
+    t->nativeData = t->inlineSlots;
   o->flags &= kOfGc;
   ObjSlabPool::markSlow(t);
   const auto move = [&](auto& table) {

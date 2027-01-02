@@ -131,8 +131,10 @@ inline constexpr u32 OBJ_KEPT_META = 4194304;                                   
 inline constexpr u32 OBJ_NEW_PROTO = 33554432;
 // Native with names that are not in its slots, see hasOddNames(): no cache of names takes it
 inline constexpr u32 OBJ_ODD = 16777216;
-static_assert((OBJ_CTOR_META | OBJ_KEPT_META | OBJ_HOST_KIND | OBJ_ODD | OBJ_NEW_PROTO) == 31u * OBJ_CTOR_META, "flags of objects have bits of their own");
-inline constexpr u32 OBJ_SLOW_SET = OBJ_PROTO | OBJ_HAS_ACC | OBJ_FROZEN | OBJ_PROXY | OBJ_HAS_META | OBJ_SEALED | OBJ_NONEXT | OBJ_DICT | OBJ_ARGS_META | OBJ_CONST_FOLDED | OBJ_EXOTIC_PROTO;
+// The places of its own properties hold its promise, which goes elsewhere when it gets the first one: see growSlots()
+inline constexpr u32 OBJ_PACKED = 67108864;
+static_assert((OBJ_CTOR_META | OBJ_KEPT_META | OBJ_HOST_KIND | OBJ_ODD | OBJ_NEW_PROTO | OBJ_PACKED) == 63u * OBJ_CTOR_META, "flags of objects have bits of their own");
+inline constexpr u32 OBJ_SLOW_SET = OBJ_PROTO | OBJ_HAS_ACC | OBJ_FROZEN | OBJ_PROXY | OBJ_HAS_META | OBJ_SEALED | OBJ_NONEXT | OBJ_DICT | OBJ_ARGS_META | OBJ_CONST_FOLDED | OBJ_EXOTIC_PROTO | OBJ_PACKED;
 inline constexpr u32 OBJ_MARK_EXTRA = OBJ_HAS_ACC | OBJ_NATIVE | OBJ_EXOTIC_PROTO | OBJ_HOST;  // more to mark than prototype and slots
 inline constexpr u32 DICT_THRESHOLD = 32;
 inline constexpr u32 ARR_HAS_PROPS = 8, ARR_FROZEN = 16, ARR_SEALED = 32, ARR_NONEXT = 64, ARR_HAS_HEAP = 128, ARR_SPARSE = 256, ARR_VAL_CACHED = 512, ARR_CUSTOM_PROTO = 1024, ARR_BIG_SPARSE = 2048, ARR_LEN_NONWRITABLE = 4096, ARR_HAS_NON_NUM = 8192, ARR_RE_MATCH = 16384, ARR_POOLED_DATA = 32768, ARR_HAS_NON_INT = 65536, ARR_I32 = 131072, ARR_HOST_LIST = 262144, ARR_OBJ_MONO = 524288, ARR_OBJ_POLY = 1048576;  // ARR_HOST_LIST: see arrSetHostList
@@ -2139,24 +2141,30 @@ struct JSPromise {
   State state = P_PENDING;
   bool handled = false;
   bool hasFirst = false;
+  JobKind firstKind = JOB_REACTION;
   JSVal result = JS_UNDEF;
-  Reaction first;  // most have no other
-  std::vector<Reaction> more;
+  // The first reaction, most have no other
+  JSObject* firstChild = nullptr;
+  JSVal firstFulfilled = JS_UNDEF, firstRejected = JS_UNDEF, firstAls = JS_UNDEF;
+  std::unique_ptr<std::vector<Reaction>> more;
 
-  Reaction& add() {
-    if (hasFirst)
-      return more.emplace_back();
-    hasFirst = true;
-    return first;
-  }
+  void add(JobKind kind, JSObject* child, JSVal onFulfilled, JSVal onRejected, JSVal alsSnap);
   template <class Fn>
   void forEachReaction(Fn&& fn) const {
     if (hasFirst)
-      fn(first);
-    for (const Reaction& r : more)
-      fn(r);
+      fn(firstKind, firstChild, firstFulfilled, firstRejected, firstAls);
+    if (more)
+      for (const Reaction& r : *more)
+        fn(r.kind, r.child, r.onFulfilled, r.onRejected, r.alsSnap);
+  }
+  void dropReactions() {
+    hasFirst = false;
+    firstChild = nullptr;
+    firstFulfilled = firstRejected = firstAls = JS_UNDEF;
+    more.reset();
   }
 };
+static_assert(sizeof(JSPromise) <= sizeof(JSObject::inlineSlots) && alignof(JSPromise) <= alignof(JSVal));
 enum ResumeKind : u8 { RESUME_NEXT = 0,
                        RESUME_THROW = 1,
                        RESUME_RETURN = 2 };
@@ -4567,18 +4575,7 @@ struct JSRuntime : JSIntrinsics {
   }
   void markVal(JSVal v);
 
-  void dropNative(JSObject& o) {
-    if (o.nativeKind == NK_PROMISE && o.nativeData)
-      recordPool.free(static_cast<JSPromise*>(o.nativeData));
-    else if (o.nativeKind == NK_GEN && o.nativeData)
-      static_cast<JSGenObj*>(o.nativeData)->locals.giveBack(arrDataPool), recordPool.free(static_cast<JSGenObj*>(o.nativeData));
-    else if (o.nativeKind == NK_SEQ_ITER && o.nativeData)
-      recordPool.free(static_cast<JSSeqIter*>(o.nativeData));
-    else if (o.nativeKind == NK_REGEXP && o.nativeData)
-      recordPool.free(static_cast<JSRegExp*>(o.nativeData));
-    else
-      destroyNativeObj(o);
-  }
+  void dropNative(JSObject& o);
   // As attachNative(), for what comes from recordPool
   template <class T, NativeKind K>
   T* attachRecord(JSObject* o) {
@@ -9862,8 +9859,11 @@ inline std::pair<JSVal, JSVal> makeResolveRejectPair(JSRuntime* rt, JSObject* pO
 
 inline JSObject* JSRuntime::newPromise() {
   maybeGC();
-  JSObject* o = newObject(0, promiseProto);
-  attachRecord<JSPromise, NK_PROMISE>(o);
+  JSObject* o = newObject(slowSetShapeFor(rootShapeForProto(promiseProto)), promiseProto);
+  o->cap = 0;
+  o->flags |= OBJ_NATIVE | OBJ_PACKED;
+  o->nativeKind = NK_PROMISE;
+  o->nativeData = new (o->inlineSlots) JSPromise;
   return o;
 }
 
@@ -9887,10 +9887,8 @@ inline Microtask& JSRuntime::newJob(JobKind kind, JSVal fn, JSVal arg) {
 
 // The jobs of a promise that has got its result
 inline void JSRuntime::settleReactions(JSPromise* pr) {
-  pr->forEachReaction([&](const JSPromise::Reaction& rc) { addReactionJob(pr, rc.child, rc.onFulfilled, rc.onRejected, rc.alsSnap, rc.kind); });
-  pr->hasFirst = false;
-  if (!pr->more.empty())
-    pr->more = {};
+  pr->forEachReaction([&](JobKind kind, JSObject* child, JSVal onFulfilled, JSVal onRejected, JSVal alsSnap) { addReactionJob(pr, child, onFulfilled, onRejected, alsSnap, kind); });
+  pr->dropReactions();
 }
 inline void JSRuntime::addReactionJob(const JSPromise* pr, JSObject* child, JSVal onFulfilled, JSVal onRejected, JSVal als, JobKind kind) {
   Microtask& mt = microtasks.add();
