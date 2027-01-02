@@ -10148,23 +10148,21 @@ void JitCode::finishIr(IRModule& M, bool verify) {
     irOwner[fi] = p;
   for (const auto& sp : jl.pendingHoSpecs)
     irOwner[sp.irFunc->index] = sp.method;
-  for (u32 fi = 0; fi < M.funcs.n; fi++)
-    if (JSProto* caller = irOwner[fi])
-      for (const Block* b : M.funcs[fi]->blocks)
-        for (const Inst* in : b->insts)
-          if (in->op == Op::Call && (u64)in->imm < irOwner.size() && irOwner[in->imm] && irOwner[in->imm] != caller)
-            addDepProto(irOwner[in->imm]->batchCallers, caller);
-
   for (const auto& e : extJitSyms)
     holds.push_back(e.first);
   for (const auto& e : numFuncs)
     holds.push_back(e.first);
-  for (const IRFunc* f : M.funcs)
-    for (const Block* b : f->blocks)
+  for (u32 fi = 0; fi < M.funcs.n; fi++) {
+    JSProto* const caller = irOwner[fi];
+    for (const Block* b : M.funcs[fi]->blocks)
       for (const Inst* in : b->insts)
-        if (in->op == Op::Const && in->ty != IT_F64)
-          if (JSProto* p = protoAt((uintptr_t)in->imm))
+        if (in->op == Op::Const) {
+          if (JSProto* p = in->ty != IT_F64 ? protoAt((uintptr_t)in->imm) : nullptr)
             holds.push_back(p);
+        } else if (in->op == Op::Call && caller && (u64)in->imm < irOwner.size() && irOwner[in->imm] && irOwner[in->imm] != caller) {
+          addDepProto(irOwner[in->imm]->batchCallers, caller);
+        }
+  }
   std::sort(holds.begin(), holds.end());
   holds.erase(std::unique(holds.begin(), holds.end()), holds.end());
 

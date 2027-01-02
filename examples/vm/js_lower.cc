@@ -22702,16 +22702,20 @@
   }
   // Prove on the lowered IR whether every reachable non-deopt return path avoids all calls and array-header mutations.
   if (!inl && !spec && !selfIn && osrPc == UINT32_MAX && !unifiedOsr && !isGen && f->blocks.n > 0) {
-    std::unordered_set<Block*> reachFwd, reachNorm;
+    u32 ids = 0;
+    for (const Block* b : f->blocks)
+      ids = std::max(ids, b->id + 1);
+    std::vector<u8> reachFwd(ids), reachNorm(ids);  // by number of the block
+    const auto first = [](std::vector<u8>& seen, const Block* b) { return !std::exchange(seen[b->id], 1); };
     std::vector<Block*> fq = {f->blocks[0]}, bq;
-    reachFwd.insert(f->blocks[0]);
+    first(reachFwd, f->blocks[0]);
     for (size_t qi = 0; qi < fq.size(); qi++) {
       Block* b = fq[qi];
       if (b->isDeopt)
         continue;
       for (u32 si = 0; si < b->succs.n; si++) {
         Block* sb = b->succs[si];
-        if (!sb->isDeopt && reachFwd.insert(sb).second)
+        if (!sb->isDeopt && first(reachFwd, sb))
           fq.push_back(sb);
       }
     }
@@ -22719,7 +22723,7 @@
       if (b->isDeopt || !b->insts.n)
         continue;
       Inst* tr = b->insts[b->insts.n - 1];
-      if (tr->op == Op::Ret && tr->imm != RET_NEVER && reachNorm.insert(b).second)
+      if (tr->op == Op::Ret && tr->imm != RET_NEVER && first(reachNorm, b))
         bq.push_back(b);
     }
     bool pureFast = !bq.empty();
@@ -22742,7 +22746,7 @@
       }
       for (u32 pi = 0; pi < b->preds.n && pureFast; pi++) {
         Block* pb = b->preds[pi];
-        if (reachFwd.count(pb) && reachNorm.insert(pb).second)
+        if (reachFwd[pb->id] && first(reachNorm, pb))
           bq.push_back(pb);
       }
     }
