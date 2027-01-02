@@ -1424,6 +1424,7 @@ JSRuntime::JitShare::~JitShare() {
 
 JSRuntime::~JSRuntime() {
   shutdownAsyncJit();
+  cancelAllAtomicWaiters();
   shutdownGcWorkers();
   {
     std::lock_guard<std::mutex> lk(gJsAsyncRegMu);

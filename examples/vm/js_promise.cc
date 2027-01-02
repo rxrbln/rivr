@@ -127,8 +127,13 @@ void JSRuntime::drainMicrotasks() {
     abortMicrotasksOnTimeout();
     return;
   }
+  drainReadyAtomicWaiters();
   u32 drained = 0;
-  while (!nextTicks.empty() || !microtasks.empty()) {
+  while (!nextTicks.empty() || !microtasks.empty() || hasReadyAtomicWaiters()) {
+    if (hasReadyAtomicWaiters())
+      drainReadyAtomicWaiters();
+    if (nextTicks.empty() && microtasks.empty())
+      break;
     if (execTimedOut) {
       abortMicrotasksOnTimeout();
       return;

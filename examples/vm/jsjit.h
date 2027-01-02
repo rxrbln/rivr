@@ -2505,11 +2505,17 @@ struct JSAbortSignal {
   JSVal onabort = JS_UNDEF;
   std::vector<JSObject*> dependents;
 };
+#ifdef RIVR_JS_WASM
+namespace rivr_wasm { struct AsyncAtomicWait; }
+#endif
 struct AtomicWaiter {
   const void* addr = nullptr;
   JSObject* promiseObj = nullptr;
   u32 timerId = 0;
   bool resolved = false;
+#ifdef RIVR_JS_WASM
+  std::shared_ptr<rivr_wasm::AsyncAtomicWait> token;
+#endif
 };
 struct JSHash {
   u8 alg = 0;  // 0=sha256, 1=sha512, 2=sha1, 3=md5
@@ -4037,6 +4043,10 @@ struct JSRuntime : JSIntrinsics {
     return false;
   }
   std::vector<AtomicWaiter> atomicWaiters;
+  std::function<void()> hostWakeup;
+  bool hasReadyAtomicWaiters() const;
+  void drainReadyAtomicWaiters();
+  void cancelAllAtomicWaiters();
   std::unordered_set<u32> cancelledTimers;
   std::unordered_map<std::string, double> consoleTimers;
   std::unordered_map<std::string, u64> consoleCounts;

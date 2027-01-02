@@ -2172,14 +2172,48 @@ JSVal runAtomicsOp(JSRuntime* rt, AtomicOpKind op, const JSVal* a, u32 n) {
   JSTypedArray* t = nullptr;
   size_t idx = 0;
   bool isShared = false;
-  validateAtomicsWaitTarget(rt, a, n, true, t, idx, isShared);
+  const void* addr = validateAtomicsWaitTarget(rt, a, n, true, t, idx, isShared);
   JSVal expVal = n > 2 ? a[2] : JS_UNDEF;
-  bool eq = atomicsMatchesExpected(rt, t, idx, expVal);
+  int64_t exp64 = 0;
+  int32_t exp32 = 0;
+  if (t->kind == TA_I64) {
+    exp64 = bigFromVal(rt->toBigIntValue(expVal)).toI64();
+  } else {
+    exp32 = toInt32(fromNum(rt->toNumberVal(expVal)));
+  }
   double timeout = INFINITY;
   if (n > 3 && a[3] != JS_UNDEF) {
     double tv = rt->toNumberVal(a[3]);
     timeout = std::isnan(tv) ? INFINITY : std::max(0.0, tv);
   }
+  atomicsAgain(rt, t, idx);
+  addr = (const uint8_t*)t->data + idx * taElemSize(t->kind);
+#ifdef RIVR_JS_WASM
+  int64_t timeoutNs = -1;
+  if (std::isfinite(timeout)) {
+    const double ns = timeout * 1e6;
+    timeoutNs = ns >= (double)INT64_MAX ? INT64_MAX : (int64_t)ns;
+  }
+  auto pollStop = [](void* d) -> bool {
+    auto* r = static_cast<JSRuntime*>(d);
+    return r->pastDeadline();
+  };
+  int32_t rc = (t->kind == TA_I64)
+      ? rivr_wasm::globalAtomicWait64(addr, exp64, timeoutNs, pollStop, rt)
+      : rivr_wasm::globalAtomicWait32(addr, exp32, timeoutNs, pollStop, rt);
+  if (rc == -2) {
+    rt->execTimedOut = true;
+    rt->throwRangeError("Script execution timed out");
+  }
+  if (rc == 0)
+    return fromPtr(TAG_STR, rt->newString("ok"));
+  if (rc == 1)
+    return fromPtr(TAG_STR, rt->newString("not-equal"));
+  return fromPtr(TAG_STR, rt->newString("timed-out"));
+#else
+  bool eq = (t->kind == TA_I64)
+      ? (__atomic_load_n((int64_t*)t->data + idx, __ATOMIC_SEQ_CST) == exp64)
+      : (__atomic_load_n((int32_t*)t->data + idx, __ATOMIC_SEQ_CST) == exp32);
   if (!eq)
     return fromPtr(TAG_STR, rt->newString("not-equal"));
   if (timeout > 0.0 && std::isfinite(timeout)) {
@@ -2187,15 +2221,62 @@ JSVal runAtomicsOp(JSRuntime* rt, AtomicOpKind op, const JSVal* a, u32 n) {
     std::this_thread::sleep_for(std::chrono::microseconds((int64_t)(waitMs * 1000.0)));
   }
   return fromPtr(TAG_STR, rt->newString("timed-out"));
+#endif
+}
+
+bool JSRuntime::hasReadyAtomicWaiters() const {
+#ifdef RIVR_JS_WASM
+  for (const auto& aw : atomicWaiters)
+    if (!aw.resolved && aw.token && aw.token->notified.load(std::memory_order_acquire))
+      return true;
+#endif
+  return false;
+}
+
+void JSRuntime::drainReadyAtomicWaiters() {
+#ifdef RIVR_JS_WASM
+  for (size_t i = 0; i < atomicWaiters.size();) {
+    if (!atomicWaiters[i].resolved && atomicWaiters[i].token &&
+        atomicWaiters[i].token->notified.load(std::memory_order_acquire)) {
+      AtomicWaiter aw = std::move(atomicWaiters[i]);
+      atomicWaiters.erase(atomicWaiters.begin() + (ptrdiff_t)i);
+      if (aw.timerId != 0) {
+        cancelledTimers.insert(aw.timerId);
+        for (auto& tm : timers)
+          if (tm.id == aw.timerId)
+            tm.cancelled = true;
+      }
+      resolvePromise(aw.promiseObj, fromPtr(TAG_STR, newString("ok")));
+    } else {
+      i++;
+    }
+  }
+#endif
+}
+
+void JSRuntime::cancelAllAtomicWaiters() {
+#ifdef RIVR_JS_WASM
+  for (auto& aw : atomicWaiters)
+    if (aw.token)
+      rivr_wasm::globalAtomicCancelAsync(aw.addr, aw.token);
+#endif
+  atomicWaiters.clear();
 }
 
 [[gnu::noinline, gnu::cold]] JSVal natAtomicsWaitTimeoutCb(JSRuntime* rt, JSVal, const JSVal*, u32) {
   JSObject* pObj = asPtr<JSObject>(rt->curNativeCl->upvals[0]->val);
   for (size_t i = 0; i < rt->atomicWaiters.size(); i++) {
     if (rt->atomicWaiters[i].promiseObj == pObj && !rt->atomicWaiters[i].resolved) {
-      rt->atomicWaiters[i].resolved = true;
+      AtomicWaiter aw = std::move(rt->atomicWaiters[i]);
       rt->atomicWaiters.erase(rt->atomicWaiters.begin() + (ptrdiff_t)i);
-      rt->resolvePromise(pObj, fromPtr(TAG_STR, rt->newString("timed-out")));
+      bool wasNotified = false;
+#ifdef RIVR_JS_WASM
+      if (aw.token) {
+        rivr_wasm::globalAtomicCancelAsync(aw.addr, aw.token);
+        wasNotified = aw.token->notified.load(std::memory_order_acquire);
+      }
+#endif
+      rt->resolvePromise(pObj, fromPtr(TAG_STR, rt->newString(wasNotified ? "ok" : "timed-out")));
       break;
     }
   }
@@ -2208,12 +2289,19 @@ JSVal runAtomicsOp(JSRuntime* rt, AtomicOpKind op, const JSVal* a, u32 n) {
   bool isShared = false;
   const void* addr = validateAtomicsWaitTarget(rt, a, n, true, t, idx, isShared);
   JSVal expVal = n > 2 ? a[2] : JS_UNDEF;
-  bool eq = atomicsMatchesExpected(rt, t, idx, expVal);
+  int64_t exp64 = 0;
+  int32_t exp32 = 0;
+  if (t->kind == TA_I64)
+    exp64 = bigFromVal(rt->toBigIntValue(expVal)).toI64();
+  else
+    exp32 = toInt32(fromNum(rt->toNumberVal(expVal)));
   double timeout = INFINITY;
   if (n > 3 && a[3] != JS_UNDEF) {
     double tv = rt->toNumberVal(a[3]);
     timeout = std::isnan(tv) ? INFINITY : std::max(0.0, tv);
   }
+  atomicsAgain(rt, t, idx);
+  addr = (const uint8_t*)t->data + idx * taElemSize(t->kind);
   auto makeRes = [&](bool isAsync, JSVal val) {
     JSObject* o = rt->newObject(0, rt->objProto);
     JSVal roots[2] = {fromPtr(TAG_OBJ, o), val};
@@ -2224,10 +2312,27 @@ JSVal runAtomicsOp(JSRuntime* rt, AtomicOpKind op, const JSVal* a, u32 n) {
     rt->gcTop = gf.prev;
     return roots[0];
   };
+#ifdef RIVR_JS_WASM
+  if (timeout == 0.0) {
+    bool eq = (t->kind == TA_I64)
+        ? (__atomic_load_n((int64_t*)t->data + idx, __ATOMIC_SEQ_CST) == exp64)
+        : (__atomic_load_n((int32_t*)t->data + idx, __ATOMIC_SEQ_CST) == exp32);
+    return makeRes(false, fromPtr(TAG_STR, rt->newString(eq ? "timed-out" : "not-equal")));
+  }
+  auto token = (t->kind == TA_I64)
+      ? rivr_wasm::globalAtomicWaitAsync64(addr, exp64, rt->hostWakeup)
+      : rivr_wasm::globalAtomicWaitAsync32(addr, exp32, rt->hostWakeup);
+  if (!token)
+    return makeRes(false, fromPtr(TAG_STR, rt->newString("not-equal")));
+#else
+  bool eq = (t->kind == TA_I64)
+      ? (__atomic_load_n((int64_t*)t->data + idx, __ATOMIC_SEQ_CST) == exp64)
+      : (__atomic_load_n((int32_t*)t->data + idx, __ATOMIC_SEQ_CST) == exp32);
   if (!eq)
     return makeRes(false, fromPtr(TAG_STR, rt->newString("not-equal")));
   if (timeout == 0.0)
     return makeRes(false, fromPtr(TAG_STR, rt->newString("timed-out")));
+#endif
   JSObject* p = rt->newPromise();
   JSVal pv = fromPtr(TAG_OBJ, p);
   GcFrame gf{rt->gcTop, &pv, 1};
@@ -2244,7 +2349,11 @@ JSVal runAtomicsOp(JSRuntime* rt, AtomicOpKind op, const JSVal* a, u32 n) {
     tm.fn = fromPtr(TAG_FUNC, cb);
     rt->pushTimer(std::move(tm));
   }
+#ifdef RIVR_JS_WASM
+  rt->atomicWaiters.push_back(AtomicWaiter{addr, p, tid, false, std::move(token)});
+#else
   rt->atomicWaiters.push_back(AtomicWaiter{addr, p, tid, false});
+#endif
   rt->gcTop = gf.prev;
   return makeRes(true, pv);
 }
@@ -2264,7 +2373,11 @@ JSVal runAtomicsOp(JSRuntime* rt, AtomicOpKind op, const JSVal* a, u32 n) {
   }
   if (!isShared || count == 0)
     return fromNum(0.0);
-  u32 woken = 0;
+  uint64_t woken = 0;
+#ifdef RIVR_JS_WASM
+  woken += rivr_wasm::globalAtomicNotify(addr, (uint32_t)std::min<uint64_t>(count, UINT32_MAX));
+  rt->drainReadyAtomicWaiters();
+#else
   for (size_t i = 0; i < rt->atomicWaiters.size() && woken < count;) {
     if (!rt->atomicWaiters[i].resolved && rt->atomicWaiters[i].addr == addr) {
       AtomicWaiter aw = rt->atomicWaiters[i];
@@ -2281,6 +2394,7 @@ JSVal runAtomicsOp(JSRuntime* rt, AtomicOpKind op, const JSVal* a, u32 n) {
       i++;
     }
   }
+#endif
   return fromNum((double)woken);
 }
 

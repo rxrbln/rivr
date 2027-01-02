@@ -453,101 +453,229 @@ void Memory::addGrowCallback(GrowCallback cb) {
   _callbacks.push_back(std::move(cb));
 }
 
-int32_t Memory::atomicWait32(uint64_t addr, int32_t expected, int64_t timeoutNs) {
-  if (!_shared || !_base || !_waiters || addr > byteSize() || byteSize() - addr < 4)
+namespace {
+struct GlobalAtomicsWaiter {
+  struct Waiter {
+    std::condition_variable cv;
+    bool notified = false;
+  };
+  struct Entry {
+    Waiter* sync = nullptr;
+    std::shared_ptr<AsyncAtomicWait> async;
+  };
+  std::mutex mu;
+  std::unordered_map<const void*, std::deque<Entry>> queues;
+};
+GlobalAtomicsWaiter& globalAtomics() {
+  static GlobalAtomicsWaiter table;
+  return table;
+}
+thread_local void (*gAtomicWaitObserver)(bool, void*) = nullptr;
+thread_local void* gAtomicWaitObserverData = nullptr;
+
+struct AtomicWaitScope {
+  bool active = false;
+  AtomicWaitScope() {
+    if (gAtomicWaitObserver) {
+      active = true;
+      gAtomicWaitObserver(true, gAtomicWaitObserverData);
+    }
+  }
+  ~AtomicWaitScope() {
+    if (active && gAtomicWaitObserver)
+      gAtomicWaitObserver(false, gAtomicWaitObserverData);
+  }
+};
+
+template <typename T, typename LoadFn>
+int32_t globalAtomicWaitImpl(const void* addr, T expected, int64_t timeoutNs, LoadFn&& loadVal,
+                             bool (*shouldStop)(void*), void* stopData) {
+  if (!addr)
     return -1;
-  std::unique_lock<std::mutex> lk(_waiters->mu);
-  int32_t cur = (int32_t)leToHost32(__atomic_load_n(reinterpret_cast<const uint32_t*>(_base + (size_t)addr), __ATOMIC_SEQ_CST));
-  if (cur != expected)
+  auto& g = globalAtomics();
+  std::unique_lock<std::mutex> lk(g.mu);
+  if (loadVal(addr) != expected)
     return 1;
   if (timeoutNs == 0)
     return 2;
 
-  WaitState::Waiter w;
-  auto& q = _waiters->queues[addr];
-  q.push_back(&w);
+  AtomicWaitScope waitScope;
+  GlobalAtomicsWaiter::Waiter w;
+  g.queues[addr].push_back(GlobalAtomicsWaiter::Entry{&w, nullptr});
 
-  if (timeoutNs < 0) {
-    w.cv.wait(lk, [&] { return w.notified; });
-    return 0;
-  }
-
-  bool ok = w.cv.wait_for(lk, std::chrono::nanoseconds(timeoutNs), [&] { return w.notified; });
-  if (ok)
-    return 0;
-
-  auto it = _waiters->queues.find(addr);
-  if (it != _waiters->queues.end()) {
-    auto& dq = it->second;
-    for (auto dit = dq.begin(); dit != dq.end(); ++dit) {
-      if (*dit == &w) {
-        dq.erase(dit);
-        break;
+  auto removeWaiter = [&]() {
+    auto it = g.queues.find(addr);
+    if (it != g.queues.end()) {
+      auto& dq = it->second;
+      for (auto dit = dq.begin(); dit != dq.end(); ++dit) {
+        if (dit->sync == &w) {
+          dq.erase(dit);
+          break;
+        }
       }
+      if (dq.empty())
+        g.queues.erase(it);
     }
-    if (dq.empty())
-      _waiters->queues.erase(it);
+  };
+
+  const bool hasDeadline = timeoutNs > 0;
+  const auto deadline = hasDeadline
+      ? std::chrono::steady_clock::now() + std::chrono::nanoseconds(timeoutNs)
+      : std::chrono::steady_clock::time_point{};
+  constexpr auto kPollSlice = std::chrono::milliseconds(20);
+
+  for (;;) {
+    if (shouldStop && shouldStop(stopData)) {
+      removeWaiter();
+      return -2;
+    }
+    if (!hasDeadline) {
+      if (shouldStop) {
+        if (w.cv.wait_for(lk, kPollSlice, [&] { return w.notified; }))
+          return 0;
+      } else {
+        w.cv.wait(lk, [&] { return w.notified; });
+        return 0;
+      }
+    } else {
+      const auto now = std::chrono::steady_clock::now();
+      if (now >= deadline) {
+        removeWaiter();
+        return 2;
+      }
+      const auto rem = deadline - now;
+      const auto slice = (shouldStop && rem > kPollSlice) ? kPollSlice : rem;
+      if (w.cv.wait_for(lk, slice, [&] { return w.notified; }))
+        return 0;
+    }
   }
-  return 2;
 }
 
-int32_t Memory::atomicWait64(uint64_t addr, int64_t expected, int64_t timeoutNs) {
-  if (!_shared || !_base || !_waiters || addr > byteSize() || byteSize() - addr < 8)
-    return -1;
-  std::unique_lock<std::mutex> lk(_waiters->mu);
-  int64_t cur = (int64_t)leToHost64(__atomic_load_n(reinterpret_cast<const uint64_t*>(_base + (size_t)addr), __ATOMIC_SEQ_CST));
-  if (cur != expected)
-    return 1;
-  if (timeoutNs == 0)
-    return 2;
+template <typename T, typename LoadFn>
+std::shared_ptr<AsyncAtomicWait> globalAtomicWaitAsyncImpl(const void* addr, T expected, LoadFn&& loadVal,
+                                                           std::function<void()> wakeup) {
+  if (!addr)
+    return nullptr;
+  auto& g = globalAtomics();
+  std::lock_guard<std::mutex> lk(g.mu);
+  if (loadVal(addr) != expected)
+    return nullptr;
+  auto tok = std::make_shared<AsyncAtomicWait>();
+  tok->wakeup = std::move(wakeup);
+  g.queues[addr].push_back(GlobalAtomicsWaiter::Entry{nullptr, tok});
+  return tok;
+}
+}  // namespace
 
-  WaitState::Waiter w;
-  auto& q = _waiters->queues[addr];
-  q.push_back(&w);
+int32_t globalAtomicWait32(const void* addr, int32_t expected, int64_t timeoutNs,
+                           bool (*shouldStop)(void*), void* stopData) {
+  return globalAtomicWaitImpl(addr, expected, timeoutNs, [](const void* p) -> int32_t {
+    return (int32_t)leToHost32(__atomic_load_n(reinterpret_cast<const uint32_t*>(p), __ATOMIC_SEQ_CST));
+  }, shouldStop, stopData);
+}
 
-  if (timeoutNs < 0) {
-    w.cv.wait(lk, [&] { return w.notified; });
-    return 0;
+int32_t globalAtomicWait64(const void* addr, int64_t expected, int64_t timeoutNs,
+                           bool (*shouldStop)(void*), void* stopData) {
+  return globalAtomicWaitImpl(addr, expected, timeoutNs, [](const void* p) -> int64_t {
+    return (int64_t)leToHost64(__atomic_load_n(reinterpret_cast<const uint64_t*>(p), __ATOMIC_SEQ_CST));
+  }, shouldStop, stopData);
+}
+
+std::shared_ptr<AsyncAtomicWait> globalAtomicWaitAsync32(const void* addr, int32_t expected,
+                                                         std::function<void()> wakeup) {
+  return globalAtomicWaitAsyncImpl(addr, expected, [](const void* p) -> int32_t {
+    return (int32_t)leToHost32(__atomic_load_n(reinterpret_cast<const uint32_t*>(p), __ATOMIC_SEQ_CST));
+  }, std::move(wakeup));
+}
+
+std::shared_ptr<AsyncAtomicWait> globalAtomicWaitAsync64(const void* addr, int64_t expected,
+                                                         std::function<void()> wakeup) {
+  return globalAtomicWaitAsyncImpl(addr, expected, [](const void* p) -> int64_t {
+    return (int64_t)leToHost64(__atomic_load_n(reinterpret_cast<const uint64_t*>(p), __ATOMIC_SEQ_CST));
+  }, std::move(wakeup));
+}
+
+void globalAtomicCancelAsync(const void* addr, const std::shared_ptr<AsyncAtomicWait>& token) {
+  if (!token)
+    return;
+  token->cancelled.store(true, std::memory_order_release);
+  if (!addr)
+    return;
+  auto& g = globalAtomics();
+  std::lock_guard<std::mutex> lk(g.mu);
+  auto it = g.queues.find(addr);
+  if (it == g.queues.end())
+    return;
+  auto& dq = it->second;
+  for (auto dit = dq.begin(); dit != dq.end(); ++dit) {
+    if (dit->async == token) {
+      dq.erase(dit);
+      break;
+    }
   }
+  if (dq.empty())
+    g.queues.erase(it);
+}
 
-  bool ok = w.cv.wait_for(lk, std::chrono::nanoseconds(timeoutNs), [&] { return w.notified; });
-  if (ok)
+uint32_t globalAtomicNotify(const void* addr, uint32_t count) {
+  if (!addr || count == 0)
     return 0;
-
-  auto it = _waiters->queues.find(addr);
-  if (it != _waiters->queues.end()) {
+  std::vector<std::function<void()>> wakeups;
+  uint32_t woken = 0;
+  {
+    auto& g = globalAtomics();
+    std::lock_guard<std::mutex> lk(g.mu);
+    auto it = g.queues.find(addr);
+    if (it == g.queues.end())
+      return 0;
     auto& dq = it->second;
-    for (auto dit = dq.begin(); dit != dq.end(); ++dit) {
-      if (*dit == &w) {
-        dq.erase(dit);
-        break;
+    while (woken < count && !dq.empty()) {
+      auto e = std::move(dq.front());
+      dq.pop_front();
+      if (e.sync) {
+        e.sync->notified = true;
+        e.sync->cv.notify_one();
+        woken++;
+      } else if (e.async) {
+        if (!e.async->cancelled.load(std::memory_order_acquire) &&
+            !e.async->notified.exchange(true, std::memory_order_acq_rel)) {
+          if (e.async->wakeup)
+            wakeups.push_back(e.async->wakeup);
+          woken++;
+        }
       }
     }
     if (dq.empty())
-      _waiters->queues.erase(it);
+      g.queues.erase(it);
   }
-  return 2;
+  for (const auto& cb : wakeups)
+    cb();
+  return woken;
+}
+
+void setAtomicWaitObserver(void (*fn)(bool waiting, void* data), void* data) {
+  gAtomicWaitObserver = fn;
+  gAtomicWaitObserverData = data;
+}
+
+int32_t Memory::atomicWait32(uint64_t addr, int32_t expected, int64_t timeoutNs,
+                             bool (*shouldStop)(void*), void* stopData) {
+  if (!_shared || !_base || addr > byteSize() || byteSize() - addr < 4)
+    return -1;
+  return globalAtomicWait32(_base + (size_t)addr, expected, timeoutNs, shouldStop, stopData);
+}
+
+int32_t Memory::atomicWait64(uint64_t addr, int64_t expected, int64_t timeoutNs,
+                             bool (*shouldStop)(void*), void* stopData) {
+  if (!_shared || !_base || addr > byteSize() || byteSize() - addr < 8)
+    return -1;
+  return globalAtomicWait64(_base + (size_t)addr, expected, timeoutNs, shouldStop, stopData);
 }
 
 uint32_t Memory::atomicNotify(uint64_t addr, uint32_t count) {
-  if (!_shared || !_waiters || count == 0)
+  if (!_shared || !_base || count == 0 || addr > byteSize() || byteSize() - addr < 4)
     return 0;
-  std::lock_guard<std::mutex> lk(_waiters->mu);
-  auto it = _waiters->queues.find(addr);
-  if (it == _waiters->queues.end())
-    return 0;
-  auto& dq = it->second;
-  uint32_t woken = 0;
-  while (woken < count && !dq.empty()) {
-    WaitState::Waiter* w = dq.front();
-    dq.pop_front();
-    w->notified = true;
-    w->cv.notify_one();
-    woken++;
-  }
-  if (dq.empty())
-    _waiters->queues.erase(it);
-  return woken;
+  return globalAtomicNotify(_base + (size_t)addr, count);
 }
 
 // ============================================================================
@@ -1963,7 +2091,12 @@ int32_t rivr_wasm_atomic_wait32(WasmCtx* ctx, uint32_t memIdx, uint64_t addr, in
   auto mem = ctx->inst->memory(memIdx);
   if (!mem || !mem->isShared())
     rivr_wasm_trap(ctx, TRAP_HOST_ERROR);
-  return mem->atomicWait32(addr, expected, timeoutNs);
+  int32_t res = mem->atomicWait32(addr, expected, timeoutNs, [](void* d) -> bool {
+    return static_cast<Instance*>(d)->checkStop();
+  }, ctx->inst);
+  if (res == -2)
+    rivr_wasm_trap(ctx, TRAP_ENDED);
+  return res;
 }
 
 int32_t rivr_wasm_atomic_wait64(WasmCtx* ctx, uint32_t memIdx, uint64_t addr, int64_t expected, int64_t timeoutNs) {
@@ -1971,7 +2104,12 @@ int32_t rivr_wasm_atomic_wait64(WasmCtx* ctx, uint32_t memIdx, uint64_t addr, in
   auto mem = ctx->inst->memory(memIdx);
   if (!mem || !mem->isShared())
     rivr_wasm_trap(ctx, TRAP_HOST_ERROR);
-  return mem->atomicWait64(addr, expected, timeoutNs);
+  int32_t res = mem->atomicWait64(addr, expected, timeoutNs, [](void* d) -> bool {
+    return static_cast<Instance*>(d)->checkStop();
+  }, ctx->inst);
+  if (res == -2)
+    rivr_wasm_trap(ctx, TRAP_ENDED);
+  return res;
 }
 
 void rivr_wasm_atomic_fence() {

@@ -683,8 +683,10 @@ public:
   using GrowCallback = std::function<void(uint8_t* newBase, size_t newBytes, bool shared)>;
   void addGrowCallback(GrowCallback cb);
 
-  int32_t atomicWait32(uint64_t addr, int32_t expected, int64_t timeoutNs);
-  int32_t atomicWait64(uint64_t addr, int64_t expected, int64_t timeoutNs);
+  int32_t atomicWait32(uint64_t addr, int32_t expected, int64_t timeoutNs,
+                       bool (*shouldStop)(void*) = nullptr, void* stopData = nullptr);
+  int32_t atomicWait64(uint64_t addr, int64_t expected, int64_t timeoutNs,
+                       bool (*shouldStop)(void*) = nullptr, void* stopData = nullptr);
   uint32_t atomicNotify(uint64_t addr, uint32_t count);
 
 private:
@@ -1070,6 +1072,7 @@ public:
   uint64_t arrayNew(uint32_t typeIdx, uint32_t n) { return arrayOf(_mod->rtts[typeIdx], n); }
   uint64_t arrayNewSeg(uint32_t typeIdx, uint32_t segIdx, uint32_t from, uint32_t n);
   int32_t pollHost();
+  bool checkStop() const { return _poll && _poll(); }
   void markRoots(GcHeap& heap) const;  // what globals, tables, segments, exceptions and the buffers refer to
   void syncCtx();
   void placeMemory(const Memory& mem, size_t bytes);  // called with the lock of the memory, from any thread
@@ -1194,5 +1197,25 @@ void rivr_wasm_simd_load_ext(WasmCtx* ctx, uint32_t memIdx, uint32_t subop, uint
 void rivr_wasm_simd_load_lane(WasmCtx* ctx, uint32_t memIdx, uint32_t subop, uint64_t addr, const V128* src, uint32_t lane, V128* dst);
 void rivr_wasm_simd_store_lane(WasmCtx* ctx, uint32_t memIdx, uint32_t subop, uint64_t addr, const V128* src, uint32_t lane);
 }
+
+struct AsyncAtomicWait {
+  std::atomic<bool> notified{false};
+  std::atomic<bool> cancelled{false};
+  std::function<void()> wakeup;
+};
+
+// Process-wide cross-thread Atomics wait/notify table shared by Wasm memory.atomic.wait/notify and JS Atomics.wait/waitAsync/notify.
+// Returns 0 (ok), 1 (not-equal), 2 (timed-out), or -2 (aborted by shouldStop).
+int32_t globalAtomicWait32(const void* addr, int32_t expected, int64_t timeoutNs,
+                           bool (*shouldStop)(void*) = nullptr, void* stopData = nullptr);
+int32_t globalAtomicWait64(const void* addr, int64_t expected, int64_t timeoutNs,
+                           bool (*shouldStop)(void*) = nullptr, void* stopData = nullptr);
+std::shared_ptr<AsyncAtomicWait> globalAtomicWaitAsync32(const void* addr, int32_t expected,
+                                                         std::function<void()> wakeup = {});
+std::shared_ptr<AsyncAtomicWait> globalAtomicWaitAsync64(const void* addr, int64_t expected,
+                                                         std::function<void()> wakeup = {});
+void globalAtomicCancelAsync(const void* addr, const std::shared_ptr<AsyncAtomicWait>& token);
+uint32_t globalAtomicNotify(const void* addr, uint32_t count);
+void setAtomicWaitObserver(void (*fn)(bool waiting, void* data), void* data);
 
 }  // namespace rivr_wasm
