@@ -1684,6 +1684,7 @@ bool setProtoCore(JSRuntime* rt, JSVal objVal, JSVal protoVal, bool throwOnFail)
       cl->props = rt->newObject(0, rt->funcProtoFor(cl));
       JSRuntime::wbClosure(cl);
     }
+    rt->dropPlainCtor(cl);
     if (isTag(protoVal, TAG_FUNC)) {
       cl->superCtor = protoVal;
       JSRuntime::wbClosure(cl);

@@ -992,6 +992,8 @@ void JSRuntime::dropDeadFunctions() {
     todo.pop_back();
     for (const JSProto* q : p->subProtos)
       use(q);
+    use(p->plainCtor);
+    use(p->plainOf);
     for (auto [it, end] = codeOf.equal_range(p); it != end; ++it)
       useCode(it->second);
   }
@@ -1916,6 +1918,41 @@ uintptr_t js_promote_tier3(JSRuntime* rt, JSProto* p) {
   else if (!p->asyncQueued && !rt->isOwnAsyncJitFull())
     p->jitTier3Tried = true;
   return 0;
+}
+
+// A class without a constructor gives its arguments to the one above as a list. Where that does not see how many
+// there are, from the next object on the body with parameters is used, which can be compiled into its callers
+bool JSRuntime::takePlainCtor(JSClosure* cl) {
+  const JSProto* p = cl->proto;
+  if (!p || cl->native || p->plainOf || !p->plainCtor || !isTag(cl->superCtor, TAG_FUNC))
+    return p && p->plainOf;
+  JSClosure* sup = asPtr<JSClosure>(cl->superCtor);
+  if (sup->native || !sup->proto || sup->proto->isLazy || (sup->proto->plainCtor && !takePlainCtor(sup)))
+    return false;
+  const JSProto* q = sup->proto;
+  if (q->hasRest || q->hasArguments || !q->evalSites.empty() || q->nparams > p->plainCtor->nparams)
+    return false;
+  cl->proto = p->plainCtor;
+  countClosure(cl->proto, cl);
+  return true;
+}
+
+void JSRuntime::dropPlainCtor(JSClosure* cl) {
+  if (!cl->proto || !cl->proto->plainOf)
+    return;
+  ClosureSlabPool::syncBump(clBumpStart, clBump);
+  std::vector<JSClosure*> todo{cl};
+  while (!todo.empty()) {
+    JSClosure* const c = todo.back();
+    todo.pop_back();
+    c->proto = c->proto->plainOf;
+    clPool.forEachChunk([&](JSClosure* d, u32 n) {
+      for (JSClosure* e = d + n; d < e; d++)
+        if ((d->flags & GC_LIVE) && !d->native && d->proto && d->proto->plainOf && d->superCtor == fromPtr(TAG_FUNC, c))
+          todo.push_back(d);
+    });
+  }
+  bumpProtoEpochAll();
 }
 
 JSVal js_call_super(JSRuntime* rt, JSClosure* cl, JSVal thisVal, uintptr_t argc, JSVal* args, JSVal curNT) {

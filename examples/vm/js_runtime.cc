@@ -6037,15 +6037,8 @@ JSString* JSRuntime::newShortAscii(std::string_view a, std::string_view b, std::
   cl->nativeName = nullptr;
   cl->nativeLen = 0;
   cl->realm = !p ? nativeRealm : p->callScope == kAnyScope && (curRealm || hostIsSetUp) ? curRealm : kAnyRealm;
-  if (p) {
-    p->closureCount++;
-    if (p->closureCount == 1) {
-      p->singleClosure = cl;
-      noteRootProto(p);
-    } else if (p->singleClosure) {
-      clearSingleClosure(p);
-    }
-  }
+  if (p)
+    countClosure(p, cl);
   if (p && p->isCtor && p->callScope == kAnyScope && !hostIsSetUp)
     hostClasses.push_back(cl);
   return cl;

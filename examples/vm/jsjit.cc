@@ -5357,6 +5357,24 @@ T('import.meta', () => (0, eval)('import.meta'));
 const lgWant = ["key once 6,4","null base TypeError: Cannot read properties of null","fin object","raw {\"value\":[\"a\"],\"writable\":false,\"enumerable\":false,\"configurable\":false}","html close 7","super null set TypeError: Cannot set properties of null (setting 'x')","static proto TypeError: Classes may not have a static property named 'prototype'","static order 1,2,length,name,prototype,a,c","eval spread local","await id ok","field accessor accessor,x","revoked TypeError: Cannot perform 'construct' on a proxy that has been revoked","private ext allowed","heritage SyntaxError: Private field '#f' must be declared in an enclosing class","delete super ReferenceError: Unsupported reference to 'super'","import.meta SyntaxError: Cannot use 'import.meta' outside a module"];
 var bad = lg.filter((x, i) => x !== lgWant[i]);
 )JS";
+// What node 26 says
+static const char* const kDefaultCtorScript = R"JS(
+// Classes without a constructor, with and without fields: what the one above sees, also when that changes
+const po = []; const mk = (C, n, ...a) => { let o; for (let i = 0; i < n; i++) o = new C(...a); return o; }; const mk3 = (C, n) => { let o; for (let i = 0; i < n; i++) o = new C(i, i + 1, i + 2); return o; };
+class A { constructor(x, y = 7) { this.x = x; this.y = y; } } class B extends A { q = 3; } class C extends B { r = this.q + this.x; } class D extends C {} class E extends D { #p = 1; get p() { return this.#p; } }
+for (const K of [B, C, D, E]) { const o = mk3(K, 20000); po.push(JSON.stringify(o), K.length, K.name, new K().y, new K(1, undefined).y, new K(1, null).y, o instanceof A, Object.getPrototypeOf(o) === K.prototype); } po.push(new E(1).p, String(B), B.toString().length);
+class N { constructor() { this.n = arguments.length; } } class N1 extends N { f = 1; } class N2 extends N1 { g = 2; } po.push(mk3(N1, 9000).n, mk3(N2, 9000).n, new N2().n, new N2(1, 2, 3, 4, 5, 6, 7, 8).n);
+class R { constructor(...a) { this.n = a.length; } } class R1 extends R { f = 1; } po.push(mk3(R1, 9000).n, new R1(1).n);
+class W { constructor(a, b, c, d, e, f, g, h) { this.s = [a, b, c, d, e, f, g, h].join(''); } } class W1 extends W { k = 1; } po.push(mk(W1, 3000, 1, 2, 3, 4, 5, 6, 7, 8).s);
+po.push(mk3(C, 9000).n); Object.setPrototypeOf(B, N); po.push(mk3(C, 9000).n, new C(1).n, new C().n, new D(1, 2).n, new E(1, 2, 3, 4).n, new E().x); Object.setPrototypeOf(B, A); po.push(mk3(E, 9000).y, new C().n);
+class T { constructor() { this.t = new.target.name; } } class T1 extends T { z = 1; } class T2 extends T1 { y = 2; } po.push(mk3(T2, 9000).t, new T1().t, Reflect.construct(T1, [], A).t);
+class X1 extends Array { k = 1; } class X2 extends Map { k = 2; } class X3 extends Error { k = 3; } po.push(new X1(1, 2, 3).length, new X1(4).length, new X2([[1, 2]]).get(1), new X3('m').message, mk(X1, 9000, 5).length);
+function F(a) { this.a = a; } F.prototype.g = function () { return this.a; }; class F1 extends F { h = this.g(); } po.push(mk3(F1, 9000).h); function F2(a) { this.a = eval('arguments.length'); } class F3 extends F2 { h = 1; } po.push(mk3(F3, 9000).a);
+class Z { constructor(a) { return a; } } class Z1 extends Z { v = 5; } const zo = {}; po.push(mk(Z1, 9000, zo) === zo, zo.v, new Z1(1).v); try { new (class extends null { a = 1; })(); } catch (e) { po.push(e.name); }
+const often = (B) => class extends B { w = 1; }; let ob = A; for (let i = 0; i < 40; i++) ob = often(ob); po.push(JSON.stringify(mk(ob, 300, 4))); try { B(); } catch (e) { po.push(e.message); }
+const plainGot = po.join('|');
+var bad = plainGot === "{\"x\":19999,\"y\":20000,\"q\":3}|0|B|7|7||true|true|{\"x\":19999,\"y\":20000,\"q\":3,\"r\":20002}|0|C|7|7||true|true|{\"x\":19999,\"y\":20000,\"q\":3,\"r\":20002}|0|D|7|7||true|true|{\"x\":19999,\"y\":20000,\"q\":3,\"r\":20002}|0|E|7|7||true|true|1|class B extends A { q = 3; }|28|3|3|0|8|3|1|12345678||3|1|0|2|4||9000||T2|T1|A|3|4|2|m|5|8999|3|true|5|5|TypeError|{\"x\":4,\"y\":7,\"w\":1}|Class constructor B cannot be invoked without 'new'" ? [] : [plainGot];
+)JS";
 static const char* const kLanguageScript = R"JS(
 var bad = []; const is = (n, a, b) => { if (!Object.is(a, b)) bad.push(n + ": " + String(a)); };
 const thrown = f => { try { return String(f()); } catch (e) { return e.name; } }, run = s => thrown(() => new Function(s)()), tag = o => Object.prototype.toString.call(o);
@@ -16547,6 +16565,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
     ok &= runScriptRegressions("operators", {kOperatorScript}, verifyIr);
     ok &= runScriptRegressions("powers", {kPowerScript}, verifyIr);
     ok &= runScriptRegressions("rare syntax", {kRareSyntaxScript}, verifyIr);
+    ok &= runScriptRegressions("classes without constructor", {kDefaultCtorScript}, verifyIr);
     ok &= runScriptRegressions("typed array without a name", {kNewTypedScript}, verifyIr);
     ok &= runScriptRegressions("values held by natives", {kHeldByNativeScript}, verifyIr, collectOften);
     ok &= runScriptRegressions("names from computed keys", {kComputedNameScript}, verifyIr);

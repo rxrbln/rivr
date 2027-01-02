@@ -1370,6 +1370,7 @@ struct JSProto {
   u32 startLine = 1, startCol = 1;
   u32 length = 0;  // the property: parameters before the first one with a default
   u32 id = 0, nparams = 0, nlocals = 0, callCount = 0, closureCount = 0;
+  JSProto *plainCtor = nullptr, *plainOf = nullptr;  // see takePlainCtor()
   bool isArrow = false, isMethod = false, isCtor = false, isDerivedCtor = false, isDefaultDerivedCtor = false, hasRest = false, hasArguments = false, hasNonSimpleParams = false, usesNewTarget = false, usesUserNewTarget = false, isStrict = false;
   bool hasTry = false, hasLoops = false, hasHoClosure = false;
   bool isAsync = false, isGen = false;
@@ -5595,6 +5596,15 @@ struct JSRuntime : JSIntrinsics {
   [[gnu::noinline, gnu::cold]] JSClosure* refillClSlot(bool native);
   [[gnu::noinline]] JSClosure* newClosure(JSProto* p, JSNativeFn nat = nullptr, u32 nup = 0);
 
+  void countClosure(JSProto* p, JSClosure* cl) {
+    p->closureCount++;
+    if (p->closureCount == 1) {
+      p->singleClosure = cl;
+      noteRootProto(p);
+    } else if (p->singleClosure) {
+      clearSingleClosure(p);
+    }
+  }
   void clearSingleClosure(JSProto* p) {
     if (!p || !p->singleClosure)
       return;
@@ -6177,6 +6187,8 @@ struct JSRuntime : JSIntrinsics {
   bool isInstanceOf(JSVal lhs, JSVal rhs);
 
   JSVal evalBigIntBin(u32 sub, JSVal a, JSVal b);
+  bool takePlainCtor(JSClosure* cl);
+  void dropPlainCtor(JSClosure* cl);  // another class is above it
   // ToNumeric: a number or a BigInt
   JSVal toNumeric(JSVal v) {
     if (isObjectLike(v))
@@ -12972,6 +12984,7 @@ inline JSVal js_call_super_spread(JSRuntime* rt, JSClosure* cl, JSVal thisVal, J
   const JSVal r = isTag(argArr, TAG_ARR) ? withItemsOf(rt, asPtr<JSArray>(argArr), [&](JSVal* p, u32 n) { return js_call_super(rt, cl, thisVal, n, p, curNT); })
                                          : js_call_super(rt, cl, thisVal, 0, nullptr, curNT);
   rt->gcTop = gf.prev;
+  rt->takePlainCtor(cl);
   return r;
 }
 // Operands of CallSpread: 0 a call, 1 one of a method, 2 `new`, 3 super()

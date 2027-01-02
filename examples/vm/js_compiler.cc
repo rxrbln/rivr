@@ -5467,8 +5467,39 @@ void Compiler::bindClass(const Ast* cl, bool atGlobal) {
       synthBlk.list.add(mem, &es);
       synthCtor.a = &synthBlk;
       compileFuncExpr(&synthCtor, true, {}, derF, true);
-      if (derF.empty() && !fc->proto->subProtos.empty())
-        fc->proto->subProtos.back()->isDefaultDerivedCtor = true;
+      JSProto* const made = fc->proto->subProtos.back();
+      made->isDefaultDerivedCtor = derF.empty();
+      // The same with parameters instead of the list, see takePlainCtor()
+      OnFrame<Ast> ctor2(&rt), blk2(&rt), es2(&rt), call2(&rt);
+      OnFrame<AstExtra> ext2(&rt);
+      constexpr u32 kPlainArgs = 6;
+      call2.kind = AstKind::Call;
+      call2.a = &sup;
+      for (u32 i = 0; i < kPlainArgs; i++) {
+        const AstStr name = text("__arg" + std::to_string(i));
+        ext2.params.add(mem, Param{name, nullptr, nullptr, false});
+        Ast* a = mem.make<Ast>();
+        a->kind = AstKind::Ident;
+        a->str = name;
+        call2.list.add(mem, a);
+      }
+      es2.kind = AstKind::ExprStmt;
+      es2.a = &call2;
+      blk2.kind = AstKind::Block;
+      blk2.list.add(mem, &es2);
+      ctor2.kind = synthCtor.kind;
+      ctor2.str = synthCtor.str;
+      ctor2.ext = &ext2;
+      ext2.nameOff = synthCtorExt.nameOff;
+      ctor2.a = &blk2;
+      JSProto* const plain = compileFuncBody(&ctor2, true, {}, derF, true);
+      const auto same = [](const UpvalDesc& x, const UpvalDesc& y) { return x.inLocal == y.inLocal && x.idx == y.idx; };
+      if (std::equal(plain->upvalDescs.begin(), plain->upvalDescs.end(), made->upvalDescs.begin(), made->upvalDescs.end(), same)) {
+        plain->isDefaultDerivedCtor = made->isDefaultDerivedCtor;
+        plain->length = made->length;
+        plain->plainOf = made;
+        made->plainCtor = plain;
+      }
     } else {
       synthCtor.a = &synthBlk;
       compileFuncExpr(&synthCtor, true, baseF, {}, false);
@@ -5476,13 +5507,14 @@ void Compiler::bindClass(const Ast* cl, bool atGlobal) {
   } else
     compileFuncExpr(ctorAst, true, baseF, derF, cl->a != nullptr);
   if (cl->srcBuf() && !fc->proto->subProtos.empty()) {
-    JSProto* ctorProto = fc->proto->subProtos.back();
-    ctorProto->sourceBuf = cl->srcBuf();
-    ctorProto->sourceOff = cl->ext->srcOff;
-    ctorProto->isHostScript = cl->ext->hostScript;
-    if (ctorProto->isHostScript)
-      ctorProto->callScope = JSRuntime::kAnyScope;
-    ctorProto->sourceLen = cl->ext->srcLen;
+    for (JSProto* p = fc->proto->subProtos.back(); p; p = p->plainCtor) {
+      p->sourceBuf = cl->srcBuf();
+      p->sourceOff = cl->ext->srcOff;
+      p->isHostScript = cl->ext->hostScript;
+      if (p->isHostScript)
+        p->callScope = JSRuntime::kAnyScope;
+      p->sourceLen = cl->ext->srcLen;
+    }
   }
   // Stack: [ctor]
   if (const auto it = classKeys.find(cl); it != classKeys.end()) {  // static members can ask for it
@@ -5496,10 +5528,9 @@ void Compiler::bindClass(const Ast* cl, bool atGlobal) {
   }
   emit(BcOp::Dup);
   if (cl->a) {  // without the private names of the class
-    ClassScope own = std::move(classScopes.back());
-    classScopes.pop_back();
+    auto own = std::exchange(classScopes.back().privPids, {});
     compileExpr(cl->a);
-    classScopes.push_back(std::move(own));
+    classScopes.back().privPids = std::move(own);
   } else
     emitVal(JS_HOLE);
   emit(BcOp::SetClassProto);  // Stack: [ctor, protoObj]
