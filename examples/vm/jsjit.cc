@@ -25976,35 +25976,45 @@ static JSVal natBigIntValueOf(JSRuntime* rt, JSVal th, const JSVal*, u32) {
   rt->gcTop = gf.prev;
   return ov;
 }
+// Objects and the symbols that are not in the registry (ECMA-262 9.14)
+static bool canBeHeldWeakly(JSRuntime* rt, JSVal v) {
+  if (isObjectLike(v))
+    return true;
+  if (!isSym(v))
+    return false;
+  const u32 id = asSym(v);
+  const auto it = rt->symRegistry.find(rt->symbols[id].desc);
+  return it == rt->symRegistry.end() || it->second != id;
+}
 static JSVal natWeakMapSet(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   auto* wm = thisOf<JSWeakMap, NK_WEAKMAP>(rt, th, "WeakMap.prototype.set");
   JSVal k = n > 0 ? a[0] : JS_UNDEF, v = n > 1 ? a[1] : JS_UNDEF;
-  if (!isObjectLike(k))
+  if (!canBeHeldWeakly(rt, k))
     rt->throwTypeError("Invalid value used as weak map key");
   wm->entries[k] = v;
   return th;
 }
 static JSVal natWeakMapGet(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   auto* wm = thisOf<JSWeakMap, NK_WEAKMAP>(rt, th, "WeakMap.prototype.get");
-  if (n == 0 || !isObjectLike(a[0]))
+  if (n == 0 || !canBeHeldWeakly(rt, a[0]))
     return JS_UNDEF;
   auto fit = wm->entries.find(a[0]);
   return fit != wm->entries.end() ? fit->second : JS_UNDEF;
 }
 static JSVal natWeakMapHas(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   auto* wm = thisOf<JSWeakMap, NK_WEAKMAP>(rt, th, "WeakMap.prototype.has");
-  return (n > 0 && isObjectLike(a[0]) && wm->entries.count(a[0])) ? JS_TRUE : JS_FALSE;
+  return (n > 0 && canBeHeldWeakly(rt, a[0]) && wm->entries.count(a[0])) ? JS_TRUE : JS_FALSE;
 }
 static JSVal natWeakMapDelete(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   auto* wm = thisOf<JSWeakMap, NK_WEAKMAP>(rt, th, "WeakMap.prototype.delete");
-  return (n > 0 && isObjectLike(a[0]) && wm->entries.erase(a[0])) ? JS_TRUE : JS_FALSE;
+  return (n > 0 && canBeHeldWeakly(rt, a[0]) && wm->entries.erase(a[0])) ? JS_TRUE : JS_FALSE;
 }
 [[gnu::noinline, gnu::cold]] static JSVal natWeakMapGetOrInsert(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   auto* wm = asNativeVal<JSWeakMap, NK_WEAKMAP>(th);
   if (!wm)
     rt->throwTypeError("WeakMap.prototype.getOrInsert called on non-WeakMap");
   JSVal k = n > 0 ? a[0] : JS_UNDEF;
-  if (!isObjectLike(k))
+  if (!canBeHeldWeakly(rt, k))
     rt->throwTypeError("Invalid value used as weak map key");
   auto it = wm->entries.find(k);
   if (it != wm->entries.end())
@@ -26021,7 +26031,7 @@ static JSVal natWeakMapDelete(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   if (cb == JS_UNDEF)
     rt->throwTypeError("WeakMap.prototype.getOrInsertComputed requires a callback function");
   JSVal k = a[0];
-  if (!isObjectLike(k))
+  if (!canBeHeldWeakly(rt, k))
     rt->throwTypeError("Invalid value used as weak map key");
   auto it = wm->entries.find(k);
   if (it != wm->entries.end())
@@ -26050,24 +26060,24 @@ static JSVal natWeakSetCtor(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
 static JSVal natWeakSetAdd(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   auto* ws = thisOf<JSWeakSet, NK_WEAKSET>(rt, th, "WeakSet.prototype.add");
   JSVal k = n > 0 ? a[0] : JS_UNDEF;
-  if (!isObjectLike(k))
+  if (!canBeHeldWeakly(rt, k))
     rt->throwTypeError("Invalid value used in weak set");
   ws->entries.insert(k);
   return th;
 }
 static JSVal natWeakSetHas(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   auto* ws = thisOf<JSWeakSet, NK_WEAKSET>(rt, th, "WeakSet.prototype.has");
-  return (n > 0 && isObjectLike(a[0]) && ws->entries.count(a[0])) ? JS_TRUE : JS_FALSE;
+  return (n > 0 && canBeHeldWeakly(rt, a[0]) && ws->entries.count(a[0])) ? JS_TRUE : JS_FALSE;
 }
 static JSVal natWeakSetDelete(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   auto* ws = thisOf<JSWeakSet, NK_WEAKSET>(rt, th, "WeakSet.prototype.delete");
-  return (n > 0 && isObjectLike(a[0]) && ws->entries.erase(a[0])) ? JS_TRUE : JS_FALSE;
+  return (n > 0 && canBeHeldWeakly(rt, a[0]) && ws->entries.erase(a[0])) ? JS_TRUE : JS_FALSE;
 }
 
 // --- WeakRef & FinalizationRegistry Builtins ---
 static JSVal natWeakRefCtor(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
-  if (n == 0 || !isObjectLike(a[0]))
-    rt->throwTypeError("WeakRef: target must be an object");
+  if (n == 0 || !canBeHeldWeakly(rt, a[0]))
+    rt->throwTypeError("WeakRef: invalid target");
   rt->maybeGC();
   JSObject* o = rt->newObject(0, rt->weakRefProto);
   attachNative<JSWeakRef, NK_WEAKREF>(o, JSWeakRef{a[0]});
@@ -26097,13 +26107,13 @@ static JSVal natFinRegRegister(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   JSVal target = n > 0 ? a[0] : JS_UNDEF;
   JSVal held = n > 1 ? a[1] : JS_UNDEF;
   JSVal token = n > 2 ? a[2] : JS_UNDEF;
-  if (!isObjectLike(target))
-    rt->throwTypeError("FinalizationRegistry.prototype.register: target must be an object");
+  if (!canBeHeldWeakly(rt, target))
+    rt->throwTypeError("FinalizationRegistry.prototype.register: invalid target");
   if (target == held)
     rt->throwTypeError("FinalizationRegistry.prototype.register: target and heldValue must not be the same");
   bool hasTok = (token != JS_UNDEF);
-  if (hasTok && !isObjectLike(token))
-    rt->throwTypeError("FinalizationRegistry.prototype.register: unregisterToken must be an object");
+  if (hasTok && !canBeHeldWeakly(rt, token))
+    rt->throwTypeError("FinalizationRegistry.prototype.register: invalid unregister token");
   fr->add({target, held, token, hasTok});
   JSRuntime::wbObj(asPtr<JSObject>(th));
   return JS_UNDEF;
@@ -26113,8 +26123,8 @@ static JSVal natFinRegUnregister(JSRuntime* rt, JSVal th, const JSVal* a, u32 n)
   if (!fr)
     rt->throwTypeError("FinalizationRegistry.prototype.unregister called on incompatible receiver");
   JSVal token = n > 0 ? a[0] : JS_UNDEF;
-  if (!isObjectLike(token))
-    rt->throwTypeError("FinalizationRegistry.prototype.unregister: unregisterToken must be an object");
+  if (!canBeHeldWeakly(rt, token))
+    rt->throwTypeError("FinalizationRegistry.prototype.unregister: invalid unregister token");
   return fr->unregister(token) ? JS_TRUE : JS_FALSE;
 }
 
@@ -89806,6 +89816,30 @@ get it
 if (all !== want) bad = all.split("\n").filter((x, i) => x !== want.split("\n")[i]).slice(0, 5).join(" | ") || "less";
 }
 )JS";
+// Symbols that are not registered are keys of weak collections. The results are those of node
+static const char* kWeakScript = R"JS(
+var bad;
+{
+const out = [], log = (...a) => out.push(a.map(String).join(" "));
+const s = Symbol("k"), r = Symbol.for("reg"), t = f => { try { return f(); } catch (e) { return e.name; } };
+const wm = new WeakMap([[s, 1]]), ws = new WeakSet([s]); log(wm.get(s), wm.has(s), ws.has(s), wm.delete(s), wm.has(s), wm.get(s));
+for (const k of [r, 1, "a", null, undefined, 1n, true]) log(typeof k, t(() => wm.set(k, 1)), t(() => ws.add(k)), t(() => new WeakRef(k)), wm.has(k), ws.has(k), wm.delete(k), wm.get(k), t(() => new FinalizationRegistry(() => { }).register(k, 1)));
+log(t(() => wm.set(Symbol.iterator, 5).get(Symbol.iterator)), t(() => new WeakRef(s).deref() === s), t(() => new WeakRef(Symbol.iterator).deref() === Symbol.iterator), t(() => new FinalizationRegistry(() => { }).register(s, 1)), t(() => new FinalizationRegistry(() => { }).unregister(r)), t(() => new FinalizationRegistry(() => { }).unregister(s)), t(() => new FinalizationRegistry(() => { }).register(s, s)));
+for (let i = 0; i < 3000; i++) wm.set(Symbol("x" + i), { i }); wm.set(s, { deep: [1, 2, 3] }); const junk = []; for (let i = 0; i < 200000; i++) junk[i & 1023] = { i }; log(wm.get(s).deep);
+bad = "";
+const all = out.join("\n"), want = `1 true true true false undefined
+symbol TypeError TypeError TypeError false false false undefined TypeError
+number TypeError TypeError TypeError false false false undefined TypeError
+string TypeError TypeError TypeError false false false undefined TypeError
+object TypeError TypeError TypeError false false false undefined TypeError
+undefined TypeError TypeError TypeError false false false undefined TypeError
+bigint TypeError TypeError TypeError false false false undefined TypeError
+boolean TypeError TypeError TypeError false false false undefined TypeError
+5 true true undefined TypeError false TypeError
+1,2,3`;
+if (all !== want) bad = all.split("\n").filter((x, i) => x !== want.split("\n")[i]).slice(0, 5).join(" | ") || "less";
+}
+)JS";
 [[gnu::noinline, gnu::cold]] static bool runScriptRegressions(const char* what, std::initializer_list<const char*> srcs, bool verifyIr,
                                                               void (*setup)(JSRuntime&) = nullptr, int step = 1, bool ownGlobal = false) {
   bool ok = true;
@@ -101116,6 +101150,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
     ok &= runScriptRegressions("lastIndex", {kLastIndexScript}, verifyIr);
     ok &= runScriptRegressions("promises together", {kJoinScript}, verifyIr);
     ok &= runScriptRegressions("items of collections", {kCollScript}, verifyIr);
+    ok &= runScriptRegressions("symbols as weak keys", {kWeakScript}, verifyIr);
     ok &= runScriptRegressions("eval names", {kEvalNamesScript, kEvalPlacesScript}, verifyIr);
     ok &= runScriptNamesRegressions(verifyIr);
     ok &= runDeclareRegressions(verifyIr);
