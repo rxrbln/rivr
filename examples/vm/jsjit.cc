@@ -1167,6 +1167,7 @@ struct PropIC {
         return 0;
     return mega && count ? entries[0].cachedVal : 0;
   }
+  bool iterResult = false;  // `done` of what next() gave, which has to be an object
   bool ofArrays = false;  // found in the named properties of an array, or a class of arrays
   u32 dictIdx = ~0u;    // where a JSDict had the name last
   u8 moved = 0;         // exits of compiled code because that was another place
@@ -2467,6 +2468,7 @@ struct JSPrimBox {
 };
 struct OpenIter {
   JSVal iter = JS_UNDEF;
+  JSVal next = JS_TDZ;  // once a pattern has read it
   ErrFrame* errFrame = nullptr;
   size_t tryDepth = SIZE_MAX;  // number of try around it, in the frame of a generator or of compiled code
   bool stepping = false;       // an error of next() does not close it
@@ -5340,6 +5342,7 @@ struct JSRuntime : JSIntrinsics {
     const size_t tries = gen ? errTop->gen->tries() : errTop && errTop->jit ? errTop->jit->tryDepth(errTop->jitRegion) : SIZE_MAX;
     OpenIter& oi = openIters.emplace_back();  // filled in place: copying what was just written is slow
     oi.iter = iter;
+    oi.next = JS_TDZ;
     oi.errFrame = errTop;
     oi.tryDepth = tries;
   }
@@ -5793,6 +5796,8 @@ struct JSRuntime : JSIntrinsics {
           markVal(v);
         for (JSVal v : g->restArgs)
           markVal(v);
+        for (const OpenIter& oi : g->openIters)
+          markVal(oi.next);  // the iterator is in a local
         for (const auto& rq : g->reqQueue) {
           markVal(rq.arg);
           markObj(rq.promiseObj);
@@ -7194,8 +7199,10 @@ struct JSRuntime : JSIntrinsics {
     for (const auto& aw : atomicWaiters)
       if (!aw.resolved)
         markObj(aw.promiseObj);
-    for (const auto& oi : openIters)
+    for (const auto& oi : openIters) {
       markVal(oi.iter);
+      markVal(oi.next);
+    }
     if (!pendingNewTargetCl)
       pendingNewTarget = JS_UNDEF;  // the constructor has it
     for (JSVal v : {pendingNewTarget, alsContext, globalThisVal, processVal, processEnvVal, scriptArgsVal, requireVal, moduleVal, exportsVal, fsModVal,
@@ -7221,6 +7228,8 @@ struct JSRuntime : JSIntrinsics {
           markVal(v);
         for (JSVal v : g->restArgs)
           markVal(v);
+        for (const OpenIter& oi : g->openIters)
+          markVal(oi.next);  // the iterator is in a local
         for (const auto& rq : g->reqQueue) {
           markVal(rq.arg);
           markObj(rq.promiseObj);
@@ -13455,7 +13464,11 @@ struct JSRuntime : JSIntrinsics {
     throwTypeError(what + " is not iterable (cannot read property Symbol(Symbol.iterator))");
   }
   [[noreturn, gnu::noinline, gnu::cold]] void throwIterResult(JSVal v) {
-    throwTypeError("Iterator result " + (isSym(v) ? std::string("Symbol()") : toString(v)) + " is not an object");
+    throwTypeError("Iterator result " + toString(v) + " is not an object");
+  }
+  void checkIterResult(JSVal v, const PropIC& ic) {
+    if (__builtin_expect(ic.iterResult, 0) && !isObjectLike(v))
+      throwIterResult(v);
   }
   [[noreturn, gnu::noinline, gnu::cold]] void throwTdz(u32 name) {
     if (name && propNames[name - 1] == "<this>")
@@ -36585,6 +36598,7 @@ static JSVal js_getprop(JSRuntime* rt, JSVal o, PropIC* ic) {
       ic->ofArrays = true;
       return v;
     }
+  rt->checkIterResult(o, *ic);
   // Methods of strings and arrays
   const JSObject* const home = ic->priv ? nullptr : rt->methodHome(o);
   if (const JSVal* v = home ? rt->methodHit(home, ic) : nullptr)
@@ -39609,9 +39623,13 @@ static JSVal patternStep(JSRuntime* rt, JSVal iter, PatStep what, bool first) {
     roots[1] = fromPtr(TAG_ARR, rt->newArray(0));
   if (at) {
     rt->openIters[at - 1].stepping = true;
+    if (rt->openIters[at - 1].next == JS_TDZ) {
+      const JSVal next = rt->getProp(iter, rt->propNext);
+      rt->openIters[at - 1].next = next;
+    }
     bool done;
     do {
-      roots[2] = rt->call(rt->getProp(iter, rt->propNext), iter, nullptr, 0);
+      roots[2] = rt->call(rt->openIters[at - 1].next, iter, nullptr, 0);
       if (!isObjectLike(roots[2]))
         rt->throwIterResult(roots[2]);
       done = isTruthy(rt->getProp(roots[2], rt->propDone));
@@ -43798,6 +43816,23 @@ struct Compiler {
     ic.owner = fc->proto;
     fc->proto->propICs.push_back(std::move(ic));
     return idx;
+  }
+  // Stack: a result of next() -> its `done`
+  void emitIterDone() {
+    const u32 idx = addPropIC(rt.propDone);
+    fc->proto->propICs[idx].iterResult = true;
+    emit(BcOp::GetProp, idx);
+  }
+  // Stack: this, next
+  void emitIterNext(u32 iterS, u32 nextS) {
+    emit(BcOp::LoadLocal, iterS);
+    emit(BcOp::LoadLocal, nextS);
+  }
+  void emitReadNext(u32 iterS, u32 nextS) {
+    emit(BcOp::LoadLocal, iterS);
+    emit(BcOp::GetProp, addPropIC(rt.propNext));
+    emit(BcOp::StoreLocal, nextS);
+    emit(BcOp::Pop);
   }
   u32 addElemIC() {
     u32 idx = (u32)fc->proto->elemICs.size();
@@ -48437,6 +48472,8 @@ struct Compiler {
         emit(BcOp::GetIter, 1);  // async iterator (or AsyncFromSyncIterator wrapper)
         emit(BcOp::StoreLocal, iterS);
         emit(BcOp::Pop);
+        const u32 nextS = allocLocal();
+        emitReadNext(iterS, nextS);
         VarRef vref{};
         if (!s->c) {
           if (s->op != 0 && s->op != T_VAR) {
@@ -48452,13 +48489,11 @@ struct Compiler {
             vref = resolveRef(s->str);
         }
         u32 hdr = curPc();
-        emit(BcOp::LoadLocal, iterS);
-        emit(BcOp::Dup);
-        emit(BcOp::GetProp, addPropIC(rt.propNext));
+        emitIterNext(iterS, nextS);
         emit(BcOp::CallMethod, addCallIC(), 0);
         emit(BcOp::Await);
         emit(BcOp::StoreLocal, stepS);
-        emit(BcOp::GetProp, addPropIC(rt.propDone));
+        emitIterDone();
         u32 jDone = emit(BcOp::JmpTrue);
         size_t breakFinD = fc->activeFinallies.size();
         addCleanup(CleanupItem{nullptr, UINT32_MAX, true, iterS, UINT32_MAX});
@@ -48562,6 +48597,15 @@ struct Compiler {
       emit(BcOp::IterLen);
       emit(BcOp::StoreLocal, lenS);
       emit(BcOp::Pop);
+      const u32 nextS = isOf ? allocLocal() : 0;
+      if (isOf) {
+        emit(BcOp::LoadLocal, lenS);
+        emitNum(-1.0);
+        emit(BcOp::BinOp, B_SEQ);
+        const u32 jNoNext = emit(BcOp::JmpFalse);
+        emitReadNext(iterS, nextS);
+        patch(jNoNext, curPc());
+      }
       emitNum(0.0);
       emit(BcOp::StoreLocal, idxS);
       emit(BcOp::Pop);
@@ -48601,12 +48645,10 @@ struct Compiler {
         const u32 jBindStep = emit(BcOp::Jmp);
         // Iterator protocol path
         patch(jProtocol, curPc());
-        emit(BcOp::LoadLocal, iterS);
-        emit(BcOp::Dup);
-        emit(BcOp::GetProp, addPropIC(rt.propNext));
+        emitIterNext(iterS, nextS);
         emit(BcOp::CallMethod, addCallIC(), 0);
         emit(BcOp::StoreLocal, stepS);
-        emit(BcOp::GetProp, addPropIC(rt.propDone));
+        emitIterDone();
         jIterDone = emit(BcOp::JmpTrue);
         emit(BcOp::LoadLocal, iterS);
         emit(BcOp::IterTrack, kIterOpen);
@@ -49413,20 +49455,20 @@ struct Compiler {
         emit(BcOp::GetIter, isAG ? 1u : 0u);
         emit(BcOp::StoreLocal, itS);
         emit(BcOp::Pop);
+        const u32 nextS = allocLocal();
+        emitReadNext(itS, nextS);
         emitVal(JS_UNDEF);
         emit(BcOp::StoreLocal, sentS);
         emit(BcOp::Pop);
         u32 hdr = curPc();
-        emit(BcOp::LoadLocal, itS);
-        emit(BcOp::Dup);
-        emit(BcOp::GetProp, addPropIC(rt.propNext));
+        emitIterNext(itS, nextS);
         emit(BcOp::LoadLocal, sentS);
         emit(BcOp::CallMethod, addCallIC(), 1);
         if (isAG)
           emit(BcOp::Await);
         const u32 gotStep = curPc();
         emit(BcOp::StoreLocal, stepS);
-        emit(BcOp::GetProp, addPropIC(rt.propDone));
+        emitIterDone();
         u32 jDone = emit(BcOp::JmpTrue);
         const u32 pass = curPc();
         emit(BcOp::LoadLocal, stepS);
@@ -50995,6 +51037,7 @@ JSVal JSRuntime::execBytecode(JSClosure* cl, JSVal thisVal, const JSVal* argv, u
       JSVal o = top();
       PropIC& ic = proto->propICs[in.imm];
       if (__builtin_expect(seesCopies, 0)) {
+        checkIterResult(o, ic);
         if (isNullish(o) && !ic.priv)
           throwNullishProp(o, ic.propId);
         const JSVal v = ic.priv ? privGet(o, &ic) : getProp(o, ic.propId, &ic);
@@ -51023,6 +51066,7 @@ JSVal JSRuntime::execBytecode(JSClosure* cl, JSVal thisVal, const JSVal* argv, u
           top() = e->val;
           break;
         }
+      checkIterResult(o, ic);
       if (isNullish(o))
         throwNullishProp(o, ic.propId);
       top() = getProp(o, ic.propId, &ic);
@@ -51449,6 +51493,7 @@ JSVal JSRuntime::stepGen(JSObject* genObj, ResumeKind resume, JSVal arg) {
     for (const OpenIter& oi : gp->openIters) {
       OpenIter& to = openIters.emplace_back();
       to.iter = oi.iter;
+      to.next = oi.next;
       to.errFrame = errTop;
       to.tryDepth = oi.tryDepth;
     }
