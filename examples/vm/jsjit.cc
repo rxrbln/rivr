@@ -19340,59 +19340,65 @@ static DateParts utcPartsFromMs(double t) {
   p.hour = (int)(rem / 60);
   return p;
 }
-static DateParts localPartsFromMs(double t) {
-  int64_t msTot = (int64_t)t;
-  int64_t secTot = msTot >= 0 ? msTot / 1000LL : (msTot - 999LL) / 1000LL;
-  int ms = (int)(msTot - secTot * 1000LL);
-  std::time_t tt = (std::time_t)secTot;
-  std::tm lt{};
-  if (localtime_r(&tt, &lt)) {
-    DateParts p;
-    p.year = lt.tm_year + 1900;
-    p.month = lt.tm_mon;
-    p.day = lt.tm_mday;
-    p.wday = lt.tm_wday;
-    p.hour = lt.tm_hour;
-    p.min = lt.tm_min;
-    p.sec = lt.tm_sec;
-    p.ms = ms;
-    return p;
+// The zone of the system, read once for each setting of TZ. Null if it has no name: then the C library knows its rules
+static const VmTimeZone* systemZone() {
+  thread_local struct {
+    bool known = false;
+    std::string tz;
+    std::shared_ptr<const VmTimeZone> zone;
+  } last;
+  const char* const tz = getenv("TZ");
+  const std::string_view set = tz ? tz : "/";
+  if (!last.known || last.tz != set) {
+    last.known = true;
+    last.tz = set;
+    last.zone = VmTimeZone::findSystem();
   }
-  return utcPartsFromMs(t);
+  return last.zone.get();
 }
-static double makeUtcMs(double y, double m, double d, double h, double mn, double s, double ms, bool shortYear = true) {
-  if (!std::isfinite(y) || !std::isfinite(m) || !std::isfinite(d) || !std::isfinite(h) ||
-      !std::isfinite(mn) || !std::isfinite(s) || !std::isfinite(ms))
-    return std::nan("");
-  int64_t yi = (int64_t)std::trunc(y);
-  if (shortYear && yi >= 0 && yi <= 99)
-    yi += 1900;
-  int64_t mi = (int64_t)std::trunc(m);
-  int64_t di = (int64_t)std::trunc(d);
-  int64_t days = daysFromCivil(yi, mi + 1, di);
-  double t = (double)days * 86400000.0 + std::trunc(h) * 3600000.0 + std::trunc(mn) * 60000.0 +
-             std::trunc(s) * 1000.0 + std::trunc(ms);
-  return dateTimeClip(t);
-}
-static double makeLocalMs(double y, double m, double d, double h, double mn, double s, double ms, bool shortYear = true) {
-  double utcGuess = makeUtcMs(y, m, d, h, mn, s, ms, shortYear);
-  if (std::isnan(utcGuess))
-    return std::nan("");
-  int64_t yi = (int64_t)std::trunc(y);
-  if (shortYear && yi >= 0 && yi <= 99)
-    yi += 1900;
+static VmTimeZone::Offset localZoneOffset(double t) {
+  const double sec = std::floor(t / 1000.0);
+  if (const VmTimeZone* zone = systemZone())
+    return zone->at((int64_t)sec);
+  std::time_t tt = (std::time_t)sec;
   std::tm lt{};
-  lt.tm_year = (int)(yi - 1900);
-  lt.tm_mon = (int)std::trunc(m);
-  lt.tm_mday = (int)std::trunc(d);
-  lt.tm_hour = (int)std::trunc(h);
-  lt.tm_min = (int)std::trunc(mn);
-  lt.tm_sec = (int)std::trunc(s);
-  lt.tm_isdst = -1;
-  std::time_t tt = std::mktime(&lt);
-  if (tt == (std::time_t)-1)
-    return utcGuess;
-  return dateTimeClip((double)tt * 1000.0 + std::trunc(ms));
+  if (!localtime_r(&tt, &lt))
+    return {0, false, "UTC"};
+#ifdef _WIN32
+  return {(int)(_mkgmtime(&lt) - tt), lt.tm_isdst > 0, ""};
+#else
+  return {(int)lt.tm_gmtoff, lt.tm_isdst > 0, lt.tm_zone ? lt.tm_zone : ""};
+#endif
+}
+static double localOffsetMs(double t) {
+  const VmTimeZone* const zone = systemZone();
+  return 1000.0 * (zone ? zone->at((int64_t)std::floor(t / 1000.0)).seconds : localZoneOffset(t).seconds);
+}
+static DateParts localPartsFromMs(double t) { return utcPartsFromMs(t + localOffsetMs(t)); }
+// ECMA-262 21.4.1.26: a time that the clocks show twice is the first one, one that they skip goes by the offset before
+static double utcFromLocalMs(double local) {
+  if (!(std::fabs(local) <= kMaxDateMs + 864e5))
+    return std::nan("");
+  const double before = localOffsetMs(local - 864e5), after = localOffsetMs(local + 864e5);
+  return before != after && localOffsetMs(local - before) != before && localOffsetMs(local - after) == after ? local - after : local - before;
+}
+static double fullYear(double y) {
+  const double yi = std::trunc(y);
+  return yi >= 0.0 && yi <= 99.0 ? 1900.0 + yi : yi;
+}
+// MakeDate() of MakeDay() and MakeTime(), with the limits of V8 for year and month; not clipped
+static double makeDateMs(double y, double m, double d, double h, double mn, double s, double ms) {
+  if (!(std::fabs(y) <= 1e6) || !(std::fabs(m) <= 1e7))
+    return std::nan("");
+  const double days = (double)daysFromCivil((int64_t)y, (int64_t)m + 1, 1) + (std::trunc(d) - 1.0);
+  const double t = days * 864e5 + (std::trunc(h) * 36e5 + std::trunc(mn) * 6e4 + std::trunc(s) * 1e3 + std::trunc(ms));
+  return std::isfinite(t) ? t : std::nan("");
+}
+static double makeUtcMs(double y, double m, double d, double h, double mn, double s, double ms) {
+  return dateTimeClip(makeDateMs(y, m, d, h, mn, s, ms));
+}
+static double makeLocalMs(double y, double m, double d, double h, double mn, double s, double ms) {
+  return dateTimeClip(utcFromLocalMs(makeDateMs(y, m, d, h, mn, s, ms)));
 }
 // Dates as V8 reads them: the format of ECMA-262, and after its first deviation the forms of the old browsers, which
 // take day, month, year, time, zone and AM/PM in nearly any order ("Thu, 31 Dec 2026 18:50:20 GMT", "12/31/2026 10:00 PM")
@@ -19680,7 +19686,7 @@ struct DateReader {
     if ((h > 23 || time[1] > 59 || time[2] > 59 || time[3] > 999) && !midnight)
       return std::nan("");
     if (zoneSign == NONE)
-      return makeLocalMs(y, m - 1, d, h, time[1], time[2], time[3], false);
+      return makeLocalMs(y, m - 1, d, h, time[1], time[2], time[3]);
     const double off = zoneSign * ((zoneH == NONE ? 0 : zoneH) * 60.0 + (zoneM == NONE ? 0 : zoneM)) * 60000.0;
     return dateTimeClip((double)daysFromCivil(y, m, d) * 864e5 + h * 36e5 + time[1] * 6e4 + time[2] * 1e3 + time[3] - off);
   }
@@ -19714,17 +19720,6 @@ static std::string formatUtcDate(double t) {
   snprintf(buf, sizeof buf, "%s, %02d %s %s%04lld %02d:%02d:%02d GMT",
            kDays[p.wday], p.day, kMons[p.month], p.year < 0 ? "-" : "", std::llabs((long long)p.year), p.hour, p.min, p.sec);
   return buf;
-}
-static VmTimeZone::Offset localZoneOffset(double t) {
-  std::time_t tt = (std::time_t)std::floor(t / 1000.0);
-  std::tm lt{};
-  if (!localtime_r(&tt, &lt))
-    return {0, false, "UTC"};
-#ifdef _WIN32
-  return {(int)std::lround((localPartsMs(t) - t) / 1000.0), lt.tm_isdst > 0, ""};
-#else
-  return {(int)lt.tm_gmtoff, lt.tm_isdst > 0, lt.tm_zone ? lt.tm_zone : ""};
-#endif
 }
 // What the clocks of any zone show; `own` is null for that of a system which has no rules with a name
 static intl::ZoneClock intlZoneClock(const VmTimeZone* own, std::string_view ownName) {
@@ -19789,7 +19784,7 @@ static JSVal natDateUTC(JSRuntime*, JSVal, const JSVal* a, u32 n) {
   double mn = n > 4 ? toNumber(a[4]) : 0.0;
   double s = n > 5 ? toNumber(a[5]) : 0.0;
   double ms = n > 6 ? toNumber(a[6]) : 0.0;
-  return fromNum(makeUtcMs(y, m, d, h, mn, s, ms));
+  return fromNum(makeUtcMs(fullYear(y), m, d, h, mn, s, ms));
 }
 static JSVal natDateCtor(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   if (th != JS_TRUE)
@@ -19812,7 +19807,7 @@ static JSVal natDateCtor(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
     double mn = n > 4 ? rt->toNumberVal(a[4]) : 0.0;
     double s = n > 5 ? rt->toNumberVal(a[5]) : 0.0;
     double msv = n > 6 ? rt->toNumberVal(a[6]) : 0.0;
-    ms = makeLocalMs(y, m, d, h, mn, s, msv);
+    ms = makeLocalMs(fullYear(y), m, d, h, mn, s, msv);
   }
   JSObject* o = rt->newObject(0, rt->dateProto);
   attachNative<JSDate, NK_DATE>(o, JSDate{ms});
@@ -19863,9 +19858,7 @@ static JSVal natDateGetTzOffset(JSRuntime* rt, JSVal th, const JSVal*, u32) {
   double t = requireDate(rt, th)->ms;
   if (std::isnan(t))
     return fromNum(std::nan(""));
-  DateParts lp = localPartsFromMs(t);
-  double localAsUtc = makeUtcMs((double)lp.year, (double)lp.month, (double)lp.day, (double)lp.hour, (double)lp.min, (double)lp.sec, (double)lp.ms);
-  return fromNum((t - localAsUtc) / 60000.0);
+  return fromNum(-std::trunc(localOffsetMs(t) / 60000.0) + 0.0);
 }
 static JSVal natDateToISOString(JSRuntime* rt, JSVal th, const JSVal*, u32) {
   double t = requireDate(rt, th)->ms;
@@ -19885,7 +19878,6 @@ static JSVal natDateGetYear(JSRuntime* rt, JSVal th, const JSVal*, u32) {
     return fromNum(std::nan(""));
   return fromNum((double)(localPartsFromMs(t).year - 1900));
 }
-static double makeLocalMsExact(double y, double m, double d, double h, double mn, double s, double ms);
 static JSVal natDateSetYear(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
   auto* d = requireDate(rt, th);
   double t = d->ms;
@@ -19894,50 +19886,12 @@ static JSVal natDateSetYear(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
     d->ms = std::nan("");
     return fromNum(d->ms);
   }
-  int64_t yi = (int64_t)std::trunc(y);
-  if (yi >= 0 && yi <= 99)
-    yi += 1900;
-  DateParts p = localPartsFromMs(std::isnan(t) ? 0.0 : t);
-  d->ms = makeLocalMsExact((double)yi, (double)p.month, (double)p.day, (double)p.hour, (double)p.min, (double)p.sec, (double)p.ms);
+  DateParts p = std::isnan(t) ? utcPartsFromMs(0.0) : localPartsFromMs(t); // +0 is a local time
+  d->ms = makeLocalMs(fullYear(y), (double)p.month, (double)p.day, (double)p.hour, (double)p.min, (double)p.sec, (double)p.ms);
   return fromNum(d->ms);
 }
 static JSVal natDateToUTCString(JSRuntime* rt, JSVal th, const JSVal*, u32) {
   return fromPtr(TAG_STR, rt->newString(formatUtcDate(requireDate(rt, th)->ms)));
-}
-static double makeUtcMsExact(double y, double m, double d, double h, double mn, double s, double ms) {
-  if (!std::isfinite(y) || !std::isfinite(m) || !std::isfinite(d) || !std::isfinite(h) ||
-      !std::isfinite(mn) || !std::isfinite(s) || !std::isfinite(ms))
-    return std::nan("");
-  int64_t yi = (int64_t)std::trunc(y);
-  int64_t mi = (int64_t)std::trunc(m);
-  int64_t di = (int64_t)std::trunc(d);
-  int64_t yAdj = mi >= 0 ? mi / 12 : (mi - 11) / 12;
-  yi += yAdj;
-  mi -= yAdj * 12;
-  int64_t days = daysFromCivil(yi, mi + 1, 1) + (di - 1);
-  double t = (double)days * 86400000.0 + std::trunc(h) * 3600000.0 + std::trunc(mn) * 60000.0 +
-             std::trunc(s) * 1000.0 + std::trunc(ms);
-  return dateTimeClip(t);
-}
-static double makeLocalMsExact(double y, double m, double d, double h, double mn, double s, double ms) {
-  double utcGuess = makeUtcMsExact(y, m, d, h, mn, s, ms);
-  if (std::isnan(utcGuess))
-    return utcGuess;
-  DateParts up = utcPartsFromMs(utcGuess);
-  if (up.year < 1902 || up.year > 2037)
-    return utcGuess;
-  std::tm lt{};
-  lt.tm_year = (int)(up.year - 1900);
-  lt.tm_mon = up.month;
-  lt.tm_mday = up.day;
-  lt.tm_hour = up.hour;
-  lt.tm_min = up.min;
-  lt.tm_sec = up.sec;
-  lt.tm_isdst = -1;
-  std::time_t tt = std::mktime(&lt);
-  if (tt == (std::time_t)-1)
-    return utcGuess;
-  return dateTimeClip((double)tt * 1000.0 + (double)up.ms);
 }
 static JSVal dateSetHelper(JSRuntime* rt, JSVal th, const JSVal* a, u32 n, bool isUtc, int startField) {
   // startField: 0=year, 1=month, 2=date, 3=hours, 4=min, 5=sec, 6=ms
@@ -19947,13 +19901,9 @@ static JSVal dateSetHelper(JSRuntime* rt, JSVal th, const JSVal* a, u32 n, bool 
     d->ms = std::nan("");
     return fromNum(d->ms);
   }
-  double t = d->ms;
-  if (std::isnan(t)) {
-    if (startField != 0)
-      return fromNum(std::nan(""));
-    t = 0.0;
-  }
-  DateParts p = isUtc ? utcPartsFromMs(t) : localPartsFromMs(t);
+  const double t = d->ms;
+  const bool invalid = std::isnan(t);
+  DateParts p = invalid ? utcPartsFromMs(0.0) : isUtc ? utcPartsFromMs(t) : localPartsFromMs(t); // +0 is a local time
   vals[0] = (double)p.year;
   vals[1] = (double)p.month;
   vals[2] = (double)p.day;
@@ -19965,15 +19915,12 @@ static JSVal dateSetHelper(JSRuntime* rt, JSVal th, const JSVal* a, u32 n, bool 
                                     : (startField == 2)   ? 1
                                                           : (7 - startField);
   for (int i = 0; i < (int)n && i < maxArgs; i++) {
-    double v = rt->toNumberVal(a[i]);
-    if (!std::isfinite(v)) {
-      d->ms = std::nan("");
-      return fromNum(d->ms);
-    }
-    vals[startField + i] = v;
+    vals[startField + i] = rt->toNumberVal(a[i]);
   }
-  d->ms = isUtc ? makeUtcMsExact(vals[0], vals[1], vals[2], vals[3], vals[4], vals[5], vals[6])
-                : makeLocalMsExact(vals[0], vals[1], vals[2], vals[3], vals[4], vals[5], vals[6]);
+  if (invalid && startField != 0)
+    return fromNum(std::nan(""));
+  d->ms = isUtc ? makeUtcMs(vals[0], vals[1], vals[2], vals[3], vals[4], vals[5], vals[6])
+                : makeLocalMs(vals[0], vals[1], vals[2], vals[3], vals[4], vals[5], vals[6]);
   return fromNum(d->ms);
 }
 template <bool IsUtc, int Field>
@@ -91500,6 +91447,19 @@ static const char* const kDateParseScript = R"JS(
   }
   if (Math.abs(Date.parse(Date()) - Date.now()) > 2000 || String(new Date(NaN)) !== 'Invalid Date') bad += 'Date();';
 )JS";
+// Local times of Berlin as Chromium has them: skipped and shown twice, before 1902 and after 2037, at the limits
+static const char* const kLocalTimeScript = R"JS(
+  var bad = '', order = '';
+  const T = (want, ...a) => { const d = new Date(...a), got = [d.getTime(), d.getTimezoneOffset(), d.getHours() + ':' + d.getMinutes()].join(); if (got !== want) bad += a.join('/') + ' is ' + got + ', not ' + want + ';'; };
+  T('1806197400000,-120,3:30', 2027, 2, 28, 2, 30); T('1824942600000,-120,2:30', 2027, 9, 31, 2, 30); T('1824948000000,-60,3:0', 2027, 9, 31, 3, 0);
+  T('-5347772602993,-53,12:30', 1800, 6, 15, 12, 30, 5, 7); T('16742111405007,-120,12:30', 2500, 6, 15, 12, 30, 5, 7); T('-629900994993,-60,12:30', 50, 0, 15, 12, 30, 5, 7);
+  T('8639999992800000,-120,0:0', 275760, 8, 13, 0); T('390784687200000,-120,0:0', 1e6, 0, -3.6e8); T('2631323743200000,-120,0:0', 2020, 1e6);
+  for (const a of [[275760, 8, 13, 14], [-271821, 3, 20, 0], [2020, 0, 1e9], [2e6, 0, -7.2e8], [Infinity, 0], [2020, NaN]]) T('NaN,NaN,NaN:NaN', ...a);
+  const d = new Date(2027, 2, 27, 2, 30), set = (want, name, ...a) => { const got = d[name](...a); if (!Object.is(got, want) || !Object.is(d.getTime(), want)) bad += name + ' is ' + got + ';'; };
+  set(1806197400000, 'setDate', 28); set(1806283800000, 'setDate', 29); set(-3779299408000, 'setFullYear', 1850); set(-60581769808000, 'setFullYear', 50); set(-623626200000, 'setYear', 50);
+  set(35376363000000, 'setHours', 1e7); set(NaN, 'setMonth', 1e8); set(NaN, 'setHours', { valueOf() { order += 1; return NaN; } }, { valueOf() { order += 2; return 1; } }); set(1577833200000, 'setFullYear', 2020);
+  if (order !== '12') bad += 'order ' + order;
+)JS";
 // == and != of booleans that come from variables, operators, calls and constants
 static const char* const kBoolEqScript = R"JS(
   var bad = '';
@@ -99659,6 +99619,13 @@ static bool runHostFrameRegressions(bool verifyIr) {
     ok &= runScriptRegressions("parameter scope", {kParamScopeScript}, verifyIr);
     ok &= runScriptRegressions("boolean ==", {kBoolEqScript}, verifyIr);
     ok &= runScriptRegressions("Date.parse", {kDateParseScript}, verifyIr);
+    if (VmTimeZone::find("Europe/Berlin")) {
+      const char* const tz = getenv("TZ");
+      const std::string before = tz ? tz : "";
+      setenv("TZ", "Europe/Berlin", 1);
+      ok &= runScriptRegressions("local time", {kLocalTimeScript}, verifyIr);
+      tz ? setenv("TZ", before.c_str(), 1) : unsetenv("TZ");
+    }
     ok &= runScriptRegressions("RegExp of two characters", {kTwoByteScript}, verifyIr);
     ok &= runScriptRegressions("RegExp units", {kRegExpUnitScript}, verifyIr);
     ok &= runScriptRegressions("new.target of built-ins", {kNewTargetScript}, verifyIr);

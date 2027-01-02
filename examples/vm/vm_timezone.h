@@ -80,10 +80,12 @@ struct VmTimeZone {
     return last.name;
   }
 
-private:
-  static std::string findSystemName(int offsetNow) {
+  // The zone of the system, null if the setting names none that is known
+  static std::shared_ptr<const VmTimeZone> findSystem() {
     std::string id;
-    if (const char* tz = getenv("TZ"); tz && *tz) {
+    if (const char* tz = getenv("TZ"); tz && !*tz) {
+      id = "UTC";
+    } else if (tz) {
       id = *tz == ':' ? tz + 1 : tz;
       if (size_t p = id.rfind("zoneinfo/"); p != std::string::npos)
         id.erase(0, p + 9);
@@ -100,7 +102,12 @@ private:
     for (const char* sub : {"posix/", "right/"})
       if (id.compare(0, 6, sub) == 0)
         id.erase(0, 6);
-    if (auto z = find(id); z && !id.empty())
+    return id.empty() ? nullptr : find(id);
+  }
+
+private:
+  static std::string findSystemName(int offsetNow) {
+    if (const auto z = findSystem())
       return z->name;
     const int h = offsetNow / 3600;
     return h == 0 ? "UTC" : std::string("Etc/GMT") + (h > 0 ? "-" : "+") + std::to_string(std::abs(h));
