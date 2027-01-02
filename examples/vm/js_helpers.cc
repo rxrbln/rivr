@@ -1173,15 +1173,18 @@ JSVal js_bailout(JSRuntime* rt, JSClosure* cl, JSVal thisVal, u64 pcAndCounts, c
       JSVal curV = rt->globals[gid];
       rt->globalSpecFail[gid] |= (!isNum(curV) ? 3u : (!isInt32Val(curV) ? 1u : 3u));
     }
-    rt->dropJitEntry(proto);
+    if (rt->restoreBaselineOrDrop(proto) && rt->asyncJit.enabled && !rt->isOwnAsyncJitFull())
+      rt->jitCompileBatch(proto, UINT32_MAX, true, 2u, true, true);
     rt->dropJitLoops(proto);
   } else if (isTaOobDeopt && !proto->sawTaOob) {
     proto->sawTaOob = true;
-    rt->dropJitEntry(proto);
+    if (rt->restoreBaselineOrDrop(proto) && rt->asyncJit.enabled && !rt->isOwnAsyncJitFull())
+      rt->jitCompileBatch(proto, UINT32_MAX, true, 2u, true, true);
     rt->dropJitLoops(proto);
   } else if (!isIcDeopt && !isTaOobDeopt && !isGlobSpecDeopt && !proto->noHoistObj) {
     proto->noHoistObj = true;
-    rt->dropJitEntry(proto);
+    if (rt->restoreBaselineOrDrop(proto) && rt->asyncJit.enabled && !rt->isOwnAsyncJitFull())
+      rt->jitCompileBatch(proto, UINT32_MAX, true, 2u, true, true);
   }
   // The rest runs in the interpreter, a loop until there is code for what it meets now. Each exit from that is one more
   // frame here, so the next code is made after twice as many rounds, see osrEntryAt()
@@ -1266,6 +1269,7 @@ JSVal js_bailout(JSRuntime* rt, JSClosure* cl, JSVal thisVal, u64 pcAndCounts, c
         rt->installAsyncJit();
     } else {
       u32 dc = (proto->deoptCount < 255u) ? ++proto->deoptCount : 255u;
+      proto->deoptState.recordDeopt(resumePc);
       bool hadEntry = (proto->jitEntry != nullptr);
       bool largeApp = (rt->protos.size() >= 600u);
       u32 maxDc = (proto->hasLoops && proto->code.size() <= 200u)
@@ -1291,9 +1295,11 @@ JSVal js_bailout(JSRuntime* rt, JSClosure* cl, JSVal thisVal, u64 pcAndCounts, c
             proto->deoptCount--;
         } else if (!proto->jitEntry || !rt->jitCompileBatch(proto, UINT32_MAX, !syncSmall, std::max<u8>(proto->jitTier, 2u), true, !syncSmall)) {
           proto->noSpecDeopt = true;
-          rt->dropJitEntry(proto);
+          rt->restoreBaselineOrDrop(proto);
           rt->dropJitLoops(proto);
-          if (!hadEntry && dc == 1u) {
+          // Suppress immediate caller-batch recompile storms on the first miss (hysteresis via VmDeoptState).
+          if (!hadEntry && proto->deoptState.shouldCascadeCallers(2u, 2u)) {
+            proto->deoptState.noteCascade();
             u32 cascaded = 0;
             for (size_t ci = 0, cn = proto->batchCallers.size(); ci < cn; ci++) {
               JSProto* caller = proto->batchCallers[ci];
@@ -1312,7 +1318,8 @@ JSVal js_bailout(JSRuntime* rt, JSClosure* cl, JSVal thisVal, u64 pcAndCounts, c
           }
         }
       }
-      if (dc == maxDc || (!hadEntry && dc == 2u)) {
+      if ((dc == maxDc || (!hadEntry && dc == 2u)) && proto->deoptState.shouldCascadeCallers(2u, 2u)) {
+        proto->deoptState.noteCascade();
         u32 maxCasc = (rt->protos.size() >= 480u) ? 2u : 4u;
         u32 maxCascCnt = largeApp ? 2u : 4u;
         u32 cascaded = 0;
@@ -1332,7 +1339,7 @@ JSVal js_bailout(JSRuntime* rt, JSClosure* cl, JSVal thisVal, u64 pcAndCounts, c
       } else if (dc == 16u) {
         proto->noSpecDeopt = true;
         proto->noHoistObj = true;
-        rt->dropJitEntry(proto);
+        rt->restoreBaselineOrDrop(proto);
         rt->dropJitLoops(proto);
         u32 cascaded = 0;
         for (size_t ci = 0, cn = proto->batchCallers.size(); ci < cn; ci++) {
@@ -1346,7 +1353,7 @@ JSVal js_bailout(JSRuntime* rt, JSClosure* cl, JSVal thisVal, u64 pcAndCounts, c
                   caller->icRecompiles++;
                 cascaded++;
               }
-            } else {
+            } else if (!rt->restoreBaselineOrDrop(caller)) {
               rt->dropJitCode(caller);
             }
           }

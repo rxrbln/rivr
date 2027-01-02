@@ -3984,6 +3984,8 @@
   std::vector<int> eaAtPc(n, -1);
   std::vector<int> pcLoadLocalEa(n, -1);
   std::vector<u8> eaAnyLiveAtPc(n, 0);
+  std::vector<u8> eaSinkAtPc(n, 0);
+  std::vector<std::vector<int>> eaLiveLocalsAtPc;
   std::vector<int> eaPcToBb(n, -1), eaPcOwnerBb(n, -1);
   std::unordered_map<u64, std::vector<std::pair<u32, int>>> eaEdgeSinks;
   std::unordered_map<u32, PureMethInfo> pureCallAtPc;
@@ -4634,6 +4636,35 @@
               sabs.pop_back();
             int cid = findRep(eaAtPc[p]);
             sabs.push_back(!isEsc(cid) ? cid : -1);
+          } else if (in.op == BcOp::StoreGlobal || in.op == BcOp::StoreUpval) {
+            int sv = sabs.empty() ? -1 : findRep(sabs.back());
+            if (sv >= 0) {
+              noteSinkUse(sv, p);
+              sabs.back() = -1;
+            }
+          } else if (in.op == BcOp::SetElem) {
+            int vid = sabs.empty() ? -1 : findRep(sabs.back());
+            if (!sabs.empty())
+              sabs.pop_back();
+            int iid = sabs.empty() ? -1 : findRep(sabs.back());
+            if (!sabs.empty())
+              sabs.pop_back();
+            int oid = sabs.empty() ? -1 : findRep(sabs.back());
+            escId(iid);
+            escId(oid);
+            if (vid >= 0)
+              noteSinkUse(vid, p);
+            if (!sabs.empty())
+              sabs.back() = -1;
+          } else if (in.op == BcOp::Throw) {
+            for (size_t si = 0; si + 1 < sabs.size(); si++)
+              escId(sabs[si]);
+            if (!sabs.empty()) {
+              int tv = findRep(sabs.back());
+              if (tv >= 0)
+                noteSinkUse(tv, p);
+            }
+            break;
           } else if (in.op == BcOp::CheckTdz) {
             // Preserves stack top (a newly allocated EA object is never JS_TDZ).
           } else if (in.op == BcOp::JmpFalse || in.op == BcOp::JmpTrue) {
@@ -4646,7 +4677,7 @@
             for (size_t si = 0; si + 1 < sabs.size(); si++)
               escId(sabs[si]);
             break;
-          } else if (in.op == BcOp::Jmp || in.op == BcOp::JmpNotNullish || in.op == BcOp::Switch || in.op == BcOp::Throw) {
+          } else if (in.op == BcOp::Jmp || in.op == BcOp::JmpNotNullish || in.op == BcOp::Switch) {
             for (int v : sabs)
               escId(v);
             break;
@@ -4744,21 +4775,28 @@
               grpLoopD[(size_t)r] = UINT32_MAX - 1u;
           }
         }
-        // Check non-Ret sink uses: at most 1 unique sink pc, same loop nesting as creation, and dead after sink pc.
-        std::vector<u32> uniqSinkPc(eaCands.size(), UINT32_MAX);
+        // Check non-Ret cold sink uses via VmPeaSinkPlan: up to kMaxColdSinks disjoint cold PCs at same
+        // or outer loop depth (never sinking into a deeper inner loop), each dead after the sink PC.
+        std::vector<u8> hasSinkUses(eaCands.size(), 0);
+        auto isSinkPcFor = [&](int r, u32 pcQ) -> bool {
+          if (r < 0 || !hasSinkUses[(size_t)r])
+            return false;
+          for (u32 sp : sinkUses[(size_t)r])
+            if (sp == pcQ)
+              return true;
+          return false;
+        };
         for (size_t r = 0; r < eaCands.size(); r++) {
           if (findRep((int)r) != (int)r || eaCands[r].escaped)
             continue;
           if (!sinkUses[r].empty()) {
-            if (sinkUses[r].size() > 1) {
+            if (!VmPeaSinkPlan::canSinkColdUses(sinkUses[r], grpLoopD[r], eaLoopDepth)) {
               eaCands[r].escaped = true;
             } else {
-              u32 uPc = sinkUses[r][0];
-              u32 uLoop = eaLoopDepth(uPc);
-              if (grpLoopD[r] != uLoop)
-                eaCands[r].escaped = true;
-              else
-                uniqSinkPc[r] = uPc;
+              hasSinkUses[r] = 1;
+              for (u32 sp : sinkUses[r])
+                if (sp < eaSinkAtPc.size())
+                  eaSinkAtPc[sp] = 1;
             }
           }
         }
@@ -4819,7 +4857,7 @@
               // Check non-Ret sink uses at this pc: ensure dead after this pc (and not duplicated in args!).
               for (size_t si = pref; si < sabs.size(); si++) {
                 int r = findRep(sabs[si]);
-                if (r >= 0 && !eaCands[(size_t)r].escaped && uniqSinkPc[(size_t)r] == p) {
+                if (r >= 0 && !eaCands[(size_t)r].escaped && isSinkPcFor(r, p)) {
                   checkDeadExcept(r, pref);
                   for (size_t sj = si + 1; sj < sabs.size(); sj++)
                     if (findRep(sabs[sj]) == r)
@@ -4836,15 +4874,39 @@
               if (!sabs.empty())
                 sabs.pop_back();
               size_t pref = sabs.size() > 1 ? sabs.size() - 1 : 0;
-              if (vid >= 0 && !eaCands[(size_t)vid].escaped && uniqSinkPc[(size_t)vid] == p) {
+              if (vid >= 0 && !eaCands[(size_t)vid].escaped && isSinkPcFor(vid, p)) {
                 checkDeadExcept(vid, pref);
                 if (!sabs.empty() && findRep(sabs.back()) == vid)
                   eaCands[(size_t)vid].escaped = true;
               }
               if (!sabs.empty())
                 sabs.back() = -1;
+            } else if (in.op == BcOp::StoreGlobal || in.op == BcOp::StoreUpval) {
+              int vid = sabs.empty() ? -1 : findRep(sabs.back());
+              size_t pref = sabs.size() > 1 ? sabs.size() - 1 : 0;
+              if (vid >= 0 && !eaCands[(size_t)vid].escaped && isSinkPcFor(vid, p))
+                checkDeadExcept(vid, pref);
+              if (!sabs.empty())
+                sabs.back() = -1;
+            } else if (in.op == BcOp::SetElem) {
+              int vid = sabs.empty() ? -1 : findRep(sabs.back());
+              if (!sabs.empty())
+                sabs.pop_back();
+              int iid = sabs.empty() ? -1 : findRep(sabs.back());
+              if (!sabs.empty())
+                sabs.pop_back();
+              size_t pref = sabs.size() > 1 ? sabs.size() - 1 : 0;
+              if (vid >= 0 && !eaCands[(size_t)vid].escaped && isSinkPcFor(vid, p)) {
+                checkDeadExcept(vid, pref);
+                if (iid == vid || (!sabs.empty() && findRep(sabs.back()) == vid))
+                  eaCands[(size_t)vid].escaped = true;
+              }
+              if (!sabs.empty())
+                sabs.back() = -1;
+            } else if (in.op == BcOp::Throw) {
+              break;
             } else if (in.op == BcOp::Jmp || in.op == BcOp::JmpFalse || in.op == BcOp::JmpTrue ||
-                       in.op == BcOp::JmpNotNullish || in.op == BcOp::Switch || in.op == BcOp::Ret || in.op == BcOp::Throw) {
+                       in.op == BcOp::JmpNotNullish || in.op == BcOp::Switch || in.op == BcOp::Ret) {
               break;
             } else {
               int d = stackDelta(jf, in);
@@ -5009,6 +5071,7 @@
             eaGetPropPrimVal.erase(gpc);
           }
         }
+        eaLiveLocalsAtPc.assign(n, {});
         for (size_t bi = 0; bi < nbb; bi++) {
           std::vector<int> loc = bbIn[bi];
           for (u32 l = 0; l < jf->nlocals; l++) {
@@ -5025,8 +5088,10 @@
             for (size_t si = 0; si < sabs.size() && !anyEaNow; si++)
               if (sabs[si] >= 0)
                 anyEaNow = true;
-            if (anyEaNow)
+            if (anyEaNow) {
               eaAnyLiveAtPc[p] = 1;
+              eaLiveLocalsAtPc[p] = loc;
+            }
             const BcInst& in = code[p];
             if (in.op == BcOp::LoadLocal) {
               int v = (in.imm < jf->nlocals) ? loc[in.imm] : -1;
@@ -8425,15 +8490,29 @@ runUnswPass:
       condBr(f, bChk, ok, bHit, bSlow, 950);
       return me;
     };
+    std::function<Inst*(Block*&, int, size_t, const std::vector<Inst*>*)> materializeEaFn;
     auto canProtoDeoptHere = [&](size_t nVst, const VItem* extraTop = nullptr) -> bool {
       if (!canBailoutBase || !bailBufSlot)
         return false;
-      if (!eaCands.empty() && curLowerPc < n && eaAnyLiveAtPc[curLowerPc])
-        return false;
-      for (size_t i = 0; i < nVst; i++)
-        if (vst[i].elidedClosure || vst[i].eaId >= 0)
+      auto eaOk = [&](int eid) -> bool {
+        if (eid < 0)
+          return true;
+        if (!materializeEaFn || (size_t)eid >= eaCands.size())
           return false;
-      if (extraTop && (extraTop->elidedClosure || extraTop->eaId >= 0))
+        return VmPeaSinkPlan::canSinkIntoBailout(eaCands[(size_t)eid].lazyNestedMask, canBailoutBase);
+      };
+      if (!eaCands.empty() && curLowerPc < n && eaAnyLiveAtPc[curLowerPc]) {
+        if (curLowerPc >= eaLiveLocalsAtPc.size() || eaLiveLocalsAtPc[curLowerPc].empty())
+          return false;
+        for (int eid : eaLiveLocalsAtPc[curLowerPc])
+          if (!eaOk(eid))
+            return false;
+      }
+      const bool isSinkPc = (curLowerPc < eaSinkAtPc.size() && eaSinkAtPc[curLowerPc] != 0);
+      for (size_t i = 0; i < nVst; i++)
+        if (vst[i].elidedClosure || (vst[i].eaId >= 0 && (isSinkPc || !eaOk(vst[i].eaId))))
+          return false;
+      if (extraTop && (extraTop->elidedClosure || (extraTop->eaId >= 0 && (isSinkPc || !eaOk(extraTop->eaId)))))
         return false;
       return true;
     };
@@ -8450,51 +8529,95 @@ runUnswPass:
         locLive.analyze(jf, leader, [&](u32 s) { return stackElidedUv[s] || stackUvCell[s] || hoistedArr[s] || taDataSlots[s]; });
         locLiveDone = true;
       }
-      if (const u64* lm = locLive.at(resumePc)) {
-        for (u32 i = 0; i < nloc; i++) {
-          if (lm[i / 64] >> (i % 64) & 1)
-            continue;
-          if (numLoc[i])
-            st(f, bDeopt, localPtrs[i], kF(f, bDeopt, 0.0), 8, TC_LOCAL_F);
-          else if (intLoc[i] != IL_NONE)
-            stVal(f, bDeopt, localPtrs[i], kVal(f, bDeopt, 0), TC_LOCAL_W);
-          else if (!isHome[i])
-            stVal(f, bDeopt, localPtrs[i], kVal(f, bDeopt, (i64)JS_UNDEF), TC_LOCAL_W);
-        }
+      const u64* lmD = locLive.at(resumePc);
+      // Check if any virtual EA object is live in locals or stack at this bailout site;
+      // if so, materialize each unique EA object lazily ONLY on this cold deopt path (preserving === identity!).
+      bool hasLiveEa = false;
+      const std::vector<int>* eaLocAt = (resumePc < eaLiveLocalsAtPc.size() && !eaLiveLocalsAtPc[resumePc].empty())
+                                            ? &eaLiveLocalsAtPc[resumePc]
+                                            : nullptr;
+      if (eaLocAt) {
+        for (u32 i = 0; i < nloc && i < eaLocAt->size(); i++)
+          if ((*eaLocAt)[i] >= 0 && (!lmD || (lmD[i / 64] >> (i % 64) & 1)))
+            hasLiveEa = true;
       }
       for (size_t i = 0; i < nVst; i++)
-        stOffVal(f, bDeopt, bailBufSlot, (i64)(nloc + i) * 8, asBoxed(bDeopt, vst[i]), TC_GC_STATE);
-      if (extraTop)
-        stOffVal(f, bDeopt, bailBufSlot, (i64)(nloc + nVst) * 8, asBoxed(bDeopt, *extraTop), TC_GC_STATE);
+        if (vst[i].eaId >= 0)
+          hasLiveEa = true;
+      if (extraTop && extraTop->eaId >= 0)
+        hasLiveEa = true;
+      Block* curD = bDeopt;
+      std::unordered_map<int, Inst*> matEaInDeopt;
+      std::vector<Inst*> matDeoptRoots;
+      auto matDeoptEa = [&](int eid) -> Inst* {
+        auto it = matEaInDeopt.find(eid);
+        if (it != matEaInDeopt.end())
+          return it->second;
+        Inst* mv = materializeEaFn(curD, eid, nVst, matDeoptRoots.empty() ? nullptr : &matDeoptRoots);
+        matEaInDeopt[eid] = mv;
+        matDeoptRoots.push_back(mv);
+        return mv;
+      };
+      if (hasLiveEa) {
+        if (eaLocAt)
+          for (u32 i = 0; i < nloc && i < eaLocAt->size(); i++)
+            if ((*eaLocAt)[i] >= 0 && (!lmD || (lmD[i / 64] >> (i % 64) & 1)))
+              matDeoptEa((*eaLocAt)[i]);
+        for (size_t i = 0; i < nVst; i++)
+          if (vst[i].eaId >= 0)
+            matDeoptEa(vst[i].eaId);
+        if (extraTop && extraTop->eaId >= 0)
+          matDeoptEa(extraTop->eaId);
+      }
+      if (lmD) {
+        for (u32 i = 0; i < nloc; i++) {
+          if (lmD[i / 64] >> (i % 64) & 1)
+            continue;
+          if (numLoc[i])
+            st(f, curD, localPtrs[i], kF(f, curD, 0.0), 8, TC_LOCAL_F);
+          else if (intLoc[i] != IL_NONE)
+            stVal(f, curD, localPtrs[i], kVal(f, curD, 0), TC_LOCAL_W);
+          else if (!isHome[i])
+            stVal(f, curD, localPtrs[i], kVal(f, curD, (i64)JS_UNDEF), TC_LOCAL_W);
+        }
+      }
+      for (size_t i = 0; i < nVst; i++) {
+        Inst* sv = (vst[i].eaId >= 0) ? matEaInDeopt.at(vst[i].eaId) : asBoxed(curD, vst[i]);
+        stOffVal(f, curD, bailBufSlot, (i64)(nloc + i) * 8, sv, TC_GC_STATE);
+      }
+      if (extraTop) {
+        Inst* ev = (extraTop->eaId >= 0) ? matEaInDeopt.at(extraTop->eaId) : asBoxed(curD, *extraTop);
+        stOffVal(f, curD, bailBufSlot, (i64)(nloc + nVst) * 8, ev, TC_GC_STATE);
+      }
       u64 pcAndCounts = (u64)resumePc | ((u64)nloc << 32) | ((u64)nstk << 48) | (isIc ? (1ULL << 62) : 0ULL) | (isTaOob ? (1ULL << 61) : 0ULL) | (isGlobSpec ? (1ULL << 63) : 0ULL);
-      bool useDirect = directRet || (emitTierCounter != 1u && (f->inlineHint || f->softInline) &&
-                                     !jf->hasLoops && !inl && fixedArity &&
-                                     jf->code.size() <= 128u && nloc <= 12u && directBailCnt < 16u);
+      bool useDirect = hasLiveEa || directRet || (emitTierCounter != 1u && (f->inlineHint || f->softInline) && !jf->hasLoops && !inl && fixedArity && jf->code.size() <= 128u && nloc <= 12u && directBailCnt < 16u);
       if (useDirect) {
-        if (!directRet)
+        if (!directRet && !hasLiveEa)
           directBailCnt++;
-        const u64* lmD = locLive.at(resumePc);
         for (u32 i = 0; i < nloc; i++) {
           Inst* lv = nullptr;
           if (lmD && !(lmD[i / 64] >> (i % 64) & 1)) {
-            lv = kVal(f, bDeopt, (i64)JS_UNDEF);
+            lv = kVal(f, curD, (i64)JS_UNDEF);
+          } else if (eaLocAt && i < eaLocAt->size() && (*eaLocAt)[i] >= 0) {
+            lv = matEaInDeopt.at((*eaLocAt)[i]);
           } else if (numLoc[i]) {
-            lv = bitcastW(f, bDeopt, ld(f, bDeopt, localPtrs[i], IT_F64, 8, false, TC_LOCAL_F));
+            lv = bitcastW(f, curD, ld(f, curD, localPtrs[i], IT_F64, 8, false, TC_LOCAL_F));
           } else if (intLoc[i] != IL_NONE) {
-            Inst* raw = ldVal(f, bDeopt, localPtrs[i], TC_LOCAL_W);
-            Inst* bx = bitcastW(f, bDeopt, iToF(f, bDeopt, raw));
-            lv = (intLoc[i] == IL_TA_INT) ? sel(f, bDeopt, binC(f, bDeopt, Op::Eq, raw, (i64)JS_UNDEF), kVal(f, bDeopt, (i64)JS_UNDEF), bx, kValTy) : bx;
+            Inst* raw = ldVal(f, curD, localPtrs[i], TC_LOCAL_W);
+            Inst* bx = bitcastW(f, curD, iToF(f, curD, raw));
+            lv = (intLoc[i] == IL_TA_INT) ? sel(f, curD, binC(f, curD, Op::Eq, raw, (i64)JS_UNDEF), kVal(f, curD, (i64)JS_UNDEF), bx, kValTy) : bx;
           } else {
-            lv = ldVal(f, bDeopt, localPtrs[i], TC_LOCAL_W);
+            lv = ldVal(f, curD, localPtrs[i], TC_LOCAL_W);
           }
-          stOffVal(f, bDeopt, bailBufSlot, (i64)i * 8, lv, TC_GC_STATE);
+          stOffVal(f, curD, bailBufSlot, (i64)i * 8, lv, TC_GC_STATE);
         }
         if (needsFastGc && !deferGcFrame && savedGcPrev)
-          VmIRBuilder{f}.emitGcFrameUnlink(bDeopt, &rt.gcTop, savedGcPrev, TC_GC_STATE);
-        Inst* rD = callH(f, bDeopt, getH(H_BAILOUT), {rtA, clA, thisA, kVal(f, bDeopt, (i64)pcAndCounts), bailBufSlot});
-        VmIRBuilder{f}.ret(bDeopt, rD);
+          VmIRBuilder{f}.emitGcFrameUnlink(curD, &rt.gcTop, savedGcPrev, TC_GC_STATE);
+        Inst* rD = callH(f, curD, getH(H_BAILOUT), {rtA, clA, thisA, kVal(f, curD, (i64)pcAndCounts), bailBufSlot});
+        VmIRBuilder{f}.ret(curD, rD);
         return;
       }
+      bDeopt = curD;
       if (!sharedBailB) {
         sharedBailB = f->newBlock(nullptr);
         sharedBailB->isDeopt = true;
@@ -9690,6 +9813,7 @@ runUnswPass:
       addArg(phi, sr);
       return phi;
     };
+    materializeEaFn = materializeEa;
     const auto whole = [&](Block*& b, const VItem& v) { return v.eaId >= 0 ? materializeEa(b, v.eaId, vst.size()) : asBoxed(b, v); };
     auto emitIterResult = [&](Block*& b, const VItem& vItem, bool done) __attribute__((noinline, cold)) -> Inst* {
       Inst* val = asBoxed(b, vItem);
@@ -12007,6 +12131,8 @@ runUnswPass:
       }
       case BcOp::StoreUpval: {
         materializeDeferredVst(cur);
+        if (vst.back().eaId >= 0)
+          vst.back() = {materializeEa(cur, vst.back().eaId, vst.size()), VK_ANY};
         Inst* uvs = ldOffPtr(f, cur, clA, (i64)offsetof(JSClosure, upvals), TC_UPVAL_PTR);
         Inst* uv = ldOffPtr(f, cur, uvs, (i64)in.imm * kPtrSz, TC_UPVAL_PTR);
         const VItem& sv = vst.back();
@@ -12166,6 +12292,8 @@ runUnswPass:
       }
       case BcOp::StoreGlobal: {
         materializeDeferredVst(cur);
+        if (vst.back().eaId >= 0)
+          vst.back() = {materializeEa(cur, vst.back().eaId, vst.size()), VK_ANY};
         JSVal* gSlot = rt.globalSlotAddr(in.imm);
         if (rt.isLexicalConst(in.imm) && in.aux != STORE_INIT) {
           Inst* v = asBoxed(cur, vst.back());
@@ -14911,7 +15039,17 @@ runUnswPass:
                 bbDenseArrFBase = nullptr;
                 bbDenseArrObj = bbDenseArrPtr = bbDenseArrLen = bbDenseArrData = nullptr;
                 Inst* slowCallee = nullptr;
-                if (!hasPropArg && emitTierCounter != 1u && !coldFb) {
+                if (!hasPropArg && emitTierCounter != 1u && !coldFb && getMegaStub(0) != UINT32_MAX) {
+                  Block *bMChk = f->newBlock(nullptr), *bGetSlow = f->newBlock(nullptr), *bCalDone = f->newBlock(nullptr);
+                  Inst* isMega = ldOff(f, bSlow, kW(f, bSlow, (i64)(uintptr_t)ic), (i64)offsetof(PropIC, mega), IT_W, 1, false, TC_EPOCH);
+                  condBr(f, bSlow, binC(f, bSlow, Op::Ne, isMega, 0), bMChk, bGetSlow, 700);
+                  Inst* mRes = callH(f, bMChk, getMegaStub(0), {obj, kW(f, bMChk, (i64)ic->propId)});
+                  condBr(f, bMChk, binC(f, bMChk, Op::Ne, mRes, (i64)JS_RET_SENTINEL), bCalDone, bGetSlow, 900);
+                  Inst* cSlow = callColdAlloc(bGetSlow, vst.size(), getH(H_GETP), {rtA, obj, kW(f, bGetSlow, (i64)(uintptr_t)ic)});
+                  br(f, bGetSlow, bCalDone);
+                  slowCallee = phi2(f, bCalDone, kValTy, mRes, cSlow);
+                  bSlow = bCalDone;
+                } else if (!hasPropArg && emitTierCounter != 1u && !coldFb) {
                   Block *bMChk = f->newBlock(nullptr), *bMHit = f->newBlock(nullptr), *bMOwn = f->newBlock(nullptr),
                         *bMPr = f->newBlock(nullptr), *bMPrHit = f->newBlock(nullptr), *bGetSlow = f->newBlock(nullptr),
                         *bCalDone = f->newBlock(nullptr);
@@ -15757,6 +15895,37 @@ runUnswPass:
                 }
                 vst.back() = {resV, retOwnNumF64 ? VK_NUM : (allOwnBool ? VK_BOOL : VK_ANY)};
                 vst.back().knownNum = retOwnNumBoxed;
+              } else if (!anyGetter && emitTierCounter != 1u && ic->count >= 1 && getMegaStub(0) != UINT32_MAX) {
+                // Self-upgrading polymorphic->megamorphic out-of-line stub probe on miss!
+                Block *bMChk = f->newBlock(nullptr), *bCallSlow = f->newBlock(nullptr);
+                Inst* isMega = ldOff(f, bSlow, kW(f, bSlow, (i64)(uintptr_t)ic), (i64)offsetof(PropIC, mega), IT_W, 1, false, TC_EPOCH);
+                condBr(f, bSlow, binC(f, bSlow, Op::Ne, isMega, 0), bMChk, bCallSlow, 700);
+                Inst* mRes = callH(f, bMChk, getMegaStub(0), {obj, kW(f, bMChk, (i64)ic->propId)});
+                if (retOwnNumF64) {
+                  Block *bMHit = f->newBlock(nullptr), *bMNum = f->newBlock(nullptr);
+                  condBr(f, bMChk, binC(f, bMChk, Op::Ne, mRes, (i64)JS_RET_SENTINEL), bMHit, bCallSlow, 900);
+                  condBr(f, bMHit, isNumIR(f, bMHit, mRes), bMNum, bCallSlow, 999);
+                  phiVals.push_back(bitcastF(f, bMNum, mRes));
+                  br(f, bMNum, bM);
+                } else {
+                  condBr(f, bMChk, binC(f, bMChk, Op::Ne, mRes, (i64)JS_RET_SENTINEL), bM, bCallSlow, 900);
+                  phiVals.push_back(mRes);
+                }
+                Inst* rCallSlow = callColdAlloc(bCallSlow, vst.size(), getH(H_GETP), {rtA, obj, kW(f, bCallSlow, (i64)(uintptr_t)ic)});
+                if (retOwnNumF64) {
+                  std::vector<Inst*> tnExtra = {rCallSlow};
+                  rCallSlow = callColdAlloc(bCallSlow, vst.size() - 1, getH(H_TONUM), {rtA, rCallSlow}, IT_F64, &tnExtra);
+                }
+                refreshHoistedArrs(bCallSlow);
+                phiVals.push_back(rCallSlow);
+                br(f, bCallSlow, bM);
+                cur = bM;
+                bbHoistField.clear();
+                bbKnownShape.clear();
+                bbDenseArrObj = bbDenseArrPtr = bbDenseArrLen = bbDenseArrData = nullptr;
+                bbI32RdArr = -1;
+                bbI32RdIdxVal = nullptr;
+                vst.back() = {phiN(f, bM, phiVals, retOwnNumF64 ? IT_F64 : kValTy), retOwnNumF64 ? VK_NUM : VK_ANY};
               } else if (!anyGetter && emitTierCounter != 1u && ic->count >= 1) {
                 // Self-upgrading polymorphic->megamorphic inline probe on miss: once ic->mega becomes true
                 // at runtime, bypasses C++ js_getprop immediately without waiting for an async recompile!
@@ -15873,6 +16042,20 @@ runUnswPass:
             bbDenseArrObj = bbDenseArrPtr = bbDenseArrLen = bbDenseArrData = nullptr;
             // An array has the same in JSArray::propsObj, and its prototype there, if it is not the one of all arrays
             const bool ofArr = !ic->mega;
+            const JSVal preGetter = ofArr ? 0 : ic->fullGetter();
+            JSProto* const preGp = preGetter ? asPtr<JSClosure>(preGetter)->proto : nullptr;
+            const bool hasInlineGetter = preGp && (findCallableBatch(preGp) || extJitSyms.count(preGp));
+            if (!ofArr && !hasInlineGetter && getMegaStub(1) != UINT32_MAX) {
+              // Out-of-line shared megamorphic GetProp fast-call leaf stub (covers TAG_OBJ own/proto + TAG_FUNC own).
+              Inst* mRes = callH(f, cur, getMegaStub(1), {obj, kW(f, cur, (i64)ic->propId)});
+              Block *bSlow = f->newBlock(nullptr), *bM = f->newBlock(nullptr);
+              condBr(f, cur, binC(f, cur, Op::Ne, mRes, (i64)JS_RET_SENTINEL), bM, bSlow, 950);
+              Inst* rS = callColdAlloc(bSlow, vst.size(), getH(H_GETP), {rtA, obj, kW(f, bSlow, (i64)(uintptr_t)ic)});
+              br(f, bSlow, bM);
+              cur = bM;
+              vst.back() = {phi2(f, bM, kValTy, mRes, rS), VK_ANY};
+              return;
+            }
             Block *bChk = f->newBlock(nullptr), *bFnChk = f->newBlock(nullptr), *bFnPr = f->newBlock(nullptr),
                   *bHit = f->newBlock(nullptr), *bOwn = f->newBlock(nullptr),
                   *bProto = f->newBlock(nullptr), *bSlow = f->newBlock(nullptr), *bM = f->newBlock(nullptr);
@@ -16468,6 +16651,23 @@ runUnswPass:
               } else {
                 bbHoistField.clear();
               }
+            } else if (!anySetter && !anyObjSlotG && emitTierCounter != 1u && ic->count >= 1 && ic->propId != rt.propSymHasInstance &&
+                       getMegaStub((vval.kind == VK_NUM || vval.kind == VK_INT) ? 2u : 3u) != UINT32_MAX) {
+              // Self-upgrading polymorphic->megamorphic out-of-line stub probe on miss!
+              Block *bMChk = f->newBlock(nullptr), *bCallSlow = f->newBlock(nullptr);
+              Inst* isMega = ldOff(f, bSlow, kW(f, bSlow, (i64)(uintptr_t)ic), (i64)offsetof(PropIC, mega), IT_W, 1, false, TC_EPOCH);
+              condBr(f, bSlow, binC(f, bSlow, Op::Ne, isMega, 0), bMChk, bCallSlow, 700);
+              u32 msKind = (vval.kind == VK_NUM || vval.kind == VK_INT) ? 2u : 3u;
+              Inst* mOk = callH(f, bMChk, getMegaStub(msKind), {obj, kW(f, bMChk, (i64)ic->propId), val}, IT_W);
+              condBr(f, bMChk, binC(f, bMChk, Op::Ne, mOk, 0), bM, bCallSlow, 900);
+              std::vector<Inst*> setExtra = {val};
+              callColdAlloc(bCallSlow, vst.size(), getH(jf->isStrict ? H_SETP_STRICT : H_SETP), {rtA, obj, kW(f, bCallSlow, (i64)(uintptr_t)ic), val}, kValTy, &setExtra);
+              refreshHoistedArrs(bCallSlow);
+              br(f, bCallSlow, bM);
+              cur = bM;
+              bbHoistField.clear();
+              bbKnownShape.clear();
+              bbDenseArrObj = bbDenseArrPtr = bbDenseArrLen = bbDenseArrData = nullptr;
             } else if (!anySetter && !anyObjSlotG && emitTierCounter != 1u && ic->count >= 1 && ic->propId != rt.propSymHasInstance) {
               // Self-upgrading polymorphic->megamorphic inline megaSetCache probe on miss!
               Block *bMChk = f->newBlock(nullptr), *bMHit = f->newBlock(nullptr), *bMTrans = f->newBlock(nullptr),
@@ -16558,6 +16758,20 @@ runUnswPass:
               bbI32RdArr = -1;
               bbI32RdIdxVal = nullptr;
             }
+          } else if (!coldFb && ic->propId != rt.propSymHasInstance && ic->mega &&
+                     getMegaStub((vval.kind == VK_NUM || vval.kind == VK_INT) ? 2u : 3u) != UINT32_MAX) {
+            bbHoistField.clear();
+            bbKnownShape.clear();
+            bbDenseArrObj = bbDenseArrPtr = bbDenseArrLen = bbDenseArrData = nullptr;
+            u32 msKind = (vval.kind == VK_NUM || vval.kind == VK_INT) ? 2u : 3u;
+            Inst* mOk = callH(f, cur, getMegaStub(msKind), {obj, kW(f, cur, (i64)ic->propId), val}, IT_W);
+            Block *bSlow = f->newBlock(nullptr), *bM = f->newBlock(nullptr);
+            condBr(f, cur, binC(f, cur, Op::Ne, mOk, 0), bM, bSlow, 950);
+            std::vector<Inst*> setExtra = {val};
+            callColdAlloc(bSlow, vst.size(), getH(jf->isStrict ? H_SETP_STRICT : H_SETP), {rtA, obj, kW(f, bSlow, (i64)(uintptr_t)ic), val}, kValTy, &setExtra);
+            refreshHoistedArrs(bSlow);
+            br(f, bSlow, bM);
+            cur = bM;
           } else if (!coldFb && ic->propId != rt.propSymHasInstance && ic->mega) {
             bbHoistField.clear();
             bbKnownShape.clear();
@@ -16672,8 +16886,11 @@ runUnswPass:
           ElemIC* eic = &jf->elemICs[in.imm];
           eic->compiledFor = eic->seen();
           VItem vval = isSet ? vst.back() : VItem{};
-          if (isSet)
+          if (isSet) {
             vst.pop_back();
+            if (vval.eaId >= 0)
+              vval = {materializeEa(cur, vval.eaId, vst.size()), VK_ANY};
+          }
           VItem vidx = vst.back();
           vst.pop_back();
           auto checkElemSlowProto = [&](Block*& bl, Inst* rVal, VKind rKind = VK_ANY) {
@@ -18015,8 +18232,7 @@ runUnswPass:
             vst.back() = {phi3(f, bM, rAsc, rLat, rS), VK_ANY};
           } else if (!isSet && (k == EK_OBJ_STR || k == EK_OBJ_OR_DICT)) {
             Inst* key = asBoxed(cur, vidx);
-            Block *bObj = f->newBlock(nullptr), *bChk = f->newBlock(nullptr), *bMega = f->newBlock(nullptr), *bMHit = f->newBlock(nullptr),
-                  *bMOwn = f->newBlock(nullptr), *bMPr = f->newBlock(nullptr), *bMPrHit = f->newBlock(nullptr),
+            Block *bObj = f->newBlock(nullptr), *bChk = f->newBlock(nullptr), *bMega = f->newBlock(nullptr),
                   *bSlow = f->newBlock(nullptr), *bM = f->newBlock(nullptr);
             std::vector<Inst*> phiVals;
             condBr(f, cur, tagEq(f, cur, obj, TAG_OBJ), bObj, bSlow, 950);
@@ -18105,37 +18321,45 @@ runUnswPass:
             } else {
               condBr(f, bChk, binW(f, bChk, Op::And, flagMaskZero(f, bChk, fl, OBJ_PROXY | OBJ_HAS_ACC | OBJ_ODD | OBJ_DICT | OBJ_EXOTIC_PROTO), binC(f, bChk, Op::Ne, pid, (i64)0xffffffffu)), bMega, bSlow, 950);
             }
-            Inst* sid = ld(f, bMega, op, IT_W, 4, false, TC_OBJ_SHAPE);
-            Inst* hIdx = binC(f, bMega, Op::And,
-                              binW(f, bMega, Op::Xor, binC(f, bMega, Op::Mul, sid, (i64)2654435761u), binC(f, bMega, Op::Mul, pid, (i64)40503u)),
-                              (i64)JSRuntime::MEGA_GET_MASK);
-            Inst* me = elemPtr(f, bMega, kW(f, bMega, (i64)(uintptr_t)rt.megaGetCache.get()), hIdx, 5);
-            Inst* mOk = binW(f, bMega, Op::And,
-                             binW(f, bMega, Op::Eq, ld(f, bMega, me, IT_W, 4, false, TC_HASH_DATA), sid),
-                             binW(f, bMega, Op::Eq, ldOff(f, bMega, me, (i64)offsetof(JSRuntime::MegaGetEntry, pid), IT_W, 4, false, TC_HASH_DATA), pid));
-            if (k == EK_OBJ_OR_DICT)
-              mOk = binW(f, bMega, Op::And, flagMaskZero(f, bMega, fl, OBJ_ODD | OBJ_EXOTIC_PROTO), mOk);
-            condBr(f, bMega, mOk, bMHit, bSlow, 900);
-            Inst* mk = ldOff(f, bMHit, me, (i64)offsetof(JSRuntime::MegaGetEntry, kind), IT_W, 1, false, TC_HASH_DATA);
-            condBr(f, bMHit, binC(f, bMHit, Op::Eq, mk, PK_OWN), bMOwn, bMPr, 800);
-            Inst* msl = ldOff(f, bMOwn, me, (i64)offsetof(JSRuntime::MegaGetEntry, slot), IT_W, 2, false, TC_HASH_DATA);
-            Inst* slp = ldOffPtr(f, bMOwn, op, (i64)offsetof(JSObject, slots), TC_OBJ_SLOTS_PTR);
-            phiVals.push_back(ldVal(f, bMOwn, elemPtr(f, bMOwn, slp, msl, 3), TC_ANY));
-            br(f, bMOwn, bM);
-            Inst* epPtr = elemPtr(f, bMPr, kW(f, bMPr, (i64)(uintptr_t)&rt.protoPropEpoch[0]),
-                                  binC(f, bMPr, Op::And, pid, (i64)(JSRuntime::PROTO_PROP_EPOCHS - 1u)), 3);
-            Inst* epLo = kVmIs64 ? ext32(f, bMPr, Op::ZExt, ldVal(f, bMPr, epPtr, TC_EPOCH))
-                                 : truncW(f, bMPr, ldVal(f, bMPr, epPtr, TC_EPOCH));
-            Inst* pOk = binW(f, bMPr, Op::And,
-                             binC(f, bMPr, Op::Eq, mk, PK_PROTO),
-                             binW(f, bMPr, Op::And,
-                                  binW(f, bMPr, Op::Eq, ldOffPtr(f, bMPr, me, (i64)offsetof(JSRuntime::MegaGetEntry, proto), TC_HASH_DATA),
-                                       ldOffPtr(f, bMPr, op, (i64)offsetof(JSObject, proto), TC_OBJ_PROTO)),
-                                  binW(f, bMPr, Op::Eq, ldOff(f, bMPr, me, (i64)offsetof(JSRuntime::MegaGetEntry, epoch), IT_W, 4, false, TC_HASH_DATA),
-                                       epLo)));
-            condBr(f, bMPr, pOk, bMPrHit, bSlow, 900);
-            phiVals.push_back(ldOffVal(f, bMPrHit, me, (i64)offsetof(JSRuntime::MegaGetEntry, cachedVal), TC_HASH_DATA));
-            br(f, bMPrHit, bM);
+            if (getMegaStub(0) != UINT32_MAX) {
+              Inst* mRes = callH(f, bMega, getMegaStub(0), {obj, pid});
+              condBr(f, bMega, binC(f, bMega, Op::Ne, mRes, (i64)JS_RET_SENTINEL), bM, bSlow, 900);
+              phiVals.push_back(mRes);
+            } else {
+              Block *bMHit = f->newBlock(nullptr), *bMOwn = f->newBlock(nullptr), *bMPr = f->newBlock(nullptr),
+                    *bMPrHit = f->newBlock(nullptr);
+              Inst* sid = ld(f, bMega, op, IT_W, 4, false, TC_OBJ_SHAPE);
+              Inst* hIdx = binC(f, bMega, Op::And,
+                                binW(f, bMega, Op::Xor, binC(f, bMega, Op::Mul, sid, (i64)2654435761u), binC(f, bMega, Op::Mul, pid, (i64)40503u)),
+                                (i64)JSRuntime::MEGA_GET_MASK);
+              Inst* me = elemPtr(f, bMega, kW(f, bMega, (i64)(uintptr_t)rt.megaGetCache.get()), hIdx, 5);
+              Inst* mOk = binW(f, bMega, Op::And,
+                               binW(f, bMega, Op::Eq, ld(f, bMega, me, IT_W, 4, false, TC_HASH_DATA), sid),
+                               binW(f, bMega, Op::Eq, ldOff(f, bMega, me, (i64)offsetof(JSRuntime::MegaGetEntry, pid), IT_W, 4, false, TC_HASH_DATA), pid));
+              if (k == EK_OBJ_OR_DICT)
+                mOk = binW(f, bMega, Op::And, flagMaskZero(f, bMega, fl, OBJ_ODD | OBJ_EXOTIC_PROTO), mOk);
+              condBr(f, bMega, mOk, bMHit, bSlow, 900);
+              Inst* mk = ldOff(f, bMHit, me, (i64)offsetof(JSRuntime::MegaGetEntry, kind), IT_W, 1, false, TC_HASH_DATA);
+              condBr(f, bMHit, binC(f, bMHit, Op::Eq, mk, PK_OWN), bMOwn, bMPr, 800);
+              Inst* msl = ldOff(f, bMOwn, me, (i64)offsetof(JSRuntime::MegaGetEntry, slot), IT_W, 2, false, TC_HASH_DATA);
+              Inst* slp = ldOffPtr(f, bMOwn, op, (i64)offsetof(JSObject, slots), TC_OBJ_SLOTS_PTR);
+              phiVals.push_back(ldVal(f, bMOwn, elemPtr(f, bMOwn, slp, msl, 3), TC_ANY));
+              br(f, bMOwn, bM);
+              Inst* epPtr = elemPtr(f, bMPr, kW(f, bMPr, (i64)(uintptr_t)&rt.protoPropEpoch[0]),
+                                    binC(f, bMPr, Op::And, pid, (i64)(JSRuntime::PROTO_PROP_EPOCHS - 1u)), 3);
+              Inst* epLo = kVmIs64 ? ext32(f, bMPr, Op::ZExt, ldVal(f, bMPr, epPtr, TC_EPOCH))
+                                   : truncW(f, bMPr, ldVal(f, bMPr, epPtr, TC_EPOCH));
+              Inst* pOk = binW(f, bMPr, Op::And,
+                               binC(f, bMPr, Op::Eq, mk, PK_PROTO),
+                               binW(f, bMPr, Op::And,
+                                    binW(f, bMPr, Op::Eq, ldOffPtr(f, bMPr, me, (i64)offsetof(JSRuntime::MegaGetEntry, proto), TC_HASH_DATA),
+                                         ldOffPtr(f, bMPr, op, (i64)offsetof(JSObject, proto), TC_OBJ_PROTO)),
+                                    binW(f, bMPr, Op::Eq, ldOff(f, bMPr, me, (i64)offsetof(JSRuntime::MegaGetEntry, epoch), IT_W, 4, false, TC_HASH_DATA),
+                                         epLo)));
+              condBr(f, bMPr, pOk, bMPrHit, bSlow, 900);
+              phiVals.push_back(ldOffVal(f, bMPrHit, me, (i64)offsetof(JSRuntime::MegaGetEntry, cachedVal), TC_HASH_DATA));
+              br(f, bMPrHit, bM);
+            }
             std::vector<Inst*> oExtra = {key};
             Inst* rS = callColdAlloc(bSlow, vst.size(), getH(H_GETE), {rtA, obj, key, kW(f, bSlow, (i64)(uintptr_t)eic)}, kValTy, &oExtra);
             checkElemSlowProto(bSlow, rS, VK_ANY);
@@ -23192,7 +23416,7 @@ runUnswPass:
         break;
       }
       case BcOp::Throw:
-        callThrow(cur, getH(H_THROW), {rtA, asBoxed(cur, vst.back())});
+        callThrow(cur, getH(H_THROW), {rtA, whole(cur, vst.back())});
         f->emitEnd(cur, Op::Ret, IT_VOID)->imm = RET_NEVER;
         term = true;
         break;

@@ -887,6 +887,8 @@ struct VmAsyncJob {
   void (*compiled)(const IRModule& M, Obj& o, void* user) = nullptr;  // called by the thread that compiled it
   // Runs in place of the compilation of M, and hands over what it made itself: nothing comes back by drainReady()
   std::function<void(Target& T)> run;
+  // Runs off-thread on the worker before jitCompileIR() to lower an immutable bytecode+VmCacheIR snapshot into M
+  std::function<bool(const Target& T, VmAsyncJob& job)> lower;
   std::shared_ptr<std::atomic<bool>> stop;  // of run: set when the threads have to end
 
   void addSym(const char* name, void* addr) {
@@ -951,7 +953,7 @@ struct VmAsyncJit {
   }
 
   bool enqueue(std::unique_ptr<VmAsyncJob> job) {
-    if (!enabled || !job || !(job->M || job->run))
+    if (!enabled || !job || !(job->M || job->run || job->lower))
       return false;
     std::lock_guard<std::mutex> lk(mu_);
     size_t qsz = highQ_.size() + lowQ_.size();
@@ -1046,46 +1048,53 @@ private:
         if (T)
           job->run(*T);
         job->run = nullptr;
-      } else if (T && job->M) {
-        res = std::make_unique<VmAsyncResult>();
-        res->tag = job->tag;
-        res->epoch = job->epoch;
-        res->tier = job->tier;
-        res->exports = std::move(job->exports);
-        res->user = std::move(job->user);
-        StrBuf err;
-        job->opt.stop = &stop_;
-        JitCodeCache* dstCache = job->codeCache ? job->codeCache : (job->tier <= 1 ? &coldCache : &cache);
-        bool compiledOk = false;
-        if (job->singleFuncFast && !job->opt.verifyIr && !job->opt.dumpIr && !job->opt.debug &&
-            (job->opt.tierFast || job->opt.baseline)) {
-          IRFunc* singleF = nullptr;
-          for (u32 fi = 0; fi < job->M->funcs.n; fi++)
-            if (job->M->funcs[fi] && job->M->funcs[fi]->blocks.n) {
-              if (singleF) {
-                singleF = nullptr;
-                break;
-              }
-              singleF = job->M->funcs[fi];
-            }
-          if (singleF) {
-            if (!job->opt.contract)
-              singleF->contract = 0;
-            int sfOpt = job->opt.tierFast ? -2 : -1;
-            if (jitCompileFunc(*job->M, singleF, *T, res->obj, sfOpt))
-              compiledOk = loadSingleFuncTrapped(res->img, res->obj, *T, &job->syms, dstCache, &err);
-          }
+      } else {
+        if (T && !job->M && job->lower) {
+          if (!job->lower(*T, *job))
+            job->M.reset();
+          job->lower = nullptr;
         }
-        if (!compiledOk)
-          compiledOk = jitCompileIR(*job->M, *T, job->opt, res->img, res->obj, &err, &job->syms, nullptr, dstCache);
-        if (compiledOk) {
-          if (job->compiled)
-            job->compiled(*job->M, res->obj, res->user.get());
-          res->obj.ir = nullptr;
-          for (auto& ex : res->exports)
-            ex.ptr = res->img.lookup(res->obj, ex.name.c_str());
-        } else {
-          res.reset();
+        if (T && job->M) {
+          res = std::make_unique<VmAsyncResult>();
+          res->tag = job->tag;
+          res->epoch = job->epoch;
+          res->tier = job->tier;
+          res->exports = std::move(job->exports);
+          res->user = std::move(job->user);
+          StrBuf err;
+          job->opt.stop = &stop_;
+          JitCodeCache* dstCache = job->codeCache ? job->codeCache : (job->tier <= 1 ? &coldCache : &cache);
+          bool compiledOk = false;
+          if (job->singleFuncFast && !job->opt.verifyIr && !job->opt.dumpIr && !job->opt.debug &&
+              (job->opt.tierFast || job->opt.baseline)) {
+            IRFunc* singleF = nullptr;
+            for (u32 fi = 0; fi < job->M->funcs.n; fi++)
+              if (job->M->funcs[fi] && job->M->funcs[fi]->blocks.n) {
+                if (singleF) {
+                  singleF = nullptr;
+                  break;
+                }
+                singleF = job->M->funcs[fi];
+              }
+            if (singleF) {
+              if (!job->opt.contract)
+                singleF->contract = 0;
+              int sfOpt = job->opt.tierFast ? -2 : -1;
+              if (jitCompileFunc(*job->M, singleF, *T, res->obj, sfOpt))
+                compiledOk = loadSingleFuncTrapped(res->img, res->obj, *T, &job->syms, dstCache, &err);
+            }
+          }
+          if (!compiledOk)
+            compiledOk = jitCompileIR(*job->M, *T, job->opt, res->img, res->obj, &err, &job->syms, nullptr, dstCache);
+          if (compiledOk) {
+            if (job->compiled)
+              job->compiled(*job->M, res->obj, res->user.get());
+            res->obj.ir = nullptr;
+            for (auto& ex : res->exports)
+              ex.ptr = res->img.lookup(res->obj, ex.name.c_str());
+          } else {
+            res.reset();
+          }
         }
       }
       {

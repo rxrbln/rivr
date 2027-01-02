@@ -1173,9 +1173,14 @@ void JSRuntime::patchJitCallers(JSProto* p, void* entryPtr, void* fastPtr) {
       } else if (ek == 0) {
         if (!forceInst && res->tier < p->jitTier)
           continue;
+        if (p->jitEntry && p->jitTier == 1 && res->tier >= 2)
+          p->preserveBaseline(jitInvalidEpoch);
         p->jitEntry = (JitEntryFn)ex.ptr;
         p->jitTried = true;
         p->jitTier = res->tier;
+        p->deoptState.resetForTierUp();
+        if (res->tier == 1 || (p->noSpecDeopt && !p->baselineEntry))
+          p->preserveBaseline(jitInvalidEpoch);
         if (res->tier == 2 && p->jitTier2Ms == 0)
           p->jitTier2Ms = (u32)std::max(1.0, vmNowMs() - startTimeMs);
         if (res->tier >= 2)
@@ -1209,6 +1214,10 @@ void JSRuntime::patchJitCallers(JSProto* p, void* entryPtr, void* fastPtr) {
         p->jitFast = ex.ptr;
         p->jitFastFixed = true;
         p->jitCanAlloc = (ex.kind & 32u) == 0;
+        if (p->baselineEntry == p->jitEntry && p->deoptState.baselineEpoch == jitInvalidEpoch) {
+          p->baselineFast = ex.ptr;
+          p->baselineFastFixed = true;
+        }
         p->updateJitFastKey();
         patchJitCallers(p, nullptr, ex.ptr);
       } else if (ek == 2) {

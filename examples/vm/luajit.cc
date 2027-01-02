@@ -5,6 +5,7 @@
 #include "codegen/target.h"
 #include "comp/abi.h"
 #include "comp/compile.h"
+#include "examples/vm/vm_cacheir.h"
 #include "examples/vm/vm_diskcache.h"
 #include "examples/vm/vm_hash.h"
 #include "examples/vm/vm_jit.h"
@@ -59,6 +60,7 @@ static constexpr u64 TAG_CFUNC = 0xfffe000000000000ull;
 // subtag in bits 0..2: 0=LuaThread*, 1=LuaFile*, 2=LuaBuffer*, 3=LuaCData*, 4=LuaUserdata*, 5=LuaCClosure*
 static constexpr u64 TAG_EXT = 0xffff000000000000ull, TAG_USERDATA = TAG_EXT | 4ull;
 static constexpr u64 VAL_FALSE = TAG_BOOL, VAL_TRUE = TAG_BOOL | 1ull;
+static constexpr u64 LUA_MEGA_MISS = TAG_NIL | 1ull;  // sentinel impossible as a valid Lua value
 
 struct LuaTable;
 struct LuaString;
@@ -1008,23 +1010,43 @@ struct LuaProto {
   bool jitFastFixed = false, jitFastNeedsNret1 = false;
   u8 jitTier = 0;
   bool asyncQueued = false;
+  JitEntryFn baselineEntry = nullptr;
+  void* baselineFast = nullptr;
+  bool baselineFastFixed = false, baselineFastNeedsNret1 = false;
+  VmDeoptState deoptState;
   JitCoroFn jitCoro = nullptr;
-  void clearJit() {
+  void preserveBaseline(u64 epoch) {
+    if (!sawLiveTBC && jitEntry && (!baselineEntry || deoptState.baselineEpoch != epoch)) {
+      baselineEntry = jitEntry;
+      baselineFast = jitFast;
+      baselineFastFixed = jitFastFixed;
+      baselineFastNeedsNret1 = jitFastNeedsNret1;
+      deoptState.baselineEpoch = epoch;
+    }
+  }
+  void clearJit(bool clearBaseline = true) {
     jitEntry = nullptr;
     jitFast = nullptr;
     jitFastFixed = false;
     jitFastNeedsNret1 = false;
     jitTier = 0;
     asyncQueued = false;
+    if (clearBaseline) {
+      baselineEntry = nullptr;
+      baselineFast = nullptr;
+      baselineFastFixed = false;
+      baselineFastNeedsNret1 = false;
+      deoptState.baselineEpoch = 0;
+    }
   }
   [[gnu::noinline, gnu::cold]] void invalidateWithUsers() {
     if (jitEntry) {
-      clearJit();
+      clearJit(true);
       jitTried = false;
     }
     for (LuaProto* u : batchUsers) {
       if (u->jitEntry) {
-        u->clearJit();
+        u->clearJit(true);
         u->jitTried = false;
       }
     }
@@ -1537,6 +1559,9 @@ struct VM {
   VmCompileCache compileCache;
   VmSpecSiteTracker specTracker;
   VmAsyncJit asyncJit;
+  std::atomic<u64> offThreadLowered{0};
+  void* megaGetStub = nullptr;
+  std::unique_ptr<JitImage> megaStubImg;
   std::vector<std::unique_ptr<JitImage>> jitImages;
   std::vector<std::unique_ptr<VmAsyncResult>> asyncBundles;
   VmSafepointRegistry safepoints;
@@ -5252,13 +5277,22 @@ struct VM {
         if (!ex.ptr || res->tier < p->jitTier)
           continue;
         if (ex.kind == 0) {
+          if (p->jitEntry && p->jitTier <= 2 && res->tier > p->jitTier)
+            p->preserveBaseline(curEp);
           p->jitEntry = (JitEntryFn)ex.ptr;
           p->jitTried = true;
           p->jitTier = res->tier;
+          p->deoptState.resetForTierUp();
+          if (res->tier <= 2 && !p->baselineEntry)
+            p->preserveBaseline(curEp);
           patchJitCallers(p, ex.ptr, nullptr);
         } else if (ex.kind == 1) {
           p->jitFast = ex.ptr;
           p->jitFastFixed = true;
+          if (p->baselineEntry == p->jitEntry && p->deoptState.baselineEpoch == curEp) {
+            p->baselineFast = ex.ptr;
+            p->baselineFastFixed = true;
+          }
           patchJitCallers(p, nullptr, ex.ptr);
         }
       }
@@ -5267,6 +5301,7 @@ struct VM {
       asyncBundles.push_back(std::move(res));
     }
   }
+  void ensureMegaStubs();
   JitEntryFn jitCompile(LuaProto* root, i32 osrHeadPc = -1, bool asyncOnly = false, u8 asyncTier = 2);
   JitEntryFn jitCompileForOsr(LuaProto* fn, LuaClosure* cl, size_t lpc, u64* R);
   JitCoroFn jitCompileCoro(LuaProto* fn);
@@ -20439,17 +20474,44 @@ static u64 hostDeopt(VM* vm, LuaClosure* cl, u64* savedRegs, u64 pc, u64 unroote
     fn->sawLiveTBC = true;
   u32 dc = ++fn->deoptCount;
   bool siteDisabled = vm->specTracker.recordFault(VmSpecSiteTracker::makeSiteKey(fn, (u32)pc));
+  fn->deoptState.recordDeopt((u32)pc);
   bool needRecompile = (tbcTrap || siteDisabled || dc == 4 || dc == 8);
-  if (needRecompile)
+  bool restoredBaseline = false;
+  if (tbcTrap) {
     fn->invalidateWithUsers();
+  } else if (needRecompile) {
+    // Deopt-to-baseline with hysteresis: preserve native baseline execution and avoid wiping all callers
+    // back to the C++ interpreter on the first recompile trigger while async tier-up recompiles with updated ICs.
+    if (fn->deoptState.shouldDropToBaseline(fn->baselineEntry != nullptr, vm->jitEpoch()) &&
+        fn->baselineEntry != fn->jitEntry) {
+      fn->jitEntry = fn->baselineEntry;
+      fn->jitFast = fn->baselineFast;
+      fn->jitFastFixed = fn->baselineFastFixed;
+      fn->jitFastNeedsNret1 = fn->baselineFastNeedsNret1;
+      fn->jitTier = 1;
+      vm->patchJitCallers(fn, (void*)fn->jitEntry, fn->jitFast);
+      restoredBaseline = true;
+    } else if (fn->deoptState.shouldCascadeCallers(8u, 2u)) {
+      fn->deoptState.noteCascade();
+      fn->invalidateWithUsers();
+    } else if (dc == 8) {
+      fn->clearJit(false);
+      fn->jitTried = false;
+    }
+  }
   if (unrooted)
     vm->gcInhibit++;
   u64 rv = vm->execInterp(cl, nullptr, 0, savedRegs, (size_t)pc);
   if (unrooted)
     vm->gcInhibit--;
   if (needRecompile && !unrooted && vm->jitEnabled && !vm->anyHookActive() && vm->target &&
-      !cl->env && !fn->hasCustomEnv && !fn->capturesOwnLocals && !fn->jitEntry && !fn->jitTried && fn->callCount >= 64u)
-    vm->jitCompile(fn);
+      !cl->env && !fn->hasCustomEnv && !fn->capturesOwnLocals && fn->callCount >= 64u) {
+    if (!tbcTrap && (restoredBaseline || (dc == 4 && fn->jitEntry)) && vm->asyncJit.enabled && !fn->asyncQueued &&
+        !vm->verifyIr && !vm->dumpIr)
+      vm->jitCompile(fn, -1, true, 2);
+    else if (!fn->jitEntry && !fn->jitTried)
+      vm->jitCompile(fn);
+  }
   for (u32 k = 0; k < std::min<u32>(vm->nret, 4u); k++)
     vm->fastRet[k] = vm->retBuf[k];
   return rv;
@@ -20501,6 +20563,10 @@ static constexpr u8 TC_TBL_META = 40;       // TableHdr::{shapeId, flags, metata
 static constexpr u8 TC_TBL_HDR = 41;        // TableHdr::{numArr/boxArr/boolArr, arrLen, arrCap}
 static constexpr u8 TC_GC_CARD = 58;        // TableChunkHdr::cardBytes[...]
 static constexpr u8 TC_TBL_SLOT_BASE = 64;  // TableHdr::slots[k] -> 64 + hash(propId, slot) % 192
+static inline u8 tcTblSlotProp(u32 pid, u32 slot) {
+  u32 h = (pid * 37u) ^ ((slot & 15u) * 17u);
+  return (u8)(TC_TBL_SLOT_BASE + (h % 192u));
+}
 static inline u8 tcTblSlot(const VM& vm, u32 sid, u32 slot) {
   if (sid < vm.shapes.size() && slot < vm.shapes[sid].slotProp.size()) {
     u32 pid = vm.shapes[sid].slotProp[slot];
@@ -20895,11 +20961,22 @@ struct HostDecls {
   IRModule& M;
   Vec<JitSym>& syms;
   u32 ids[HID_COUNT];
+  void* megaGetStub = nullptr;
+  u32 megaGetId = ~0u;
 
-  HostDecls(IRModule& m, Vec<JitSym>& s) : M(m), syms(s) {
+  HostDecls(IRModule& m, Vec<JitSym>& s, void* megaStub = nullptr) : M(m), syms(s), megaGetStub(megaStub) {
     for (u32& x : ids)
       x = ~0u;
     syms.push(JitSym{"__rv_floor", (void*)static_cast<double (*)(double)>(&::floor)});
+  }
+
+  [[gnu::noinline]] u32 getMegaGet() {
+    if (megaGetId != ~0u)
+      return megaGetId;
+    return megaGetId = vmRegHost(M, syms, "lua_mega_get_stub", megaGetStub, IT_W, {IT_W, IT_W}, true);
+  }
+  [[gnu::noinline]] Inst* callMegaGet(const IRBuilder& B, Block* b, Inst* obj, Inst* propId) {
+    return B.call(b, getMegaGet(), IT_W, {obj, propId});
   }
 
   static const VmHostDesc* specs() {
@@ -22082,11 +22159,252 @@ struct NumRegFn {
   Inst* operator()(u32 r) const { return fn(ctx, r); }
 };
 
+// Immutable off-thread lowering context populated from VmCacheIR snapshots (zero mutator races).
+struct LuaOffProtoSnap {
+  std::vector<PropIC> propICs;
+  std::vector<ElemIC> elemICs;
+  std::vector<CallIC> callICs;
+  std::unordered_map<u32, CallIC> tforICs;
+  std::vector<u64> upvalVals;
+  std::vector<u64*> upvalClosedAddrs;
+  u32 deoptCount = 0;
+  bool sawLiveTBC = false;
+  LuaClosure* singleClosure = nullptr;
+};
+
+struct LuaOffThreadSnap {
+  const Target* T = nullptr;
+  VmCacheIR shapesIR;
+  std::unordered_map<LuaProto*, LuaOffProtoSnap> protos;
+  bool anyCData = false;
+  LuaTable* globalTbl = nullptr;
+  uintptr_t stackLimit = 0;
+  void* megaGetStub = nullptr;
+
+  bool shapeHasNonNum(u32 sid) const {
+    const VmCacheShapeSnap* sh = shapesIR.findShape(sid);
+    return !sh || (sh->flags & VM_CSH_HAS_NON_NUM) != 0;
+  }
+  bool shapeHasMeta(u32 sid) const {
+    const VmCacheShapeSnap* sh = shapesIR.findShape(sid);
+    return !sh || (sh->flags & VM_CSH_HAS_META) != 0;
+  }
+  bool shapeIsProto(u32 sid) const {
+    const VmCacheShapeSnap* sh = shapesIR.findShape(sid);
+    return !sh || (sh->flags & VM_CSH_IS_PROTO) != 0;
+  }
+  u32 shapePropSlot(u32 sid, u32 propId) const {
+    const VmCacheShapeSnap* sh = shapesIR.findShape(sid);
+    if (!sh || (sh->flags & VM_CSH_HAS_META))
+      return VmSmallU32Map::EMPTY;
+    u32 sl = shapesIR.findShapeSlot(sid, propId);
+    return sl == UINT32_MAX ? VmSmallU32Map::EMPTY : sl;
+  }
+};
+
+[[gnu::cold]] static void snapshotLuaShapeIntoCacheIR(VM& vm, u32 sid, VmCacheIR& shapesIR, bool markAllNum = false) {
+  if (sid >= vm.shapes.size() || shapesIR.findShape(sid))
+    return;
+  Shape& sh = vm.shapes[sid];
+  if (markAllNum && sid != SHAPE_DICT && !sh.hasNonNumSlot)
+    sh.jitAssumedAllNum = true;
+  u8 fl = 0;
+  if (sh.hasNonNumSlot)
+    fl |= VM_CSH_HAS_NON_NUM;
+  if (sh.metatable)
+    fl |= VM_CSH_HAS_META;
+  if (sh.isProto)
+    fl |= VM_CSH_IS_PROTO;
+  std::vector<VmCacheShapeProp> props;
+  if (!sh.metatable && sh.propSlot.count > 0) {
+    props.reserve(sh.propSlot.count);
+    if (sh.propSlot.tbl.empty()) {
+      for (u32 i = 0; i < sh.propSlot.count; i++)
+        props.push_back(VmCacheShapeProp{sh.propSlot.sm[i].k, sh.propSlot.sm[i].v});
+    } else {
+      for (const auto& kv : sh.propSlot.tbl)
+        if (kv.k != VmSmallU32Map::EMPTY && kv.k != VmSmallU32Map::TOMB)
+          props.push_back(VmCacheShapeProp{kv.k, kv.v});
+    }
+  }
+  shapesIR.addShape(sid, sh.nslots, fl, 0, 0, 0, props.empty() ? nullptr : props.data(), (u32)props.size());
+}
+
+[[gnu::cold]] static void snapshotLuaProtoToCacheIR(VM& vm, LuaProto* fn, VmCacheIR& outIR, VmCacheIR& shapesIR) {
+  outIR.protoHandle = (u64)(uintptr_t)fn;
+  outIR.epoch = vm.jitEpoch();
+  outIR.numSlotEpoch = vm.numSlotEpoch;
+  outIR.protoEpoch = vm.protoEpoch;
+  outIR.deoptCount = fn->deoptCount;
+  outIR.callCount = fn->callCount;
+  outIR.propSites.reserve(fn->propICs.size());
+  for (u32 i = 0; i < (u32)fn->propICs.size(); i++) {
+    const PropIC& ic = fn->propICs[i];
+    u8 sfl = ic.sawSlow ? (u8)VM_CSF_SAW_SLOW : (u8)0;
+    outIR.beginPropSite(i, ic.propId, ic.count, ic.mega, sfl);
+    for (u8 j = 0; j < ic.count; j++) {
+      const PropICEntry& e = ic.entries[j];
+      u32 nsid = (e.kind == PK_TRANS) ? (u32)e.cachedVal : 0u;
+      u8 efl = e.hasMeta ? (u8)VM_CPE_HAS_META : (u8)0;
+      outIR.addPropEntry(VmCachePropEntry{e.shapeId, nsid, e.slot, e.epoch, 0, e.cachedVal, e.kind, efl, (u16)e.valKind});
+      snapshotLuaShapeIntoCacheIR(vm, e.shapeId, shapesIR, e.kind == PK_OWN);
+      if (e.kind == PK_TRANS)
+        snapshotLuaShapeIntoCacheIR(vm, nsid, shapesIR, false);
+    }
+  }
+  outIR.elemSites.reserve(fn->elemICs.size());
+  for (u32 pc = 0; pc < (u32)fn->elemICs.size(); pc++) {
+    const ElemIC& e = fn->elemICs[pc];
+    u8 fl = (u8)((e.sawOob ? (u8)VM_CEF_SAW_OOB : (u8)0) | (e.sawAppend ? (u8)VM_CEF_SAW_APPEND : (u8)0));
+    outIR.addElemSite(VmCacheElemSite{pc, 0, e.kind, e.valKind, fl, 0});
+  }
+  outIR.callSites.reserve(fn->callICs.size() + fn->tforICs.size());
+  for (u32 i = 0; i < (u32)fn->callICs.size(); i++) {
+    const CallIC& ic = fn->callICs[i];
+    u8 sfl = (u8)((ic.isMethod ? (u8)VM_CSF_IS_METHOD : (u8)0) | (ic.hasMultArg ? (u8)VM_CSF_HAS_MULT_ARG : (u8)0) |
+                  (ic.isTail ? (u8)VM_CSF_IS_TAIL : (u8)0));
+    outIR.beginCallSite(i, ic.nwant, ic.count, ic.mega, sfl);
+    for (u8 j = 0; j < ic.count; j++)
+      outIR.addCallTarget(VmCacheCallTarget{ic.targets[j], 0, 0, 0, 0, 0, 0, {}});
+  }
+  for (const auto& kv : fn->tforICs) {
+    const CallIC& ic = kv.second;
+    u8 sfl = (u8)((ic.isMethod ? (u8)VM_CSF_IS_METHOD : (u8)0) | (ic.hasMultArg ? (u8)VM_CSF_HAS_MULT_ARG : (u8)0) |
+                  (u8)VM_CSF_SAW_DEOPT);
+    outIR.beginCallSite(kv.first, ic.nwant, ic.count, ic.mega, sfl);
+    for (u8 j = 0; j < ic.count; j++)
+      outIR.addCallTarget(VmCacheCallTarget{ic.targets[j], 0, 0, 0, 0, 0, 0, {}});
+  }
+}
+
+[[gnu::cold]] static void reconstructLuaProtoSnap(const VmCacheIR& ir, LuaOffProtoSnap& dst) {
+  dst.deoptCount = ir.deoptCount;
+  dst.propICs.resize(ir.propSites.size());
+  for (size_t i = 0; i < ir.propSites.size(); i++) {
+    const VmCachePropSite& s = ir.propSites[i];
+    PropIC& ic = dst.propICs[i];
+    ic.propId = s.propId;
+    ic.count = s.polyCount;
+    ic.mega = s.megamorphic != 0;
+    ic.sawSlow = (s.flags & VM_CSF_SAW_SLOW) != 0;
+    for (u8 j = 0; j < s.polyCount && j < MAX_PIC; j++) {
+      if (const VmCachePropEntry* e = ir.propEntry(s, j)) {
+        PropICEntry pe;
+        pe.cachedVal = e->cachedVal;
+        pe.shapeId = e->shapeId;
+        pe.slot = e->slot;
+        pe.epoch = e->epoch;
+        pe.kind = e->kind;
+        pe.valKind = (u8)e->reserved;
+        pe.hasMeta = (u8)((e->flags & VM_CPE_HAS_META) ? 1u : 0u);
+        ic.entries[j] = pe;
+      }
+    }
+  }
+  dst.elemICs.resize(ir.elemSites.size());
+  for (size_t i = 0; i < ir.elemSites.size(); i++) {
+    const VmCacheElemSite& s = ir.elemSites[i];
+    dst.elemICs[i] = ElemIC{s.kind, s.valKind, (u8)((s.flags & VM_CEF_SAW_OOB) ? 1u : 0u), (u8)((s.flags & VM_CEF_SAW_APPEND) ? 1u : 0u)};
+  }
+  for (const VmCacheCallSite& s : ir.callSites) {
+    CallIC ic;
+    ic.nwant = s.nwant;
+    ic.hasMultArg = (s.flags & VM_CSF_HAS_MULT_ARG) != 0;
+    ic.count = s.polyCount;
+    ic.mega = s.megamorphic != 0;
+    ic.isMethod = (s.flags & VM_CSF_IS_METHOD) != 0;
+    ic.isTail = (s.flags & VM_CSF_IS_TAIL) != 0;
+    for (u8 j = 0; j < s.polyCount && j < MAX_PIC; j++)
+      if (const VmCacheCallTarget* t = ir.callTarget(s, j))
+        ic.targets[j] = t->calleeVal;
+    if (s.flags & VM_CSF_SAW_DEOPT)
+      dst.tforICs[s.siteId] = ic;
+    else {
+      if (dst.callICs.size() <= s.siteId)
+        dst.callICs.resize((size_t)s.siteId + 1u);
+      dst.callICs[s.siteId] = ic;
+    }
+  }
+}
+
+// Compile once-per-VM out-of-line leaf megamorphic property lookup stub (`lua_mega_get_stub`)
+// into `jitCache`, shrinking hot-loop machine code at megamorphic GETFIELD/SELF sites.
+[[gnu::cold]] void VM::ensureMegaStubs() {
+  if (megaGetStub || !target)
+    return;
+  IRModule M;
+  vmInitModule(M, *target);
+  Vec<JitSym> syms;
+  IRFunc* f = vmAddIRFunc(M, "lua_mega_get_stub", IT_W, {IT_W, IT_W}, true);
+  f->nothrow = true;
+  IRBuilder B{f};
+  Block *b = B.nb(), *miss = B.nb(), *ownB = B.nb(), *protoB = B.nb();
+  Inst* obj = B.arg(b, 0, IT_W);
+  Inst* pid = B.arg(b, 1, IT_W);
+  Inst* cNil = B.cW(b, (i64)TAG_NIL);
+  Inst* tp = B.guardTbl(b, obj, miss);
+  Inst* sid = B.ldTblShape(b, tp);
+  Inst* mk = B.bin(b, Op::Or, IT_W, B.binC(b, Op::Shl, sid, 32), pid);
+  Inst* ci = B.binC(b, Op::ShrL, B.binC(b, Op::Mul, mk, (i64)0x9e3779b97f4a7c15ull), 64 - decltype(megaPropCache)::kBits);
+  Inst* ep = B.elemPtr(b, B.cW(b, (i64)(uintptr_t)megaPropCache.entries), ci, 5);
+  B.guard(b, B.cmp(b, Op::Eq, B.ld(b, ep, IT_W, TC_VM_STATE), mk), miss);
+  Inst* hm = B.ldOff(b, ep, (i64)offsetof(VM::MegaPropEnt, hasMeta), IT_W, TC_VM_STATE, 1);
+  Inst* curEp = B.ldPtr(b, &protoEpoch, TC_VM_EPOCH, 4);
+  Inst* eEp = B.ldOff(b, ep, (i64)offsetof(VM::MegaPropEnt, epoch), IT_W, TC_VM_STATE, 4);
+  Inst* epOk = B.bin(b, Op::Or, IT_W, B.cmpC(b, Op::Eq, hm, 0), B.cmp(b, Op::Eq, eEp, curEp));
+  B.guard(b, epOk, miss);
+  Inst* kd = B.ldOff(b, ep, (i64)offsetof(VM::MegaPropEnt, kind), IT_W, TC_VM_STATE, 1);
+  B.condBr(b, B.cmpC(b, Op::Eq, kd, PK_OWN), ownB, protoB);
+  Inst* sl = B.ldTblSlots(ownB, tp);
+  Inst* sIdx = B.ldOff(ownB, ep, (i64)offsetof(VM::MegaPropEnt, slot), IT_W, TC_VM_STATE, 2);
+  Inst* v = B.ld(ownB, B.elemPtr(ownB, sl, sIdx), IT_W, TC_ANY);
+  Inst* vOk = B.bin(ownB, Op::Or, IT_W, B.cmp(ownB, Op::Ne, v, cNil), B.cmpC(ownB, Op::Eq, hm, 0));
+  B.guard(ownB, vOk, miss);
+  B.ret(ownB, v);
+  B.guard(protoB, B.cmpC(protoB, Op::Eq, kd, PK_PROTO), miss);
+  B.ret(protoB, B.ldOff(protoB, ep, (i64)offsetof(VM::MegaPropEnt, cachedVal), IT_W, TC_VM_STATE));
+  B.ret(miss, B.cW(miss, (i64)LUA_MEGA_MISS));
+
+  CompileOptions opt;
+  opt.optLevel = 2;
+  opt.jitFast = false;
+  opt.strictAlias = 1;
+  opt.mathErrno = false;
+  opt.verifyIr = verifyIr;
+  opt.dumpIr = false;
+  auto img = std::make_unique<JitImage>();
+  Obj o;
+  StrBuf err;
+  if (jitCompileIR(M, *target, opt, *img, o, &err, &syms, nullptr, &codeArenas.cold)) {
+    if (void* p = img->lookup(o, "lua_mega_get_stub")) {
+      megaGetStub = p;
+      megaStubImg = std::move(img);
+    }
+  }
+}
+
 [[gnu::cold]] static void emitNumericFunc(VM& vm, IRFunc* f, LuaProto* fn, LuaClosure* cl, const NumInfo& info,
                                           const std::vector<NumCallSite>& calls,
                                           const std::unordered_map<LuaProto*, NumInfo>& allInfo,
                                           const std::unordered_map<LuaProto*, u32>& numIdx, HostDecls& H,
-                                          i32 osrHeadPc = -1) {
+                                          i32 osrHeadPc = -1, const LuaOffThreadSnap* offSnap = nullptr) {
+  const LuaOffProtoSnap* psnap = (offSnap && offSnap->protos.count(fn)) ? &offSnap->protos.at(fn) : nullptr;
+  const Target* curTarget = offSnap ? offSnap->T : vm.target.get();
+  const auto& fPropICs = psnap ? psnap->propICs : fn->propICs;
+  const auto& fElemICs = psnap ? psnap->elemICs : fn->elemICs;
+  const auto& fCallICs = psnap ? psnap->callICs : fn->callICs;
+  LuaClosure* fSingleCl = psnap ? psnap->singleClosure : fn->singleClosure;
+  u64 curNumSlotEpoch = offSnap ? offSnap->shapesIR.numSlotEpoch : vm.numSlotEpoch;
+  auto shapeHasNonNum = [&](u32 sid) -> bool {
+    return offSnap ? offSnap->shapeHasNonNum(sid) : vm.shapes[sid].hasNonNumSlot;
+  };
+  auto markShapeAllNum = [&](u32 sid) {
+    if (!offSnap)
+      vm.shapes[sid].jitAssumedAllNum = true;
+  };
+  auto getUvVal = [&](u32 u) -> u64 {
+    return (psnap && u < psnap->upvalVals.size()) ? psnap->upvalVals[u] : *cl->upvals[u]->loc;
+  };
   IRBuilder B{f};
   Block* entry = B.nb();
   Inst* vmArg = B.arg(entry, 0, IT_W);
@@ -22263,9 +22581,9 @@ struct NumRegFn {
       } else if (nb.op == OP_MOVE) {
         bool isRoUnpack = (info.moveKind[j] == RK_TBL && nb.b == r && nb.a != r && j + 1 < nc &&
                            fn->code[j + 1].op == OP_CALL && fn->code[j + 1].a + 1u == nb.a &&
-                           !fn->callICs[(size_t)fn->code[j + 1].c].mega &&
-                           fn->callICs[(size_t)fn->code[j + 1].c].count == 1 &&
-                           fn->callICs[(size_t)fn->code[j + 1].c].targets[0] == valCFunc(CF_UNPACK));
+                           !fCallICs[(size_t)fn->code[j + 1].c].mega &&
+                           fCallICs[(size_t)fn->code[j + 1].c].count == 1 &&
+                           fCallICs[(size_t)fn->code[j + 1].c].targets[0] == valCFunc(CF_UNPACK));
         if (nb.a == r || (info.moveKind[j] == RK_TBL && nb.b == r && !isRoUnpack))
           ok = false;
       } else if (nb.op == OP_GETTABLE || nb.op == OP_GETI) {
@@ -22839,12 +23157,12 @@ struct NumRegFn {
           pWr[kb.a] = 1;
         if (kb.op == OP_GETI && kb.c >= 1 && kb.b < fn->nparams && info.paramKind[kb.b] == RK_TBL &&
             !paramIsInt[kb.b] && !roNumPtr[kb.b]) {
-          u8 ek = (k < fn->elemICs.size()) ? fn->elemICs[k].kind : (u8)EK_NONE;
+          u8 ek = (k < fElemICs.size()) ? fElemICs[k].kind : (u8)EK_NONE;
           if (ek != EK_CDATA_F64 && ek != EK_CDATA_I32 && ek != EK_CDATA_U8)
             pGetI[kb.b]++;
         } else if (kb.op == OP_GETTABLE && kb.b < fn->nparams && info.paramKind[kb.b] == RK_TBL &&
                    info.getTblKind[k] == RK_TBL && !paramIsInt[kb.b] && !roNumPtr[kb.b]) {
-          u8 ek = (k < fn->elemICs.size()) ? fn->elemICs[k].kind : (u8)EK_NONE;
+          u8 ek = (k < fElemICs.size()) ? fElemICs[k].kind : (u8)EK_NONE;
           if (ek != EK_CDATA_F64 && ek != EK_CDATA_I32 && ek != EK_CDATA_U8)
             pGetI[kb.b]++;
         }
@@ -22993,14 +23311,14 @@ struct NumRegFn {
       roTblLen[p] = al;
     }
     bool needEntryNumEp = false;
-    for (const PropIC& pic : fn->propICs)
-      if (!pic.mega && pic.count == 1 && pic.entries[0].kind == PK_OWN && !vm.shapes[pic.entries[0].shapeId].hasNonNumSlot) {
-        vm.shapes[pic.entries[0].shapeId].jitAssumedAllNum = true;
+    for (const PropIC& pic : fPropICs)
+      if (!pic.mega && pic.count == 1 && pic.entries[0].kind == PK_OWN && !shapeHasNonNum(pic.entries[0].shapeId)) {
+        markShapeAllNum(pic.entries[0].shapeId);
         needEntryNumEp = true;
       }
     if (needEntryNumEp) {
       Inst* nep = B.ldPtr(ecur, &vm.numSlotEpoch, TC_VM_EPOCH);
-      B.guard(ecur, B.cmpC(ecur, Op::Eq, nep, (i64)vm.numSlotEpoch), roTblSlow);
+      B.guard(ecur, B.cmpC(ecur, Op::Eq, nep, (i64)curNumSlotEpoch), roTblSlow);
       entryNumSlotEpochOk = true;
     }
     irEmitBr(f, ecur, bmap[0], B.L);
@@ -23361,9 +23679,9 @@ struct NumRegFn {
     if (iid == IN_SQRT)
       return (vCaps & VC_FSQRT) != 0;
     if (iid == IN_FLOOR)
-      return (vm.target->vec.fround[1] & (1u << FR_FLOOR)) != 0;
+      return curTarget && (curTarget->vec.fround[1] & (1u << FR_FLOOR)) != 0;
     if (iid == IN_CEIL)
-      return (vm.target->vec.fround[1] & (1u << FR_CEIL)) != 0;
+      return curTarget && (curTarget->vec.fround[1] & (1u << FR_CEIL)) != 0;
     if (iid == IN_MIN || iid == IN_MAX)
       return (vCaps & VC_FMIN) != 0;
     return false;
@@ -23785,11 +24103,11 @@ struct NumRegFn {
           bool isGet = (ib.op == OP_GETFIELD);
           if (isGet && info.getFieldKind[k] != RK_NUM)
             return false;
-          const PropIC& ic = fn->propICs[isGet ? (size_t)ib.c : (size_t)ib.b];
+          const PropIC& ic = fPropICs[isGet ? (size_t)ib.c : (size_t)ib.b];
           if (ic.mega || ic.count != 1 || ic.entries[0].kind != PK_OWN)
             return false;
           const PropICEntry& e = ic.entries[0];
-          if (vm.shapes[e.shapeId].hasNonNumSlot || e.slot >= MAX_SHAPE_SLOTS)
+          if (shapeHasNonNum(e.shapeId) || e.slot >= MAX_SHAPE_SLOTS)
             return false;
           i32 objR = isGet ? (i32)ib.b : (i32)ib.a;
           if (objR == elemReg) {
@@ -23835,7 +24153,7 @@ struct NumRegFn {
           continue;
         }
         if (ib.op == OP_LOADK || ib.op == OP_MOVE || (ib.op >= OP_ADD && ib.op <= OP_MOD) || ib.op == OP_NEG || ib.op == OP_INTRIN ||
-            (ib.op == OP_GETUPVAL && !fn->upvalDescs[ib.b].mutated && fn->singleClosure == cl)) {
+            (ib.op == OP_GETUPVAL && !fn->upvalDescs[ib.b].mutated && fSingleCl == cl)) {
           if (pureOut[k][ib.a] || (ib.op == OP_MOVE && info.moveKind[k] != RK_NUM))
             return false;
           if ((i32)ib.a == elemReg)
@@ -23859,10 +24177,10 @@ struct NumRegFn {
       Inst* aOk = B.checkTblArr(cur, ldT(cur, (u32)arrReg), TF_HAS_META | TF_NUM_MODE | TF_BOOL_MODE | TF_INT_MODE, 0, slowBB, boxP, boxL);
       aOk = B.andW(cur, aOk, B.cmp(cur, Op::LeS, lI, boxL));
       Inst* nep = B.ldPtr(cur, &vm.numSlotEpoch, TC_VM_EPOCH);
-      vm.shapes[elemShape].jitAssumedAllNum = true;
+      markShapeAllNum(elemShape);
       if (invReg >= 0)
-        vm.shapes[invShape].jitAssumedAllNum = true;
-      aOk = B.andW(cur, aOk, B.cmpC(cur, Op::Eq, nep, (i64)vm.numSlotEpoch));
+        markShapeAllNum(invShape);
+      aOk = B.andW(cur, aOk, B.cmpC(cur, Op::Eq, nep, (i64)curNumSlotEpoch));
       if (elemHasMeta) {
         Inst* ep = B.ldPtr(cur, &vm.protoEpoch, TC_VM_EPOCH, 4);
         aOk = B.andW(cur, aOk, B.cmpC(cur, Op::Eq, ep, (i64)elemEpoch));
@@ -23934,7 +24252,7 @@ struct NumRegFn {
         if (ib.op == OP_CLOSE || ib.op == OP_GETGLOBAL)
           continue;
         if (ib.op == OP_GETUPVAL) {
-          u64 v = *cl->upvals[ib.b]->loc;
+          u64 v = getUvVal(ib.b);
           if (isNum(v))
             stN(fBody, ib.a, B.cF(fBody, asNum(v)));
         } else if (ib.op == OP_LOADK) {
@@ -23944,13 +24262,13 @@ struct NumRegFn {
           if (info.moveKind[k] == RK_NUM)
             stN(fBody, ib.a, getBN(ib.b));
         } else if (ib.op == OP_GETFIELD) {
-          const PropICEntry& e = fn->propICs[(size_t)ib.c].entries[0];
+          const PropICEntry& e = fPropICs[(size_t)ib.c].entries[0];
           if ((i32)ib.b == invReg)
             stN(fBody, ib.a, B.ld(fBody, promoS[e.slot], IT_F64, TC_FLOAT + 3));
           else
             stN(fBody, ib.a, B.ldOff(fBody, eSlots, (i64)e.slot * 8, IT_F64, tcTblSlot(vm, elemShape, e.slot)));
         } else if (ib.op == OP_SETFIELD) {
-          const PropICEntry& e = fn->propICs[ib.b].entries[0];
+          const PropICEntry& e = fPropICs[ib.b].entries[0];
           if ((i32)ib.a == invReg)
             B.st(fBody, promoS[e.slot], getBN((u32)ib.c), TC_FLOAT + 3);
           else
@@ -25125,7 +25443,7 @@ struct NumRegFn {
           if (ib.op == OP_CLOSE || ib.op == OP_GETGLOBAL)
             continue;
           if (ib.op == OP_GETUPVAL) {
-            u64 v = *cl->upvals[ib.b]->loc;
+            u64 v = getUvVal(ib.b);
             if (isNum(v))
               vReg[ib.a] = vmEmitVSplatF64(f, vHead, asNum(v));
           } else if (ib.op == OP_GETTABLE) {
@@ -25492,11 +25810,11 @@ struct NumRegFn {
   // a pure-FP bounded early-exit inner counted loop (`for k = 1, K do ... if cond then flag = c; break end end`).
   auto trySpmdFor = [&](Block*& cur, size_t pc) __attribute__((noinline, cold)) {
     const u32 needCaps = VC_FADD | VC_FMUL | VC_LOGIC | VC_CMP | VC_LT;
-    u32 vLanes = vm.target ? vmSimdF64Lanes(*vm.target, needCaps) : 0;
+    u32 vLanes = curTarget ? vmSimdF64Lanes(*curTarget, needCaps) : 0;
     if (!vLanes)
       return;
     u32 vBytes = vLanes * 8;
-    u32 vCaps = vm.target->vec.caps[IT_VF64 - IT_V8];
+    u32 vCaps = curTarget->vec.caps[IT_VF64 - IT_V8];
     const BC& prep = fn->code[pc];
     size_t after = (size_t)((ptrdiff_t)pc + 1 + prep.c);
     if (after < pc + 6 || after > fn->code.size())
@@ -26049,7 +26367,7 @@ struct NumRegFn {
       }
       return;
     }
-    u8 ekHint = (pc < fn->elemICs.size()) ? fn->elemICs[pc].kind : (u8)EK_NONE;
+    u8 ekHint = (pc < fElemICs.size()) ? fElemICs[pc].kind : (u8)EK_NONE;
     Inst* tv = ldT(cur, tR);
     auto getKf = [&](Block* b) -> Inst* { return constIdx ? B.cF(b, (double)cKey) : ldN(b, kR); };
     // Fast path for entry-hoisted 2D boxArr table parameters (`mat[y]` in SOR/stencils)
@@ -26474,7 +26792,7 @@ struct NumRegFn {
         break;
       const BC& ib = fn->code[k];
       if (ib.op == OP_GETFIELD && info.getFieldKind[k] == RK_NUM) {
-        const PropICEntry& e = fn->propICs[(size_t)ib.c].entries[0];
+        const PropICEntry& e = fPropICs[(size_t)ib.c].entries[0];
         int ri = findOrAddReq(ib.b, e, false);
         if (ri < 0)
           break;
@@ -26488,7 +26806,7 @@ struct NumRegFn {
         nFieldOps++;
         endPc = k + 1;
       } else if (ib.op == OP_SETFIELD) {
-        const PropICEntry& e = fn->propICs[ib.b].entries[0];
+        const PropICEntry& e = fPropICs[ib.b].entries[0];
         int ri = findOrAddReq(ib.a, e, true);
         if (ri < 0)
           break;
@@ -26503,7 +26821,7 @@ struct NumRegFn {
           clobTbl |= (ib.a == tr.tR);
         if (clobTbl || pureOut[k][ib.a])
           break;
-        if (ib.op == OP_GETUPVAL && (fn->upvalDescs[ib.b].mutated || fn->singleClosure != cl))
+        if (ib.op == OP_GETUPVAL && (fn->upvalDescs[ib.b].mutated || fSingleCl != cl))
           break;
         endPc = k + 1;
       } else if (ib.op == OP_CALL) {
@@ -26540,8 +26858,8 @@ struct NumRegFn {
     bool needEpoch = false;
     std::vector<std::pair<u32, u32>> chkSlots;
     for (auto& rs : readSlots)
-      if (!vm.shapes[reqs[rs.first].shapeId].hasNonNumSlot) {
-        vm.shapes[reqs[rs.first].shapeId].jitAssumedAllNum = true;
+      if (!shapeHasNonNum(reqs[rs.first].shapeId)) {
+        markShapeAllNum(reqs[rs.first].shapeId);
         if (!entryNumSlotEpochOk)
           needEpoch = true;
       } else
@@ -26550,7 +26868,7 @@ struct NumRegFn {
       Inst* allNum = B.cW(cur, 1);
       if (needEpoch) {
         Inst* nep = B.ldPtr(cur, &vm.numSlotEpoch, TC_VM_EPOCH);
-        allNum = B.cmpC(cur, Op::Eq, nep, (i64)vm.numSlotEpoch);
+        allNum = B.cmpC(cur, Op::Eq, nep, (i64)curNumSlotEpoch);
       }
       for (auto& rs : chkSlots) {
         Inst* raw = B.ldOff(cur, slotPtrs[rs.first], (i64)rs.second * 8, IT_W, tcTblSlot(vm, reqs[rs.first].shapeId, rs.second));
@@ -26568,7 +26886,7 @@ struct NumRegFn {
         if (ib.op == OP_GETGLOBAL)
           continue;
         if (ib.op == OP_GETUPVAL) {
-          u64 v = *cl->upvals[ib.b]->loc;
+          u64 v = getUvVal(ib.b);
           if (isNum(v))
             stN(blk, ib.a, B.cF(blk, asNum(v)));
           else if (isBool(v))
@@ -26590,24 +26908,26 @@ struct NumRegFn {
           else if (mk == RK_TBL)
             stT(blk, ib.a, ldT(blk, ib.b));
         } else if (ib.op == OP_GETFIELD) {
-          PropIC* ic = &fn->propICs[(size_t)ib.c];
+          const PropIC& ic = fPropICs[(size_t)ib.c];
+          PropIC* icAddr = &fn->propICs[(size_t)ib.c];
           if (isFast) {
             size_t ri = 0;
             while (reqs[ri].tR != ib.b)
               ri++;
-            stN(blk, ib.a, B.ldOff(blk, slotPtrs[ri], (i64)ic->entries[0].slot * 8, IT_F64, tcTblSlot(vm, ic->entries[0].shapeId, ic->entries[0].slot)));
+            stN(blk, ib.a, B.ldOff(blk, slotPtrs[ri], (i64)ic.entries[0].slot * 8, IT_F64, tcTblSlotProp(ic.propId, ic.entries[0].slot)));
           } else {
-            stN(blk, ib.a, H.call3(B, blk, HID_GET_FIELD_NUM, vmArg, ldT(blk, ib.b), B.cW(blk, (i64)(uintptr_t)ic)));
+            stN(blk, ib.a, H.call3(B, blk, HID_GET_FIELD_NUM, vmArg, ldT(blk, ib.b), B.cW(blk, (i64)(uintptr_t)icAddr)));
           }
         } else if (ib.op == OP_SETFIELD) {
-          PropIC* ic = &fn->propICs[ib.b];
+          const PropIC& ic = fPropICs[ib.b];
+          PropIC* icAddr = &fn->propICs[ib.b];
           if (isFast) {
             size_t ri = 0;
             while (reqs[ri].tR != ib.a)
               ri++;
-            B.stOff(blk, slotPtrs[ri], (i64)ic->entries[0].slot * 8, ldN(blk, (u32)ib.c), tcTblSlot(vm, ic->entries[0].shapeId, ic->entries[0].slot));
+            B.stOff(blk, slotPtrs[ri], (i64)ic.entries[0].slot * 8, ldN(blk, (u32)ib.c), tcTblSlotProp(ic.propId, ic.entries[0].slot));
           } else {
-            H.call4(B, blk, HID_SET_FIELD_NUM, vmArg, ldT(blk, ib.a), B.cW(blk, (i64)(uintptr_t)ic), ldN(blk, (u32)ib.c));
+            H.call4(B, blk, HID_SET_FIELD_NUM, vmArg, ldT(blk, ib.a), B.cW(blk, (i64)(uintptr_t)icAddr), ldN(blk, (u32)ib.c));
           }
         } else if (ib.op == OP_CALL) {
           const NumCallSite& cs = callAt.at((u32)k);
@@ -26699,8 +27019,8 @@ struct NumRegFn {
         stA(cur, bc.a, ldA(cur, bc.b));
     } else if (bc.op == OP_GETUPVAL) {
       const UpvalDesc& ud = fn->upvalDescs[bc.b];
-      if (!info.allUpvalsRuntime && !ud.mutated && cl && fn->singleClosure == cl) {
-        u64 v = *cl->upvals[bc.b]->loc;
+      if (!info.allUpvalsRuntime && !ud.mutated && cl && fSingleCl == cl) {
+        u64 v = getUvVal(bc.b);
         if (isNum(v))
           stN(cur, bc.a, B.cF(cur, asNum(v)));
         else if (isBool(v))
@@ -26834,11 +27154,12 @@ struct NumRegFn {
     } else if (bc.op == OP_SETI) {
       emitTblAcc(cur, pc, true, info.setTblKind[pc], bc.a, true, (i32)bc.b, 0, (u32)bc.c);
     } else if (bc.op == OP_GETFIELD) {
-      PropIC* ic = &fn->propICs[(size_t)bc.c];
+      const PropIC& ic = fPropICs[(size_t)bc.c];
+      PropIC* icAddr = &fn->propICs[(size_t)bc.c];
       if (info.getFieldKind[pc] == RK_ANY) {
-        stA(cur, bc.a, H.call3(B, cur, HID_GET_FIELD, vmArg, ldA(cur, bc.b), B.cW(cur, (i64)(uintptr_t)ic)));
+        stA(cur, bc.a, H.call3(B, cur, HID_GET_FIELD, vmArg, ldA(cur, bc.b), B.cW(cur, (i64)(uintptr_t)icAddr)));
       } else {
-        const PropICEntry& e = ic->entries[0];
+        const PropICEntry& e = ic.entries[0];
         Inst* tv = ldT(cur, bc.b);
         Block *slow = B.nb(), *mrg = B.nb();
         Inst* tp = B.guardTbl(cur, tv, slow);
@@ -26849,13 +27170,14 @@ struct NumRegFn {
         B.guard(cur, B.isNumVal(cur, raw), slow);
         stN(cur, bc.a, B.bitcastF(cur, raw));
         B.br(cur, mrg);
-        stN(slow, bc.a, H.call3(B, slow, HID_GET_FIELD_NUM, vmArg, tv, B.cW(slow, (i64)(uintptr_t)ic)));
+        stN(slow, bc.a, H.call3(B, slow, HID_GET_FIELD_NUM, vmArg, tv, B.cW(slow, (i64)(uintptr_t)icAddr)));
         B.br(slow, mrg);
         cur = mrg;
       }
     } else if (bc.op == OP_SETFIELD) {
-      PropIC* ic = &fn->propICs[bc.b];
-      const PropICEntry& e = ic->entries[0];
+      const PropIC& ic = fPropICs[bc.b];
+      PropIC* icAddr = &fn->propICs[bc.b];
+      const PropICEntry& e = ic.entries[0];
       Inst *tv = ldT(cur, bc.a), *fv = ldN(cur, (u32)bc.c);
       Block *slow = B.nb(), *mrg = B.nb();
       Inst* tp = B.guardTbl(cur, tv, slow);
@@ -26869,7 +27191,7 @@ struct NumRegFn {
       Inst* sl = B.ldTblSlots(cur, tp);
       B.stOff(cur, sl, (i64)e.slot * 8, B.bitcastW(cur, fv), tcTblSlot(vm, e.shapeId, e.slot));
       B.br(cur, mrg);
-      H.call4(B, slow, HID_SET_FIELD_NUM, vmArg, tv, B.cW(slow, (i64)(uintptr_t)ic), fv);
+      H.call4(B, slow, HID_SET_FIELD_NUM, vmArg, tv, B.cW(slow, (i64)(uintptr_t)icAddr), fv);
       B.br(slow, mrg);
       cur = mrg;
     } else if (bc.op == OP_LEN) {
@@ -27014,7 +27336,7 @@ struct NumRegFn {
                 break;
               }
               const NumCallSite& cs = cit->second;
-              CallIC* cic = &fn->callICs[(size_t)ib.c];
+              const CallIC* cic = &fCallICs[(size_t)ib.c];
               if (cs.retKind != RK_NUM || cic->mega || cic->hasMultArg || cic->count == 0 || ib.b < 1 || ib.b > 2) {
                 okU = false;
                 break;
@@ -27175,11 +27497,12 @@ struct NumRegFn {
                                      : ldA(blk, bc.a + 1u + k);
           B.stWOff(blk, retBufSlot, (i64)k * 8, av);
         }
+        const CallIC& icSnap = fCallICs[(size_t)bc.c];
         CallIC* ic = &fn->callICs[(size_t)bc.c];
-        if (cs.retKind == RK_NUM && !ic->hasMultArg) {
+        if (cs.retKind == RK_NUM && !icSnap.hasMultArg) {
           stN(blk, bc.a, H.call5(B, blk, HID_CALL_NUM, vmArg, callee, retBufSlot, B.cW(blk, bc.b), B.cW(blk, (i64)(uintptr_t)ic)));
         } else {
-          Inst* rv = H.call5(B, blk, ic->hasMultArg ? HID_CALL_MULT : HID_CALL, vmArg, callee, retBufSlot, B.cW(blk, bc.b),
+          Inst* rv = H.call5(B, blk, icSnap.hasMultArg ? HID_CALL_MULT : HID_CALL, vmArg, callee, retBufSlot, B.cW(blk, bc.b),
                              B.cW(blk, (i64)(uintptr_t)ic));
           if (cs.retKind == RK_ANY)
             stA(blk, bc.a, rv);
@@ -27214,7 +27537,7 @@ struct NumRegFn {
         B.br(slow, mrg);
         cur = mrg;
       } else if (cs.anyCall) {
-        CallIC* cic = &fn->callICs[(size_t)bc.c];
+        const CallIC* cic = &fCallICs[(size_t)bc.c];
         std::vector<std::pair<u64, int>> intrinTgts;
         if (cs.retKind == RK_NUM && !cic->mega && !cic->hasMultArg && cic->count > 0 && !coldHoistPc[pc]) {
           bool allNumArgs = true;
@@ -27649,7 +27972,8 @@ static bool allowFpContract(const LuaProto* fn, const NumInfo& ni) {
     VM& vm, IRModule& M, LuaProto* root, LuaClosure* rootCl,
     const std::unordered_map<LuaProto*, NumInfo>& allInfo,
     const std::unordered_map<LuaProto*, std::vector<NumCallSite>>& allCalls,
-    const char* namePrefix, HostDecls& H, i32 rootOsrHeadPc = -1) {
+    const char* namePrefix, HostDecls& H, i32 rootOsrHeadPc = -1,
+    const LuaOffThreadSnap* offSnap = nullptr) {
   std::unordered_map<LuaProto*, LuaClosure*> protoCl;
   protoCl[root] = rootCl;
   for (auto& kv : allCalls)
@@ -27685,9 +28009,10 @@ static bool allowFpContract(const LuaProto* fn, const NumInfo& ni) {
   for (LuaProto* fn : batch)
     numBatchIdxs.insert(numIdx[fn]);
   for (LuaProto* fn : batch) {
-    LuaClosure* fcl = protoCl.count(fn) ? protoCl[fn] : fn->singleClosure;
+    LuaClosure* fcl = protoCl.count(fn) ? protoCl[fn]
+                                        : (offSnap && offSnap->protos.count(fn) ? offSnap->protos.at(fn).singleClosure : fn->singleClosure);
     emitNumericFunc(vm, M.funcs[numIdx[fn]], fn, fcl, allInfo.at(fn), allCalls.at(fn), allInfo, numIdx, H,
-                    fn == root ? rootOsrHeadPc : -1);
+                    fn == root ? rootOsrHeadPc : -1, offSnap);
     if (!fn->hasLoops && !fn->isVararg && fn->code.size() <= 40 && !(fn == root && rootOsrHeadPc >= 0))
       peelSelfCalls(M.funcs[numIdx[fn]], fn->code.size() <= 36 ? 2 : 1);
     guardRecDepth(M, M.funcs[numIdx[fn]], vm, H, numBatchIdxs, fn);
@@ -28052,7 +28377,40 @@ struct ExtJitSym {
 [[gnu::cold]] static void emitGeneralFunc(VM& vm, IRFunc* f, LuaProto* fn, bool fixedArity, bool fastCanGC, bool needsNret,
                                           i32 osrHeadPc, const std::unordered_map<LuaProto*, BatchEntry>& batchMap,
                                           const std::unordered_map<LuaProto*, ExtJitSym>& extJitSyms,
-                                          HostDecls& H) {
+                                          HostDecls& H, const LuaOffThreadSnap* offSnap = nullptr) {
+  const LuaOffProtoSnap* psnap = (offSnap && offSnap->protos.count(fn)) ? &offSnap->protos.at(fn) : nullptr;
+  const auto& fPropICs = psnap ? psnap->propICs : fn->propICs;
+  const auto& fElemICs = psnap ? psnap->elemICs : fn->elemICs;
+  const auto& fCallICs = psnap ? psnap->callICs : fn->callICs;
+  const auto& fTforICs = psnap ? psnap->tforICs : fn->tforICs;
+  u32 fDeoptCount = psnap ? psnap->deoptCount : fn->deoptCount;
+  bool fSawLiveTBC = psnap ? psnap->sawLiveTBC : fn->sawLiveTBC;
+  LuaClosure* fSingleCl = psnap ? psnap->singleClosure : fn->singleClosure;
+  u64 curNumSlotEpoch = offSnap ? offSnap->shapesIR.numSlotEpoch : vm.numSlotEpoch;
+  bool curAnyCData = offSnap ? offSnap->anyCData : vm.anyCData;
+  LuaTable* curGlobalTbl = offSnap ? offSnap->globalTbl : vm.globalTbl;
+  auto shapeHasNonNum = [&](u32 sid) -> bool {
+    return offSnap ? offSnap->shapeHasNonNum(sid) : vm.shapes[sid].hasNonNumSlot;
+  };
+  auto shapeHasMeta = [&](u32 sid) -> bool {
+    return offSnap ? offSnap->shapeHasMeta(sid) : (vm.shapes[sid].metatable != nullptr);
+  };
+  auto shapeIsProto = [&](u32 sid) -> bool {
+    return offSnap ? offSnap->shapeIsProto(sid) : vm.shapes[sid].isProto;
+  };
+  auto shapePropSlot = [&](u32 sid, u32 pid) -> u32 {
+    return offSnap ? offSnap->shapePropSlot(sid, pid) : (!vm.shapes[sid].metatable ? vm.shapes[sid].propSlot.find(pid) : VmSmallU32Map::EMPTY);
+  };
+  auto getUvVal = [&](u32 u) -> u64 {
+    return (psnap && u < psnap->upvalVals.size()) ? psnap->upvalVals[u] : *fSingleCl->upvals[u]->loc;
+  };
+  auto getUvClosedAddr = [&](u32 u) -> u64* {
+    if (psnap)
+      return u < psnap->upvalClosedAddrs.size() ? psnap->upvalClosedAddrs[u] : nullptr;
+    if (fSingleCl && u < fSingleCl->nupvals && fSingleCl->upvals[u]->loc == &fSingleCl->upvals[u]->closed)
+      return &fSingleCl->upvals[u]->closed;
+    return nullptr;
+  };
   IRBuilder B{f};
   Block* entry = B.nb();
   Inst* vmA = B.arg(entry, 0, IT_W);
@@ -28084,15 +28442,15 @@ struct ExtJitSym {
         break;
       }
   bool isBigNoLoop = (!fn->hasLoops && fn->code.size() > 500);
-  bool liveTBC = fn->hasTBC && (fn->sawLiveTBC || !fixedArity || usesVararg || fn->deoptCount >= 8 || isBigNoLoop);
-  bool useDeopt = fixedArity && !usesVararg && !liveTBC && fn->deoptCount < 8 && !isBigNoLoop;
+  bool liveTBC = fn->hasTBC && (fSawLiveTBC || !fixedArity || usesVararg || fDeoptCount >= 8 || isBigNoLoop);
+  bool useDeopt = fixedArity && !usesVararg && !liveTBC && fDeoptCount < 8 && !isBigNoLoop;
   u32 maxBuf = 4;
   bool hasSafepoint = false;
   for (const BC& bc : fn->code) {
     if (bc.op == OP_CALL || bc.op == OP_TAILCALL) {
       if (bc.b > maxBuf)
         maxBuf = bc.b;
-      u16 nw = fn->callICs[(size_t)bc.c].nwant;
+      u16 nw = fCallICs[(size_t)bc.c].nwant;
       if (nw != MULTRET && nw > maxBuf)
         maxBuf = nw;
       hasSafepoint = true;
@@ -28122,8 +28480,8 @@ struct ExtJitSym {
   if (fn->nregs > 0)
     liveAt = computeLiveRegs(fn, false, &liveInAt);
   bool hasStrGet = false, hasStrSet = false;
-  for (size_t k = 0; k < fn->code.size() && k < fn->elemICs.size(); k++) {
-    if (fn->elemICs[k].kind == EK_STR) {
+  for (size_t k = 0; k < fn->code.size() && k < fElemICs.size(); k++) {
+    if (fElemICs[k].kind == EK_STR) {
       if (fn->code[k].op == OP_GETTABLE)
         hasStrGet = true;
       else if (fn->code[k].op == OP_SETTABLE)
@@ -28521,7 +28879,7 @@ struct ExtJitSym {
         }
       }
       if (kb.op == OP_CALL || kb.op == OP_TAILCALL) {
-        const CallIC& cic = fn->callICs[(size_t)kb.c];
+        const CallIC& cic = fCallICs[(size_t)kb.c];
         u32 nw = cic.nwant == MULTRET ? fn->nregs : cic.nwant;
         if (kb.a <= 1u && 1u < kb.a + nw)
           okF = false;
@@ -28539,24 +28897,24 @@ struct ExtJitSym {
   bool canEntryNumSlotEpoch = false;
   if (useDeopt && !fastCanGC) {
     bool anyAllNumProp = false, ok = true;
-    for (const PropIC& ic : fn->propICs) {
+    for (const PropIC& ic : fPropICs) {
       if (ic.mega) {
         ok = false;
         break;
       }
       for (u8 i = 0; i < ic.count; i++)
-        if (ic.entries[i].kind == PK_OWN && ic.entries[i].shapeId != SHAPE_DICT && !vm.shapes[ic.entries[i].shapeId].hasNonNumSlot)
+        if (ic.entries[i].kind == PK_OWN && ic.entries[i].shapeId != SHAPE_DICT && !shapeHasNonNum(ic.entries[i].shapeId))
           anyAllNumProp = true;
     }
     for (size_t k = 0; k < nc && ok && anyAllNumProp; k++) {
       const BC& kb = fn->code[k];
       if ((kb.op == OP_SETTABLE || kb.op == OP_SETI) &&
-          !(k < fn->elemICs.size() && (fn->elemICs[k].kind == EK_NUM || fn->elemICs[k].kind == EK_BOOL)))
+          !(k < fElemICs.size() && (fElemICs[k].kind == EK_NUM || fElemICs[k].kind == EK_BOOL)))
         ok = false;
       else if (kb.op == OP_TFORLOOP)
         ok = false;
       else if (kb.op == OP_CALL || kb.op == OP_TAILCALL) {
-        const CallIC& cic = fn->callICs[(size_t)kb.c];
+        const CallIC& cic = fCallICs[(size_t)kb.c];
         if (cic.mega || cic.count != 1 || cfuncToIntrin(cic.targets[0]) < 0)
           ok = false;
       }
@@ -28566,9 +28924,9 @@ struct ExtJitSym {
   auto isAllNumGetField = [&](const BC& kb) -> bool {
     if (!canEntryNumSlotEpoch || kb.op != OP_GETFIELD)
       return false;
-    const PropIC& ic = fn->propICs[(size_t)kb.c];
+    const PropIC& ic = fPropICs[(size_t)kb.c];
     return !ic.mega && ic.count == 1 && ic.entries[0].kind == PK_OWN &&
-           ic.entries[0].shapeId != SHAPE_DICT && !vm.shapes[ic.entries[0].shapeId].hasNonNumSlot;
+           ic.entries[0].shapeId != SHAPE_DICT && !shapeHasNonNum(ic.entries[0].shapeId);
   };
   // Per-PC forward dataflow for unboxed IT_F64 slots (enables full XMM SROA inside numeric loops
   // even when the same Lua registers hold non-numbers in unrelated branches).
@@ -28631,7 +28989,7 @@ struct ExtJitSym {
         std::vector<u8> out = genNumIn[k];
         const BC& kb = fn->code[k];
         if (kb.op == OP_CALL || kb.op == OP_TAILCALL) {
-          const CallIC& cic = fn->callICs[(size_t)kb.c];
+          const CallIC& cic = fCallICs[(size_t)kb.c];
           if (cic.nwant != MULTRET)
             for (u32 r = kb.a; r < kb.a + cic.nwant && r < fn->nregs; r++)
               out[r] = 0;
@@ -28748,7 +29106,7 @@ struct ExtJitSym {
   };
   std::vector<ForIntInfo> forIntLoops;
   std::vector<i32> forIntAtPc(fn->code.size(), -1);
-  if (useDeopt && fn->deoptCount == 0 && osrHeadPc < 0) {
+  if (useDeopt && fDeoptCount == 0 && osrHeadPc < 0) {
     size_t nCode = fn->code.size();
     for (size_t pPc = 0; pPc < nCode; pPc++) {
       const BC& pbc = fn->code[pPc];
@@ -28784,7 +29142,7 @@ struct ExtJitSym {
           for (u32 r = kb.a; r <= kb.a + 2u && r < fn->nregs; r++)
             writtenInLoop[r] = 1;
         } else if (kb.op == OP_CALL || kb.op == OP_TAILCALL) {
-          u16 nw = fn->callICs[(size_t)kb.c].nwant;
+          u16 nw = fCallICs[(size_t)kb.c].nwant;
           u32 endR = (nw == MULTRET) ? fn->nregs : std::min<u32>(fn->nregs, kb.a + (u32)nw);
           for (u32 r = kb.a; r < endR; r++)
             writtenInLoop[r] = 1;
@@ -28848,8 +29206,8 @@ struct ExtJitSym {
       const BC& kb = fn->code[k];
       if (kb.op != OP_TFORLOOP)
         continue;
-      auto tit = fn->tforICs.find((u32)k);
-      if (tit == fn->tforICs.end() || tit->second.mega || tit->second.count != 1)
+      auto tit = fTforICs.find((u32)k);
+      if (tit == fTforICs.end() || tit->second.mega || tit->second.count != 1)
         continue;
       u64 tgt = tit->second.targets[0];
       bool isNumIter = (tgt == valCFunc(CF_IPAIRS_ITER) && kb.b <= 2);
@@ -29266,10 +29624,25 @@ struct ExtJitSym {
     }
   };
 
-  auto emitGetFieldIC = [&](Block*& b, size_t pc, u32 objReg, PropIC* ic, u32 dstReg) __attribute__((noinline, cold)) {
+  auto emitGetFieldIC = [&](Block*& b, size_t pc, u32 objReg, const PropIC* ic, PropIC* icAddr, u32 dstReg) __attribute__((noinline, cold)) {
     Inst* obj = ld(b, objReg);
     if (ic->mega || ic->count == 0) {
       if (ic->mega && ic->propId != 0) {
+        // Out-of-line shared megamorphic fast-call leaf stub (compiled once per VM into jitCache).
+        if (H.megaGetStub) {
+          Inst* mv = H.callMegaGet(B, b, obj, B.cW(b, (i64)ic->propId));
+          Block *slow = B.nb(), *mrg = B.nb();
+          B.condBr(b, B.cmpC(b, Op::Ne, mv, (i64)LUA_MEGA_MISS), mrg, slow, VM_PROB_LIKELY);
+          flushRoots(slow, pc);
+          Inst* prevG = coldPushRoots(slow, pc);
+          Inst* sv = H.call3(B, slow, HID_GET_FIELD, vmA, obj, B.cW(slow, (i64)(uintptr_t)icAddr));
+          coldPopRoots(slow, prevG);
+          B.br(slow, mrg);
+          b = mrg;
+          st(mrg, dstReg, B.phi2(mrg, IT_W, mv, sv));
+          clearKnown();
+          return;
+        }
         Block *slow = B.nb(), *mrg = B.nb(), *ownB = B.nb(), *protoB = B.nb();
         Inst* tp = B.guardTbl(b, obj, slow);
         Inst* sid = B.ldTblShape(b, tp);
@@ -29296,7 +29669,7 @@ struct ExtJitSym {
         B.br(protoB, mrg);
         flushRoots(slow, pc);
         Inst* prevG = coldPushRoots(slow, pc);
-        st(slow, dstReg, H.call3(B, slow, HID_GET_FIELD, vmA, obj, B.cW(slow, (i64)(uintptr_t)ic)));
+        st(slow, dstReg, H.call3(B, slow, HID_GET_FIELD, vmA, obj, B.cW(slow, (i64)(uintptr_t)icAddr)));
         coldPopRoots(slow, prevG);
         B.br(slow, mrg);
         b = mrg;
@@ -29304,8 +29677,7 @@ struct ExtJitSym {
         return;
       }
       if (useDeopt && !ic->mega && ic->count == 0 && knownTbl[objReg].shapeId != 0 && ic->propId != 0) {
-        const Shape& sh = vm.shapes[knownTbl[objReg].shapeId];
-        u32 slot = !sh.metatable ? sh.propSlot.find(ic->propId) : VmSmallU32Map::EMPTY;
+        u32 slot = shapePropSlot(knownTbl[objReg].shapeId, ic->propId);
         if (slot != VmSmallU32Map::EMPTY) {
           if (!knownTbl[objReg].slots)
             knownTbl[objReg].slots = B.ldTblSlots(b, knownTbl[objReg].ptr);
@@ -29324,7 +29696,7 @@ struct ExtJitSym {
       }
       flushRoots(b, pc);
       Inst* prevG = coldPushRoots(b, pc);
-      st(b, dstReg, H.call3(B, b, HID_GET_FIELD, vmA, obj, B.cW(b, (i64)(uintptr_t)ic)));
+      st(b, dstReg, H.call3(B, b, HID_GET_FIELD, vmA, obj, B.cW(b, (i64)(uintptr_t)icAddr)));
       coldPopRoots(b, prevG);
       clearKnown();
       return;
@@ -29344,7 +29716,7 @@ struct ExtJitSym {
         B.br(b, mrg);
         flushRoots(slow, pc);
         Inst* prevG = coldPushRoots(slow, pc);
-        st(slow, dstReg, H.call3(B, slow, HID_GET_FIELD, vmA, obj, B.cW(slow, (i64)(uintptr_t)ic)));
+        st(slow, dstReg, H.call3(B, slow, HID_GET_FIELD, vmA, obj, B.cW(slow, (i64)(uintptr_t)icAddr)));
         coldPopRoots(slow, prevG);
         B.br(slow, mrg);
         b = mrg;
@@ -29362,7 +29734,7 @@ struct ExtJitSym {
         if (e.kind == PK_OWN) {
           if (!knownTbl[objReg].slots)
             knownTbl[objReg].slots = B.ldTblSlots(b, knownTbl[objReg].ptr);
-          bool allNumShape = (canEntryNumSlotEpoch && e.shapeId != SHAPE_DICT && !vm.shapes[e.shapeId].hasNonNumSlot);
+          bool allNumShape = (canEntryNumSlotEpoch && e.shapeId != SHAPE_DICT && !shapeHasNonNum(e.shapeId));
           bool slotIsNum = allNumShape || (e.slot < 64 && (knownTbl[objReg].numSlotsMask & (1ULL << e.slot)));
           if (allNumShape && genNumOut[pc][dstReg])
             stF(b, dstReg, B.ldOff(b, knownTbl[objReg].slots, (i64)e.slot * 8, IT_F64, tcTblSlot(vm, e.shapeId, e.slot)));
@@ -29400,7 +29772,7 @@ struct ExtJitSym {
       }
       B.condBr(curC, ok, hit, miss, miss == slow ? VM_PROB_LIKELY : 0);
       Inst* sl = nullptr;
-      bool allNumShape = (canEntryNumSlotEpoch && e.kind == PK_OWN && e.shapeId != SHAPE_DICT && !vm.shapes[e.shapeId].hasNonNumSlot);
+      bool allNumShape = (canEntryNumSlotEpoch && e.kind == PK_OWN && e.shapeId != SHAPE_DICT && !shapeHasNonNum(e.shapeId));
       if (e.kind == PK_OWN) {
         sl = B.ldTblSlots(hit, tp);
         if (allNumShape && genNumOut[pc][dstReg])
@@ -29434,7 +29806,7 @@ struct ExtJitSym {
     if (!useDeopt) {
       flushRoots(slow, pc);
       Inst* prevG = coldPushRoots(slow, pc);
-      st(slow, dstReg, H.call3(B, slow, HID_GET_FIELD, vmA, obj, B.cW(slow, (i64)(uintptr_t)ic)));
+      st(slow, dstReg, H.call3(B, slow, HID_GET_FIELD, vmA, obj, B.cW(slow, (i64)(uintptr_t)icAddr)));
       coldPopRoots(slow, prevG);
       B.br(slow, mrg);
     }
@@ -29444,7 +29816,7 @@ struct ExtJitSym {
     }
   };
 
-  auto emitSetFieldIC = [&](Block*& b, size_t pc, u32 objReg, PropIC* ic, u32 valReg) __attribute__((noinline, cold)) {
+  auto emitSetFieldIC = [&](Block*& b, size_t pc, u32 objReg, const PropIC* ic, PropIC* icAddr, u32 valReg) __attribute__((noinline, cold)) {
     Inst *obj = ld(b, objReg), *val = ld(b, valReg);
     if (ic->mega || ic->count == 0) {
       if (ic->mega && ic->propId != 0) {
@@ -29503,7 +29875,7 @@ struct ExtJitSym {
       }
       flushRoots(b, pc);
       Inst* prevG = coldPushRoots(b, pc);
-      H.call4(B, b, HID_SET_FIELD, vmA, obj, B.cW(b, (i64)(uintptr_t)ic), val);
+      H.call4(B, b, HID_SET_FIELD, vmA, obj, B.cW(b, (i64)(uintptr_t)icAddr), val);
       coldPopRoots(b, prevG);
       clearKnown();
       return;
@@ -29515,7 +29887,7 @@ struct ExtJitSym {
         lastOwn = i;
         ownCount++;
       } else if (ic->entries[i].kind == PK_TRANS && ic->entries[i].slot < Slot8Pool::BLOCK_SLOTS &&
-                 !vm.shapes[ic->entries[i].shapeId].metatable && !vm.shapes[ic->entries[i].shapeId].isProto) {
+                 !shapeHasMeta(ic->entries[i].shapeId) && !shapeIsProto(ic->entries[i].shapeId)) {
         transIdx = i;
         transCount++;
       }
@@ -29539,10 +29911,10 @@ struct ExtJitSym {
           Inst* sc = B.ldOff(b, tp, (i64)offsetof(TableHdr, slotCap), IT_W, TC_TBL_META, 2);
           ok = B.andW(b, ok, B.cmp(b, Op::LtU, B.cW(b, (i64)e.slot), sc));
         }
-        if (!vm.shapes[nsid].hasNonNumSlot && !knownNum[valReg] && !genNumIn[pc][valReg])
+        if (!shapeHasNonNum(nsid) && !knownNum[valReg] && !genNumIn[pc][valReg])
           ok = B.andW(b, ok, B.isNumVal(b, val));
         B.guard(b, ok, slow);
-      } else if (!vm.shapes[nsid].hasNonNumSlot && !knownNum[valReg] && !genNumIn[pc][valReg]) {
+      } else if (!shapeHasNonNum(nsid) && !knownNum[valReg] && !genNumIn[pc][valReg]) {
         B.guard(b, B.isNumVal(b, val), slow);
       }
       Inst* sl = nullptr;
@@ -29581,7 +29953,7 @@ struct ExtJitSym {
         B.br(b, mrg);
         flushRoots(slow, pc);
         Inst* prevG = coldPushRoots(slow, pc);
-        H.call4(B, slow, HID_SET_FIELD, vmA, obj, B.cW(slow, (i64)(uintptr_t)ic), val);
+        H.call4(B, slow, HID_SET_FIELD, vmA, obj, B.cW(slow, (i64)(uintptr_t)icAddr), val);
         coldPopRoots(slow, prevG);
         B.br(slow, mrg);
         b = mrg;
@@ -29591,7 +29963,7 @@ struct ExtJitSym {
         for (u32 r = 0; r < fn->nregs; r++)
           if (r != objReg && knownTbl[r].shapeId == e.shapeId)
             knownTbl[r] = {};
-        if (e.slot < 64 && (knownNum[valReg] || genNumIn[pc][valReg] || !vm.shapes[nsid].hasNonNumSlot))
+        if (e.slot < 64 && (knownNum[valReg] || genNumIn[pc][valReg] || !shapeHasNonNum(nsid)))
           keepMask |= (1ULL << e.slot);
         knownTbl[objReg] = {nsid, tp, sl, keepMask};
       }
@@ -29604,7 +29976,7 @@ struct ExtJitSym {
       }
       flushRoots(b, pc);
       Inst* prevG = coldPushRoots(b, pc);
-      H.call4(B, b, HID_SET_FIELD, vmA, obj, B.cW(b, (i64)(uintptr_t)ic), val);
+      H.call4(B, b, HID_SET_FIELD, vmA, obj, B.cW(b, (i64)(uintptr_t)icAddr), val);
       coldPopRoots(b, prevG);
       clearKnown();
       return;
@@ -29614,7 +29986,7 @@ struct ExtJitSym {
       if (knownTbl[objReg].shapeId == e.shapeId && (!e.hasMeta || bbProtoEpoch == e.epoch)) {
         if (!knownTbl[objReg].slots)
           knownTbl[objReg].slots = B.ldTblSlots(b, knownTbl[objReg].ptr);
-        bool needNumChk = !vm.shapes[e.shapeId].hasNonNumSlot && !knownNum[valReg] && !genNumIn[pc][valReg];
+        bool needNumChk = !shapeHasNonNum(e.shapeId) && !knownNum[valReg] && !genNumIn[pc][valReg];
         if (needNumChk)
           B.guard(b, B.isNumVal(b, val), getDeopt(pc));
         if (genNumIn[pc][valReg])
@@ -29628,7 +30000,7 @@ struct ExtJitSym {
           u64 m = ~(1ULL << e.slot);
           for (auto& kt : knownTbl)
             kt.numSlotsMask &= m;
-          if (knownNum[valReg] || genNumIn[pc][valReg] || !vm.shapes[e.shapeId].hasNonNumSlot)
+          if (knownNum[valReg] || genNumIn[pc][valReg] || !shapeHasNonNum(e.shapeId))
             knownTbl[objReg].numSlotsMask |= (1ULL << e.slot);
         }
         return;
@@ -29650,7 +30022,7 @@ struct ExtJitSym {
         Inst* ep = B.ldPtr(curC, &vm.protoEpoch, TC_VM_EPOCH, 4);
         ok = B.andW(curC, ok, B.cmpC(curC, Op::Eq, ep, (i64)e.epoch));
       }
-      if (!vm.shapes[e.shapeId].hasNonNumSlot && !knownNum[valReg] && !genNumIn[pc][valReg])
+      if (!shapeHasNonNum(e.shapeId) && !knownNum[valReg] && !genNumIn[pc][valReg])
         ok = B.andW(curC, ok, B.isNumVal(curC, val));
       B.condBr(curC, ok, hit, miss, miss == slow ? VM_PROB_LIKELY : 0);
       Inst* sl = B.ldTblSlots(hit, tp);
@@ -29671,7 +30043,7 @@ struct ExtJitSym {
           for (auto& kt : knownTbl)
             kt.numSlotsMask &= m;
           keepMask &= m;
-          if (knownNum[valReg] || !vm.shapes[e.shapeId].hasNonNumSlot)
+          if (knownNum[valReg] || !shapeHasNonNum(e.shapeId))
             keepMask |= (1ULL << e.slot);
         }
         knownTbl[objReg] = {e.shapeId, tp, sl, keepMask};
@@ -29685,7 +30057,7 @@ struct ExtJitSym {
         B.br(curC, slow);
       flushRoots(slow, pc);
       Inst* prevG = coldPushRoots(slow, pc);
-      H.call4(B, slow, HID_SET_FIELD, vmA, obj, B.cW(slow, (i64)(uintptr_t)ic), val);
+      H.call4(B, slow, HID_SET_FIELD, vmA, obj, B.cW(slow, (i64)(uintptr_t)icAddr), val);
       coldPopRoots(slow, prevG);
       B.br(slow, mrg);
     }
@@ -29754,7 +30126,7 @@ struct ExtJitSym {
   };
 
   auto emitGetElem = [&](Block*& b, size_t pc, u32 tReg, bool constIdx, i32 cKey, u32 kReg, u32 dstReg) __attribute__((noinline, cold)) -> bool {
-    ElemIC* eic = (pc < fn->elemICs.size()) ? &fn->elemICs[pc] : nullptr;
+    const ElemIC* eic = (pc < fElemICs.size()) ? &fElemICs[pc] : nullptr;
     if (!constIdx && eic && eic->kind == EK_STR) {
       Inst *tv = ld(b, tReg), *kv = ld(b, kReg);
       Block *slow = B.nb(), *mrg = B.nb();
@@ -29989,7 +30361,7 @@ struct ExtJitSym {
   };
 
   auto emitSetElem = [&](Block*& b, size_t pc, u32 tReg, bool constIdx, i32 cKey, u32 kReg, u32 vReg) __attribute__((noinline, cold)) -> bool {
-    ElemIC* eic = (pc < fn->elemICs.size()) ? &fn->elemICs[pc] : nullptr;
+    const ElemIC* eic = (pc < fElemICs.size()) ? &fElemICs[pc] : nullptr;
     if (!constIdx && eic && eic->kind == EK_STR) {
       Inst *tv = ld(b, tReg), *kv = ld(b, kReg), *vv = ld(b, vReg);
       Block *slow = B.nb(), *mrg = B.nb();
@@ -30316,9 +30688,9 @@ struct ExtJitSym {
       if (bc.op == OP_LOADK) {
         curH[bc.a] = 1;
         curV[bc.a] = fn->consts[bc.b];
-      } else if (bc.op == OP_GETUPVAL && !fn->upvalDescs[bc.b].mutated && fn->singleClosure) {
+      } else if (bc.op == OP_GETUPVAL && !fn->upvalDescs[bc.b].mutated && fSingleCl) {
         curH[bc.a] = 1;
-        curV[bc.a] = *fn->singleClosure->upvals[bc.b]->loc;
+        curV[bc.a] = getUvVal(bc.b);
       } else if (bc.op == OP_MOVE) {
         curH[bc.a] = curH[bc.b];
         curV[bc.a] = curV[bc.b];
@@ -30327,7 +30699,7 @@ struct ExtJitSym {
         if (bc.a + 1u < fn->nregs)
           curH[bc.a + 1u] = 0;
       } else if (bc.op == OP_CALL) {
-        const CallIC& cic = fn->callICs[(size_t)bc.c];
+        const CallIC& cic = fCallICs[(size_t)bc.c];
         u32 nw = cic.nwant == MULTRET ? (fn->nregs - bc.a) : std::min<u32>(cic.nwant, fn->nregs - bc.a);
         for (u32 k = 0; k < nw; k++)
           curH[bc.a + k] = 0;
@@ -30343,7 +30715,7 @@ struct ExtJitSym {
   }
 
   // Detect whether this fixed-arity single-closure function can lower self-tail-calls to a loop back to bmap[0]
-  bool hasSelfTailLoop = (fixedArity && osrHeadPc < 0 && !liveTBC && !isTforNumRet && fn->hasTailCall && fn->singleClosure != nullptr);
+  bool hasSelfTailLoop = (fixedArity && osrHeadPc < 0 && !liveTBC && !isTforNumRet && fn->hasTailCall && fSingleCl != nullptr);
   auto emitSelfTailJump = [&](Block* blk, const std::vector<Inst*>& newArgs) {
     for (u32 p = 0; p < fn->nparams; p++)
       B.stW(blk, slots[p], p < newArgs.size() ? newArgs[p] : cNil);
@@ -30356,7 +30728,8 @@ struct ExtJitSym {
   // Fused OP_SELF + (optional pure arg moves) + OP_CALL/TAILCALL: dispatch directly on shapeId -> fastIdx!
   auto tryEmitSelfCall = [&](Block*& cur, size_t pc) __attribute__((noinline)) -> size_t {
     const BC& sbc = fn->code[pc];
-    PropIC* pic = &fn->propICs[(size_t)sbc.c];
+    const PropIC* pic = &fPropICs[(size_t)sbc.c];
+    PropIC* picAddr = &fn->propICs[(size_t)sbc.c];
     if (pic->mega || pic->count == 0)
       return pc;
     size_t callPc = pc + 1;
@@ -30369,7 +30742,7 @@ struct ExtJitSym {
         continue;
       }
       if ((nb.op == OP_MOVE || nb.op == OP_LOADK || nb.op == OP_GETGLOBAL ||
-           (nb.op == OP_GETUPVAL && !fn->upvalDescs[nb.b].mutated && fn->singleClosure)) &&
+           (nb.op == OP_GETUPVAL && !fn->upvalDescs[nb.b].mutated && fSingleCl)) &&
           nb.a >= sbc.a + 2u && nb.a != sbc.b) {
         if (nb.op == OP_MOVE && (nb.b == sbc.a || nb.b == sbc.a + 1u))
           return pc;
@@ -30384,7 +30757,8 @@ struct ExtJitSym {
     if ((cbc.op != OP_CALL && cbc.op != OP_TAILCALL) || cbc.a != sbc.a || cbc.b < 1)
       return pc;
     bool isTailOp = (cbc.op == OP_TAILCALL);
-    CallIC* cic = &fn->callICs[(size_t)cbc.c];
+    const CallIC* cic = &fCallICs[(size_t)cbc.c];
+    CallIC* cicAddr = &fn->callICs[(size_t)cbc.c];
     bool isTailRet = isTailOp || (cic->nwant == MULTRET && !cic->hasMultArg && callPc + 1 < nc && !bmap[callPc + 1] &&
                                   fn->code[callPc + 1].op == OP_RET && fn->code[callPc + 1].b == MULTRET && fn->code[callPc + 1].c == 0);
     if (cic->hasMultArg || cic->mega || (cic->nwant > 1 && cic->nwant != MULTRET && !isTailRet))
@@ -30428,7 +30802,7 @@ struct ExtJitSym {
       } else if (nb.op == OP_GETGLOBAL) {
         st(cur, nb.a, B.ldPtr(cur, &vm.globalVals[nb.b], TC_VM_STATE));
       } else if (nb.op == OP_GETUPVAL) {
-        st(cur, nb.a, B.cW(cur, (i64)*fn->singleClosure->upvals[nb.b]->loc));
+        st(cur, nb.a, B.cW(cur, (i64)getUvVal(nb.b)));
       }
     }
     curGenPc = callPc;
@@ -30579,11 +30953,11 @@ struct ExtJitSym {
       B.br(curC, slow);
     if (!useDeopt) {
       Inst* prevG = coldPushRoots(slow, callPc);
-      Inst* fnVal = H.call3(B, slow, HID_GET_FIELD, vmA, obj, B.cW(slow, (i64)(uintptr_t)pic));
+      Inst* fnVal = H.call3(B, slow, HID_GET_FIELD, vmA, obj, B.cW(slow, (i64)(uintptr_t)picAddr));
       st(slow, sbc.a, fnVal);
       for (u32 k = 0; k < cbc.b; k++)
         B.stWOff(slow, callBuf, (i64)k * 8, ld(slow, cbc.a + 1u + k));
-      Inst* srv = H.call5(B, slow, HID_CALL, vmA, fnVal, callBuf, B.cW(slow, cbc.b), B.cW(slow, (i64)(uintptr_t)cic));
+      Inst* srv = H.call5(B, slow, HID_CALL, vmA, fnVal, callBuf, B.cW(slow, cbc.b), B.cW(slow, (i64)(uintptr_t)cicAddr));
       coldPopRoots(slow, prevG);
       if (isTailRet) {
         emitRetVal(slow, srv);
@@ -30633,7 +31007,7 @@ struct ExtJitSym {
   if (useDeopt && !fastCanGC) {
     u32 sharedEp = 0;
     bool epOk = true;
-    for (const PropIC& ic : fn->propICs) {
+    for (const PropIC& ic : fPropICs) {
       if (ic.mega) {
         epOk = false;
         break;
@@ -30650,7 +31024,7 @@ struct ExtJitSym {
     if (epOk && sharedEp != 0) {
       for (size_t k = 0; k < nc && epOk; k++) {
         const BC& kb = fn->code[k];
-        if ((kb.op == OP_SETTABLE || kb.op == OP_SETI) && !(k < fn->elemICs.size() && (fn->elemICs[k].kind == EK_NUM || fn->elemICs[k].kind == EK_BOOL)))
+        if ((kb.op == OP_SETTABLE || kb.op == OP_SETI) && !(k < fElemICs.size() && (fElemICs[k].kind == EK_NUM || fElemICs[k].kind == EK_BOOL)))
           epOk = false;
       }
     }
@@ -30673,15 +31047,17 @@ struct ExtJitSym {
     }
   }
   if (canEntryNumSlotEpoch) {
-    for (const PropIC& ic : fn->propICs)
-      for (u8 i = 0; i < ic.count; i++)
-        if (ic.entries[i].kind == PK_OWN && ic.entries[i].shapeId != SHAPE_DICT && !vm.shapes[ic.entries[i].shapeId].hasNonNumSlot)
-          vm.shapes[ic.entries[i].shapeId].jitAssumedAllNum = true;
+    if (!offSnap) {
+      for (const PropIC& ic : fPropICs)
+        for (u8 i = 0; i < ic.count; i++)
+          if (ic.entries[i].kind == PK_OWN && ic.entries[i].shapeId != SHAPE_DICT && !vm.shapes[ic.entries[i].shapeId].hasNonNumSlot)
+            vm.shapes[ic.entries[i].shapeId].jitAssumedAllNum = true;
+    }
     Inst* nep = B.ldPtr(cur, &vm.numSlotEpoch, TC_VM_EPOCH);
-    B.guard(cur, B.cmpC(cur, Op::Eq, nep, (i64)vm.numSlotEpoch), getDeopt(0));
+    B.guard(cur, B.cmpC(cur, Op::Eq, nep, (i64)curNumSlotEpoch), getDeopt(0));
     if (osrEntryB) {
       Inst* onep = B.ldPtr(osrEntryB, &vm.numSlotEpoch, TC_VM_EPOCH);
-      B.guard(osrEntryB, B.cmpC(osrEntryB, Op::Eq, onep, (i64)vm.numSlotEpoch), getDeopt((size_t)osrHeadPc));
+      B.guard(osrEntryB, B.cmpC(osrEntryB, Op::Eq, onep, (i64)curNumSlotEpoch), getDeopt((size_t)osrHeadPc));
     }
   }
   if (osrEntryB)
@@ -30713,14 +31089,14 @@ struct ExtJitSym {
           kb.op != OP_JMPT && kb.op != OP_RET && kb.op != OP_CLOSE && kb.op != OP_TBC && kb.a < fn->nparams)
         paramWr[kb.a] = 1;
       if (kb.op == OP_CALL && kb.b >= 2 && kb.a + 1u < fn->nparams) {
-        const CallIC& cic = fn->callICs[(size_t)kb.c];
+        const CallIC& cic = fCallICs[(size_t)kb.c];
         if (!cic.mega && cic.count == 1 && !cic.hasMultArg &&
             (cic.targets[0] == valCFunc(CF_STR_SUB) || cic.targets[0] == valCFunc(CF_STR_BYTE)))
           paramStrUse[kb.a + 1u] = 1;
       }
       if (kb.op == OP_MOVE && kb.b < fn->nparams && k + 1 < nc && fn->code[k + 1].op == OP_CALL &&
           fn->code[k + 1].a + 1u == kb.a) {
-        const CallIC& cic = fn->callICs[(size_t)fn->code[k + 1].c];
+        const CallIC& cic = fCallICs[(size_t)fn->code[k + 1].c];
         if (!cic.mega && cic.count == 1 && !cic.hasMultArg &&
             (cic.targets[0] == valCFunc(CF_STR_SUB) || cic.targets[0] == valCFunc(CF_STR_BYTE)))
           paramStrUse[kb.b] = 1;
@@ -30730,7 +31106,7 @@ struct ExtJitSym {
         for (size_t j = k + 1; j < nc && j <= k + 6; j++) {
           const BC& jb = fn->code[j];
           if (jb.op == OP_CALL && jb.a + 1u == kb.a && jb.b >= 2) {
-            const CallIC& cic = fn->callICs[(size_t)jb.c];
+            const CallIC& cic = fCallICs[(size_t)jb.c];
             if (!cic.mega && cic.count == 1 && !cic.hasMultArg &&
                 (cic.targets[0] == valCFunc(CF_STR_SUB) || cic.targets[0] == valCFunc(CF_STR_BYTE)))
               paramStrUse[kb.b] = 1;
@@ -30741,7 +31117,7 @@ struct ExtJitSym {
         }
       }
       if (kb.op == OP_GETFIELD && kb.b < fn->nparams) {
-        const PropIC& ic = fn->propICs[(size_t)kb.c];
+        const PropIC& ic = fPropICs[(size_t)kb.c];
         if (ic.count == 0)
           continue;
         if (!ic.mega && ic.count == 1 && (ic.entries[0].kind == PK_OWN || ic.entries[0].kind == PK_PROTO) && (!ic.entries[0].hasMeta || ic.entries[0].epoch == entryProtoEpoch) && ic.entries[0].shapeId != SHAPE_DICT) {
@@ -30755,7 +31131,7 @@ struct ExtJitSym {
           paramShapeBad[kb.b] = 1;
         }
       } else if (kb.op == OP_SELF && kb.b < fn->nparams) {
-        const PropIC& ic = fn->propICs[(size_t)kb.c];
+        const PropIC& ic = fPropICs[(size_t)kb.c];
         if (ic.count == 0)
           continue;
         if (!ic.mega && ic.count == 1 && (ic.entries[0].kind == PK_OWN || ic.entries[0].kind == PK_PROTO) && (!ic.entries[0].hasMeta || ic.entries[0].epoch == entryProtoEpoch) && ic.entries[0].shapeId != SHAPE_DICT) {
@@ -30769,7 +31145,7 @@ struct ExtJitSym {
           paramShapeBad[kb.b] = 1;
         }
       } else if (kb.op == OP_SETFIELD && kb.a < fn->nparams) {
-        const PropIC& ic = fn->propICs[kb.b];
+        const PropIC& ic = fPropICs[kb.b];
         if (ic.count == 0)
           continue;
         if (!ic.mega && ic.count == 1 && (!ic.entries[0].hasMeta || ic.entries[0].epoch == entryProtoEpoch) && ic.entries[0].kind == PK_OWN && ic.entries[0].shapeId != SHAPE_DICT) {
@@ -30810,10 +31186,10 @@ struct ExtJitSym {
           if (!reach[k])
             continue;
           const BC& kb = fn->code[k];
-          if ((kb.op == OP_GETFIELD && fn->propICs[(size_t)kb.c].count == 0) ||
-              (kb.op == OP_SETFIELD && fn->propICs[kb.b].count == 0) ||
+          if ((kb.op == OP_GETFIELD && fPropICs[(size_t)kb.c].count == 0) ||
+              (kb.op == OP_SETFIELD && fPropICs[kb.b].count == 0) ||
               (!fn->hasLoops && (kb.op == OP_GETTABLE || kb.op == OP_GETI || kb.op == OP_SETTABLE || kb.op == OP_SETI) &&
-               k < fn->elemICs.size() && fn->elemICs[k].kind == 0))
+               k < fElemICs.size() && fElemICs[k].kind == 0))
             continue;
           auto markR = [&](size_t s) {
             if (s < nc && !reach[s]) {
@@ -30836,16 +31212,16 @@ struct ExtJitSym {
         const BC& kb = fn->code[k];
         if (kb.op == OP_SETTABLE || kb.op == OP_SETI) {
           // Pure numeric/bool-array stores never mutate any table's shape or slots!
-          if (!(k < fn->elemICs.size() && (fn->elemICs[k].kind == EK_NUM || fn->elemICs[k].kind == EK_BOOL)))
+          if (!(k < fElemICs.size() && (fElemICs[k].kind == EK_NUM || fElemICs[k].kind == EK_BOOL)))
             mutAt[k] = 1;
         } else if (kb.op == OP_TFORLOOP || kb.op == OP_TAILCALL) {
           mutAt[k] = 1;
         } else if (kb.op == OP_SETFIELD) {
-          const PropIC& ic = fn->propICs[kb.b];
+          const PropIC& ic = fPropICs[kb.b];
           if (ic.mega || ic.count != 1 || ic.entries[0].kind != PK_OWN)
             mutAt[k] = 1;
         } else if (kb.op == OP_CALL) {
-          const CallIC& cic = fn->callICs[(size_t)kb.c];
+          const CallIC& cic = fCallICs[(size_t)kb.c];
           bool isSafe = (!cic.mega && cic.count == 1 && !cic.hasMultArg &&
                          (cic.targets[0] == valCFunc(CF_ASSERT) || cfuncToIntrin(cic.targets[0]) >= 0));
           if (!isSafe)
@@ -30859,10 +31235,10 @@ struct ExtJitSym {
             continue;
           const BC& kb = fn->code[k];
           // Unseen PropICs/ElemICs always trap straight to getDeopt(k) without falling through
-          if ((kb.op == OP_GETFIELD && fn->propICs[(size_t)kb.c].count == 0) ||
-              (kb.op == OP_SETFIELD && fn->propICs[kb.b].count == 0) ||
+          if ((kb.op == OP_GETFIELD && fPropICs[(size_t)kb.c].count == 0) ||
+              (kb.op == OP_SETFIELD && fPropICs[kb.b].count == 0) ||
               (!fn->hasLoops && (kb.op == OP_GETTABLE || kb.op == OP_GETI || kb.op == OP_SETTABLE || kb.op == OP_SETI) &&
-               k < fn->elemICs.size() && fn->elemICs[k].kind == 0))
+               k < fElemICs.size() && fElemICs[k].kind == 0))
             continue;
           u8 m = shapeMutBefore[k] | mutAt[k];
           if (!m)
@@ -30892,7 +31268,7 @@ struct ExtJitSym {
         Inst* sid = B.ldTblShape(cur, tp);
         B.guard(cur, B.cmpC(cur, Op::Eq, sid, (i64)paramShape[p]), d0);
         Inst* sl = B.ldTblSlots(cur, tp);
-        u64 nm = (canEntryNumSlotEpoch && !vm.shapes[paramShape[p]].hasNonNumSlot) ? ~0ULL : 0ULL;
+        u64 nm = (canEntryNumSlotEpoch && !shapeHasNonNum(paramShape[p])) ? ~0ULL : 0ULL;
         hoistedParamTbl[p] = {paramShape[p], tp, sl, nm};
         knownTbl[p] = hoistedParamTbl[p];
       }
@@ -31051,20 +31427,18 @@ struct ExtJitSym {
       break;
     case OP_GETUPVAL: {
       const UpvalDesc& ud = fn->upvalDescs[bc.b];
-      if (!ud.mutated && fn->singleClosure) {
-        st(cur, bc.a, B.cW(cur, (i64)*fn->singleClosure->upvals[bc.b]->loc));
+      if (!ud.mutated && fSingleCl) {
+        st(cur, bc.a, B.cW(cur, (i64)getUvVal(bc.b)));
         knownPrim[bc.a] = 1;  // singleClosure immutable upvalues are always GC-rooted in VM::runGC()
-      } else if (fn->singleClosure && bc.b < fn->singleClosure->nupvals &&
-                 fn->singleClosure->upvals[bc.b]->loc == &fn->singleClosure->upvals[bc.b]->closed)
-        st(cur, bc.a, B.ldPtr(cur, &fn->singleClosure->upvals[bc.b]->closed, TC_UV_VAL));
+      } else if (u64* closedAddr = getUvClosedAddr(bc.b))
+        st(cur, bc.a, B.ldPtr(cur, closedAddr, TC_UV_VAL));
       else
         st(cur, bc.a, B.ld(cur, B.upvalLoc(cur, clA, bc.b), IT_W, TC_UV_VAL));
       break;
     }
     case OP_SETUPVAL:
-      if (fn->singleClosure && bc.b < fn->singleClosure->nupvals &&
-          fn->singleClosure->upvals[bc.b]->loc == &fn->singleClosure->upvals[bc.b]->closed)
-        B.stPtr(cur, &fn->singleClosure->upvals[bc.b]->closed, ld(cur, bc.a), TC_UV_VAL);
+      if (u64* closedAddr = getUvClosedAddr(bc.b))
+        B.stPtr(cur, closedAddr, ld(cur, bc.a), TC_UV_VAL);
       else
         B.st(cur, B.upvalLoc(cur, clA, bc.b), ld(cur, bc.a), TC_UV_VAL);
       break;
@@ -31076,7 +31450,7 @@ struct ExtJitSym {
       }
       break;
     case OP_GETENV:
-      st(cur, bc.a, B.cW(cur, (i64)valTbl(vm.globalTbl)));
+      st(cur, bc.a, B.cW(cur, (i64)valTbl(curGlobalTbl)));
       break;
     case OP_TBC:
       if (liveTBC) {
@@ -31248,12 +31622,12 @@ struct ExtJitSym {
       break;
     case OP_GETFIELD:
       if (int er = resolveEaReg(pc, bc.b); er >= 0) {
-        u32 pid = fn->propICs[(size_t)bc.c].propId;
+        u32 pid = fPropICs[(size_t)bc.c].propId;
         int fi = eaTbl[(u32)er].findProp(pid);
         st(cur, bc.a, fi >= 0 ? B.ldW(cur, eaTbl[(u32)er].fieldSlots[(u32)fi]) : cNil);
         break;
       }
-      emitGetFieldIC(cur, pc, bc.b, &fn->propICs[(size_t)bc.c], bc.a);
+      emitGetFieldIC(cur, pc, bc.b, &fPropICs[(size_t)bc.c], &fn->propICs[(size_t)bc.c], bc.a);
       break;
     case OP_SETFIELD:
       if (int er = resolveEaReg(pc, bc.a); er >= 0) {
@@ -31264,14 +31638,14 @@ struct ExtJitSym {
         break;
       }
       clearStrCache(cur);
-      emitSetFieldIC(cur, pc, bc.a, &fn->propICs[bc.b], (u32)bc.c);
+      emitSetFieldIC(cur, pc, bc.a, &fPropICs[bc.b], &fn->propICs[bc.b], (u32)bc.c);
       break;
     case OP_SELF: {
       bool wasStr = knownStr[bc.b] != 0;
       st(cur, bc.a + 1u, ld(cur, bc.b));
       if (wasStr)
         knownStr[bc.a + 1u] = 1;
-      emitGetFieldIC(cur, pc, bc.b, &fn->propICs[(size_t)bc.c], bc.a);
+      emitGetFieldIC(cur, pc, bc.b, &fPropICs[(size_t)bc.c], &fn->propICs[(size_t)bc.c], bc.a);
       if (knownStr[bc.b])
         knownStr[bc.a + 1u] = 1;
       break;
@@ -31574,7 +31948,7 @@ struct ExtJitSym {
       }
       // Fast exact bit-compare against known non-NaN numeric / nil / bool constant (zero slow path!)
       auto canBitConst = [&](u64 v) -> bool {
-        if (vm.anyCData)
+        if (curAnyCData)
           return isBool(v);
         return isNil(v) || isBool(v) || (isNum(v) && !std::isnan(asNum(v)));
       };
@@ -31634,7 +32008,7 @@ struct ExtJitSym {
       Inst* bothTbl = B.andW(other, B.isTag(other, x, TAG_TBL), B.isTag(other, y, TAG_TBL));
       Inst* bothExt = B.andW(other, B.isTag(other, x, TAG_EXT), B.isTag(other, y, TAG_EXT));
       Inst* slowCond = B.bin(other, Op::Or, IT_W, bothTbl, bothExt);
-      if (vm.anyCData)
+      if (curAnyCData)
         slowCond = B.bin(other, Op::Or, IT_W, slowCond, B.bin(other, Op::Or, IT_W, B.isTag(other, x, TAG_EXT), B.isTag(other, y, TAG_EXT)));
       Inst* needSlow = B.andW(other, B.cmpC(other, Op::Eq, same, 0), slowCond);
       Block* fastOther = B.nb();
@@ -31675,7 +32049,7 @@ struct ExtJitSym {
           if ((kb.op == OP_LOADK || kb.op == OP_MOVE) && kb.a != condReg)
             continue;
           if (kb.op == OP_CALL && kb.a + 1u == condReg && kb.b >= 1) {
-            const CallIC& cic = fn->callICs[(size_t)kb.c];
+            const CallIC& cic = fCallICs[(size_t)kb.c];
             return !cic.mega && cic.count == 1 && !cic.hasMultArg && cic.targets[0] == valCFunc(CF_ASSERT) &&
                    cic.nwant <= 1 && !isLiveInAt(k + 1, condReg);
           }
@@ -31909,8 +32283,8 @@ struct ExtJitSym {
       clearStrCache(cur);
       Block* bodyDst = bmap[(size_t)((ptrdiff_t)pc + 1 + bc.c)];
       Block* exitB = bmap[pc + 1];
-      auto tit = fn->tforICs.find((u32)pc);
-      const CallIC* tic = (tit != fn->tforICs.end()) ? &tit->second : nullptr;
+      auto tit = fTforICs.find((u32)pc);
+      const CallIC* tic = (tit != fTforICs.end()) ? &tit->second : nullptr;
       if (tic && !tic->mega && tic->count > 0) {
         Inst* iter = ld(cur, bc.a);
         Inst* state = ld(cur, bc.a + 1u);
@@ -32109,7 +32483,8 @@ struct ExtJitSym {
     case OP_CALL:
     case OP_TAILCALL: {
       bool isTailOp = (bc.op == OP_TAILCALL);
-      CallIC* ic = &fn->callICs[(size_t)bc.c];
+      const CallIC* ic = &fCallICs[(size_t)bc.c];
+      CallIC* icAddr = &fn->callICs[(size_t)bc.c];
       Inst* callee = ld(cur, bc.a);
       auto emitSlowCall = [&](Block* blk, bool doFlush, bool doClearStr, bool storeRets) __attribute__((noinline)) -> Inst* {
         if (doFlush)
@@ -32118,7 +32493,7 @@ struct ExtJitSym {
         for (u32 k = 0; k < bc.b; k++)
           B.stWOff(blk, callBuf, (i64)k * 8, ld(blk, bc.a + 1u + k));
         Inst* srv = H.call5(B, blk, ic->hasMultArg ? HID_CALL_MULT : HID_CALL, vmA, callee, callBuf, B.cW(blk, bc.b),
-                            B.cW(blk, (i64)(uintptr_t)ic));
+                            B.cW(blk, (i64)(uintptr_t)icAddr));
         coldPopRoots(blk, prevG);
         if (doClearStr)
           clearStrCache(blk);
@@ -32181,7 +32556,7 @@ struct ExtJitSym {
       bool isTailRet = isTailOp || (ic->nwant == MULTRET && !ic->hasMultArg && pc + 1 < fn->code.size() && !bmap[pc + 1] &&
                                     fn->code[pc + 1].op == OP_RET && fn->code[pc + 1].b == MULTRET && fn->code[pc + 1].c == 0);
       // Inline fast path for monomorphic setmetatable(obj, const_mt) on freshly constructed objects
-      if (!ic->mega && ic->count == 1 && !ic->hasMultArg && ic->targets[0] == valCFunc(CF_SETMETATABLE) &&
+      if (!offSnap && !ic->mega && ic->count == 1 && !ic->hasMultArg && ic->targets[0] == valCFunc(CF_SETMETATABLE) &&
           bc.b == 2 && (ic->nwant <= 1 || isTailRet) &&
           knownTbl[bc.a + 1u].shapeId != 0 && hasGenK[pc][bc.a + 2u] && isTbl(genKVal[pc][bc.a + 2u])) {
         u32 srcSid = knownTbl[bc.a + 1u].shapeId;
@@ -32759,9 +33134,9 @@ struct ExtJitSym {
               bool directToNextCall = (useDeopt && ic->count == 1 && isSingleRetProto(tp) &&
                                        pc + 1 < nc && !bmap[pc + 1] &&
                                        (fn->code[pc + 1].op == OP_CALL || fn->code[pc + 1].op == OP_TAILCALL) &&
-                                       fn->callICs[(size_t)fn->code[pc + 1].c].hasMultArg &&
-                                       !fn->callICs[(size_t)fn->code[pc + 1].c].mega &&
-                                       fn->callICs[(size_t)fn->code[pc + 1].c].count > 0);
+                                       fCallICs[(size_t)fn->code[pc + 1].c].hasMultArg &&
+                                       !fCallICs[(size_t)fn->code[pc + 1].c].mega &&
+                                       fCallICs[(size_t)fn->code[pc + 1].c].count > 0);
               if (directToNewArr || directToNextCall) {
                 pendingMultRet = rv;
               } else {
@@ -32805,7 +33180,7 @@ struct ExtJitSym {
         }
       }
       // General call path (including MULTRET / multi-want / uncached / cold unexecuted branch)
-      if (useDeopt && fn->deoptCount < 4 && fn->code.size() <= 128 && !ic->mega && ic->count == 0 && !ic->hasMultArg && !isTailOp &&
+      if (useDeopt && fDeoptCount < 4 && fn->code.size() <= 128 && !ic->mega && ic->count == 0 && !ic->hasMultArg && !isTailOp &&
           vm.specTracker.canSpeculate(VmSpecSiteTracker::makeSiteKey(fn, (u32)pc))) {
         B.br(cur, getDeopt(pc));
         break;
@@ -33709,13 +34084,20 @@ struct ExtJitSym {
     }
     return false;
   };
+  if (!megaGetStub && !root->isNumeric) {
+    for (const PropIC& ic : root->propICs)
+      if (ic.mega || ic.count >= 2) {
+        ensureMegaStubs();
+        break;
+      }
+  }
   JitCompileGuard jitGuard;
   auto Mptr = std::make_unique<IRModule>();
   IRModule& M = *Mptr;
   vmInitModule(M, *target);
   Vec<JitSym> syms;
   std::deque<std::string> symNames;
-  HostDecls H(M, syms);
+  HostDecls H(M, syms, megaGetStub);
 
   std::unordered_map<LuaProto*, NumInfo> allInfo;
   std::unordered_map<LuaProto*, std::vector<NumCallSite>> allCalls;
@@ -33746,16 +34128,6 @@ struct ExtJitSym {
     }
     if (osrHeadPc < 0)
       analyzePureIntBatch(root, allInfo, allCalls);
-    auto numIdx = emitNumericBatch(*this, M, root, rootCl, allInfo, allCalls, "lua_num_", H, osrHeadPc);
-    IRFunc* ef = vmAddIRFunc(M, "lua_entry_0", IT_W, {IT_W, IT_W, IT_W, IT_W}, true);
-    ef->nothrow = true;
-    emitNumericWrapper(*this, ef, root, rootCl, allInfo[root], allInfo, numIdx[root], H, osrHeadPc >= 0);
-    entries.push_back({root, "lua_entry_0"});
-    if (osrHeadPc >= 0) {
-      IRFunc* of = vmAddIRFunc(M, "lua_osr_0", IT_W, {IT_W, IT_W, IT_W, IT_W}, true);
-      of->nothrow = true;
-      emitNumOsrWrapper(*this, of, root, rootCl, allInfo[root], allInfo, numIdx[root], osrHeadPc, H);
-    }
     root->isNumeric = true;
     bool batchNoGC = true;
     for (const auto& kv : allInfo) {
@@ -33770,6 +34142,113 @@ struct ExtJitSym {
         }
     }
     root->noGC = batchNoGC;
+    // Off-thread worker bytecode-to-IR lowering for numeric Lua async tier-ups (VmCacheIR + VmAsyncLowerJob).
+    if (asyncOnly && osrHeadPc < 0 && asyncJit.enabled) {
+      struct LuaNumAsyncSnap {
+        VM* vm = nullptr;
+        LuaProto* root = nullptr;
+        LuaClosure* rootCl = nullptr;
+        std::unordered_map<LuaProto*, NumInfo> allInfo;
+        std::unordered_map<LuaProto*, std::vector<NumCallSite>> allCalls;
+        std::unordered_map<LuaProto*, LuaClosure*> singleCl;
+        std::unordered_map<LuaProto*, std::vector<u64>> upvalVals;
+        bool anyCData = false;
+        LuaTable* globalTbl = nullptr;
+        uintptr_t stackLimit = 0;
+        void* megaGetStub = nullptr;
+      };
+      auto snap = std::make_shared<LuaNumAsyncSnap>();
+      snap->vm = this;
+      snap->root = root;
+      snap->rootCl = rootCl;
+      snap->allInfo = std::move(allInfo);
+      snap->allCalls = std::move(allCalls);
+      snap->anyCData = anyCData;
+      snap->globalTbl = globalTbl;
+      snap->stackLimit = stackLimit;
+      snap->megaGetStub = megaGetStub;
+      auto ljob = std::make_unique<VmAsyncLowerJob>();
+      ljob->tag = (u64)(uintptr_t)root;
+      ljob->epoch = jitEpoch();
+      ljob->heat = (root->hasLoops ? 100000ull : 0ull) + (u64)root->callCount * 2ull;
+      ljob->tier = asyncTier;
+      ljob->prio = (asyncTier <= 2) ? 0 : 1;
+      ljob->opt.optLevel = 2;
+      ljob->opt.jitFast = (asyncTier <= 2);
+      ljob->opt.strictAlias = 1;
+      ljob->opt.mathErrno = false;
+      ljob->opt.assoc = 1;
+      ljob->opt.contract = 0;
+      ljob->opt.verifyIr = false;
+      ljob->opt.dumpIr = false;
+      ljob->feedback.numSlotEpoch = numSlotEpoch;
+      ljob->feedback.protoEpoch = protoEpoch;
+      std::unordered_map<LuaProto*, LuaClosure*> protoCl;
+      protoCl[root] = rootCl;
+      for (const auto& kv : snap->allCalls)
+        for (const NumCallSite& cs : kv.second)
+          if (cs.calleeCl)
+            protoCl[cs.calleeCl->proto] = cs.calleeCl;
+      for (const auto& kv : snap->allInfo) {
+        LuaProto* fn = kv.first;
+        VmCacheIR pir;
+        snapshotLuaProtoToCacheIR(*this, fn, pir, ljob->feedback);
+        ljob->batchFeedback.push_back(std::move(pir));
+        LuaClosure* fcl = protoCl.count(fn) ? protoCl[fn] : fn->singleClosure;
+        snap->singleCl[fn] = fn->singleClosure;
+        if (fcl && fcl->nupvals > 0) {
+          std::vector<u64> uv(fcl->nupvals, TAG_NIL);
+          for (u32 u = 0; u < fcl->nupvals; u++)
+            if (fcl->upvals[u] && fcl->upvals[u]->loc)
+              uv[u] = *fcl->upvals[u]->loc;
+          snap->upvalVals[fn] = std::move(uv);
+        }
+      }
+      ljob->snapshot = snap;
+      ljob->lowerFn = [snap](const Target& T, const VmAsyncLowerJob& lj, VmAsyncJob& outJob) -> bool {
+        LuaOffThreadSnap offSnap;
+        offSnap.T = &T;
+        offSnap.shapesIR = lj.feedback;
+        offSnap.anyCData = snap->anyCData;
+        offSnap.globalTbl = snap->globalTbl;
+        offSnap.stackLimit = snap->stackLimit;
+        offSnap.megaGetStub = snap->megaGetStub;
+        for (const VmCacheIR& pir : lj.batchFeedback) {
+          LuaProto* fn = reinterpret_cast<LuaProto*>((uintptr_t)pir.protoHandle);
+          LuaOffProtoSnap ps;
+          reconstructLuaProtoSnap(pir, ps);
+          ps.singleClosure = snap->singleCl.count(fn) ? snap->singleCl.at(fn) : nullptr;
+          if (auto uit = snap->upvalVals.find(fn); uit != snap->upvalVals.end())
+            ps.upvalVals = uit->second;
+          offSnap.protos.emplace(fn, std::move(ps));
+        }
+        Vec<JitSym> localSyms;
+        HostDecls localH(*outJob.M, localSyms, snap->megaGetStub);
+        auto numIdx = emitNumericBatch(*snap->vm, *outJob.M, snap->root, snap->rootCl, snap->allInfo, snap->allCalls,
+                                       "lua_num_", localH, -1, &offSnap);
+        IRFunc* ef = vmAddIRFunc(*outJob.M, "lua_entry_0", IT_W, {IT_W, IT_W, IT_W, IT_W}, true);
+        ef->nothrow = true;
+        emitNumericWrapper(*snap->vm, ef, snap->root, snap->rootCl, snap->allInfo.at(snap->root), snap->allInfo,
+                           numIdx.at(snap->root), localH, false);
+        outJob.copySyms(localSyms);
+        outJob.addExport("lua_entry_0", (u64)(uintptr_t)snap->root, 0);
+        return true;
+      };
+      root->asyncQueued = true;
+      if (!vmEnqueueAsyncLower(asyncJit, std::move(ljob), &offThreadLowered))
+        root->asyncQueued = false;
+      return nullptr;
+    }
+    auto numIdx = emitNumericBatch(*this, M, root, rootCl, allInfo, allCalls, "lua_num_", H, osrHeadPc);
+    IRFunc* ef = vmAddIRFunc(M, "lua_entry_0", IT_W, {IT_W, IT_W, IT_W, IT_W}, true);
+    ef->nothrow = true;
+    emitNumericWrapper(*this, ef, root, rootCl, allInfo[root], allInfo, numIdx[root], H, osrHeadPc >= 0);
+    entries.push_back({root, "lua_entry_0"});
+    if (osrHeadPc >= 0) {
+      IRFunc* of = vmAddIRFunc(M, "lua_osr_0", IT_W, {IT_W, IT_W, IT_W, IT_W}, true);
+      of->nothrow = true;
+      emitNumOsrWrapper(*this, of, root, rootCl, allInfo[root], allInfo, numIdx[root], osrHeadPc, H);
+    }
   } else {
     bool sawUncachedTail = false;
     if (isUnsafeTail(root, true, &sawUncachedTail)) {
@@ -33828,11 +34307,35 @@ struct ExtJitSym {
     bool isDecisionTree = !root->isNumeric && !root->hasLoops && ((root->hasTailCall && root->code.size() > 60) || root->code.size() > 140);
     size_t maxBatch = root->hasLoops ? 32 : (isDecisionTree ? 1 : 8);
     size_t batchOps = root->code.size();
+    VmPolyTrialBudget polyBudget;
+    polyBudget.maxSingleOps = 80u;
+    polyBudget.maxPairOps = 140u;
+    std::unordered_set<LuaProto*> polyTrialProtos;
     for (size_t q = 0; q < batch.size(); q++) {
       LuaProto* cur = batch[q];
       auto collectIC = [&](const CallIC& cic) {
         if (cic.mega || (cic.nwant > 4 && cic.nwant != MULTRET))
           return;
+        // Guarded 2-way polymorphic trial inlining: pull both small hot callees into the batch
+        // within a bounded trial budget so polymorphic loop dispatch inlines both targets cleanly.
+        if (!isDecisionTree && !cic.hasMultArg && cic.count == 2 && isFunc(cic.targets[0]) && isFunc(cic.targets[1])) {
+          LuaProto* p0 = asClosure(cic.targets[0])->proto;
+          LuaProto* p1 = asClosure(cic.targets[1])->proto;
+          bool bad0 = (p0 == root || p0->capturesOwnLocals || p0->hasCustomEnv || p0->isVararg || isUnsafeTail(p0, false));
+          bool bad1 = (p1 == root || p1->capturesOwnLocals || p1->hasCustomEnv || p1->isVararg || isUnsafeTail(p1, false));
+          if (p0 != p1 && polyBudget.acceptPair((u32)p0->code.size(), p0->hasLoops, isSelfRecProto(p0), bad0, p0->nparams,
+                                                (u32)p1->code.size(), p1->hasLoops, isSelfRecProto(p1), bad1, p1->nparams)) {
+            polyTrialProtos.insert(p0);
+            polyTrialProtos.insert(p1);
+            for (LuaProto* tp : {p0, p1}) {
+              if (!inBatch.count(tp) && batch.size() < maxBatch) {
+                inBatch.insert(tp);
+                batch.push_back(tp);
+                batchOps += tp->code.size();
+              }
+            }
+          }
+        }
         for (u8 i = 0; i < cic.count; i++) {
           if (!isFunc(cic.targets[i]))
             continue;
@@ -33899,7 +34402,9 @@ struct ExtJitSym {
         gf->nothrow = true;
         if (i > 0 && (fn->hasLoops || isSelfRecProto(fn)))
           vmEnableJitCC(M, gf);
-        if (i > 0 && batch.size() > 12 && fn->code.size() > 60)
+        if (i > 0 && polyTrialProtos.count(fn))
+          gf->inlineHint = true;
+        else if (i > 0 && batch.size() > 12 && fn->code.size() > 60)
           gf->noinline = true;
         else if (i > 0 && !fn->hasLoops && ((batch.size() <= 16 && fn->code.size() <= 90) || (fn->code.size() <= 24 && fn->callICs.empty())))
           gf->inlineHint = true;
@@ -34188,6 +34693,18 @@ struct ExtJitSym {
         }
       }
     }
+    if (!megaGetStub) {
+      for (LuaProto* fn : batch) {
+        for (const PropIC& ic : fn->propICs)
+          if (ic.mega || ic.count >= 2) {
+            ensureMegaStubs();
+            H.megaGetStub = megaGetStub;
+            break;
+          }
+        if (megaGetStub)
+          break;
+      }
+    }
     bool rootSingleRetWrap = false;
     if (!batch.empty()) {
       BatchEntry& rbe = batchMap[batch[0]];
@@ -34223,6 +34740,213 @@ struct ExtJitSym {
           }
         }
       }
+    }
+    // Off-thread worker bytecode-to-IR lowering for general Lua async tier-ups (VmCacheIR + VmAsyncLowerJob).
+    if (asyncOnly && osrHeadPc < 0 && asyncJit.enabled) {
+      struct LuaGenAsyncExt {
+        LuaProto* proto = nullptr;
+        void* jitEntry = nullptr;
+        void* jitFast = nullptr;
+        bool jitFastFixed = false;
+        bool jitFastNeedsNret1 = false;
+        u32 nparams = 0;
+      };
+      struct LuaGenAsyncSnap {
+        VM* vm = nullptr;
+        LuaProto* root = nullptr;
+        std::vector<LuaProto*> batch;
+        std::unordered_map<LuaProto*, BatchEntry> batchMap;
+        std::vector<LuaGenAsyncExt> extTargets;
+        std::unordered_set<LuaProto*> polyTrialProtos;
+        std::unordered_map<LuaProto*, LuaClosure*> singleCl;
+        std::unordered_map<LuaProto*, std::vector<u64>> upvalVals;
+        std::unordered_map<LuaProto*, std::vector<u64*>> upvalClosed;
+        std::unordered_map<LuaProto*, bool> sawLiveTBC;
+        bool rootSingleRetWrap = false;
+        bool anyCData = false;
+        LuaTable* globalTbl = nullptr;
+        uintptr_t stackLimit = 0;
+        void* megaGetStub = nullptr;
+      };
+      auto snap = std::make_shared<LuaGenAsyncSnap>();
+      snap->vm = this;
+      snap->root = root;
+      snap->batch = batch;
+      snap->batchMap = batchMap;
+      snap->polyTrialProtos = polyTrialProtos;
+      snap->rootSingleRetWrap = rootSingleRetWrap;
+      snap->anyCData = anyCData;
+      snap->globalTbl = globalTbl;
+      snap->stackLimit = stackLimit;
+      snap->megaGetStub = megaGetStub;
+      for (const auto& kv : extJitSyms) {
+        LuaProto* cp = kv.first;
+        snap->extTargets.push_back(LuaGenAsyncExt{cp, (void*)cp->jitEntry, cp->jitFast, cp->jitFastFixed, cp->jitFastNeedsNret1, cp->nparams});
+      }
+      auto ljob = std::make_unique<VmAsyncLowerJob>();
+      ljob->tag = (u64)(uintptr_t)root;
+      ljob->epoch = jitEpoch();
+      ljob->heat = (root->hasLoops ? 100000ull : 0ull) + (u64)root->callCount * 2ull;
+      ljob->tier = asyncTier;
+      ljob->prio = (asyncTier <= 2) ? 0 : 1;
+      ljob->opt.optLevel = 2;
+      ljob->opt.jitFast = (asyncTier <= 2);
+      ljob->opt.strictAlias = 1;
+      ljob->opt.mathErrno = false;
+      ljob->opt.assoc = 1;
+      ljob->opt.contract = 0;
+      ljob->opt.verifyIr = false;
+      ljob->opt.dumpIr = false;
+      ljob->opt.unroll = 0;
+      ljob->opt.noLoopVec = true;
+      ljob->opt.noSlp = true;
+      ljob->feedback.numSlotEpoch = numSlotEpoch;
+      ljob->feedback.protoEpoch = protoEpoch;
+      std::vector<LuaProto*> queuedProtos;
+      for (size_t i = 0; i < batch.size(); i++) {
+        LuaProto* fn = batch[i];
+        if (i > 0)
+          fn->batchUsers.push_back(root);
+        VmCacheIR pir;
+        snapshotLuaProtoToCacheIR(*this, fn, pir, ljob->feedback);
+        ljob->batchFeedback.push_back(std::move(pir));
+        snap->singleCl[fn] = fn->singleClosure;
+        snap->sawLiveTBC[fn] = fn->sawLiveTBC;
+        if (fn->singleClosure && fn->singleClosure->nupvals > 0) {
+          std::vector<u64> uv(fn->singleClosure->nupvals, TAG_NIL);
+          std::vector<u64*> ca(fn->singleClosure->nupvals, nullptr);
+          for (u32 u = 0; u < fn->singleClosure->nupvals; u++) {
+            Upval* uvp = fn->singleClosure->upvals[u];
+            if (uvp && uvp->loc) {
+              uv[u] = *uvp->loc;
+              if (uvp->loc == &uvp->closed)
+                ca[u] = &uvp->closed;
+            }
+          }
+          snap->upvalVals[fn] = std::move(uv);
+          snap->upvalClosed[fn] = std::move(ca);
+        }
+        const BatchEntry& be = batchMap[fn];
+        if ((i == 0 || !be.fixedArity) && !fn->capturesOwnLocals) {
+          fn->asyncQueued = true;
+          queuedProtos.push_back(fn);
+        }
+      }
+      if (!batch.empty()) {
+        const BatchEntry& rbe = batchMap[batch[0]];
+        if (rbe.fixedArity && !rbe.hasOsrParam && !rbe.hasOutRet && !rbe.hasOutDeopt && !batch[0]->capturesOwnLocals)
+          root->jitFastNeedsNret1 = rootSingleRetWrap;
+      }
+      ljob->snapshot = snap;
+      ljob->lowerFn = [snap](const Target& T, const VmAsyncLowerJob& lj, VmAsyncJob& outJob) -> bool {
+        LuaOffThreadSnap offSnap;
+        offSnap.T = &T;
+        offSnap.shapesIR = lj.feedback;
+        offSnap.anyCData = snap->anyCData;
+        offSnap.globalTbl = snap->globalTbl;
+        offSnap.stackLimit = snap->stackLimit;
+        offSnap.megaGetStub = snap->megaGetStub;
+        for (const VmCacheIR& pir : lj.batchFeedback) {
+          LuaProto* fn = reinterpret_cast<LuaProto*>((uintptr_t)pir.protoHandle);
+          LuaOffProtoSnap ps;
+          reconstructLuaProtoSnap(pir, ps);
+          ps.singleClosure = snap->singleCl.count(fn) ? snap->singleCl.at(fn) : nullptr;
+          ps.sawLiveTBC = snap->sawLiveTBC.count(fn) ? snap->sawLiveTBC.at(fn) : false;
+          if (auto uit = snap->upvalVals.find(fn); uit != snap->upvalVals.end())
+            ps.upvalVals = uit->second;
+          if (auto cit = snap->upvalClosed.find(fn); cit != snap->upvalClosed.end())
+            ps.upvalClosedAddrs = cit->second;
+          offSnap.protos.emplace(fn, std::move(ps));
+        }
+        IRModule& LM = *outJob.M;
+        Vec<JitSym> localSyms;
+        std::deque<std::string> localNames;
+        HostDecls localH(LM, localSyms, snap->megaGetStub);
+        std::unordered_map<LuaProto*, ExtJitSym> localExt;
+        for (const LuaGenAsyncExt& ex : snap->extTargets) {
+          ExtJitSym es;
+          localNames.push_back("lua_pe_" + u64Str((u64)(uintptr_t)ex.proto));
+          localSyms.push(JitSym{localNames.back().c_str(), ex.jitEntry});
+          es.entryIdx = vmAddIRFunc(LM, localNames.back().c_str(), IT_W, {IT_W, IT_W, IT_W, IT_W}, false)->index;
+          if (ex.jitFast && ex.jitFastFixed && ex.nparams <= 6) {
+            localNames.push_back("lua_pf_" + u64Str((u64)(uintptr_t)ex.proto));
+            localSyms.push(JitSym{localNames.back().c_str(), ex.jitFast});
+            IRFunc* ff = vmAddIRFunc(LM, localNames.back().c_str(), IT_W, {IT_W, IT_W}, false);
+            for (u32 p = 0; p < ex.nparams; p++)
+              ff->paramTy.push(IT_W);
+            ff->nparams = ff->paramTy.n;
+            ff->nothrow = true;
+            es.fastIdx = ff->index;
+            es.fastNeedsNret1 = ex.jitFastNeedsNret1;
+          }
+          localExt[ex.proto] = es;
+        }
+        std::unordered_map<LuaProto*, BatchEntry> localMap = snap->batchMap;
+        for (size_t i = 0; i < snap->batch.size(); i++) {
+          LuaProto* fn = snap->batch[i];
+          BatchEntry& be = localMap[fn];
+          if (be.fixedArity) {
+            std::string nm = "lua_g_" + u64Str(i);
+            IRFunc* gf = vmAddIRFunc(LM, nm.c_str(), be.tforNumRet ? IT_F64 : IT_W, {IT_W, IT_W}, false);
+            for (u32 p = 0; p < fn->nparams; p++)
+              gf->paramTy.push((be.tforNumRet && p == 1) ? IT_F64 : IT_W);
+            if (be.hasOutRet)
+              gf->paramTy.push(IT_W);
+            if (be.hasOutDeopt)
+              gf->paramTy.push(IT_W);
+            gf->nparams = gf->paramTy.n;
+            gf->nothrow = true;
+            if (i > 0 && snap->polyTrialProtos.count(fn))
+              gf->inlineHint = true;
+            else if (i > 0 && snap->batch.size() > 12 && fn->code.size() > 60)
+              gf->noinline = true;
+            else if (i > 0 && !fn->hasLoops && ((snap->batch.size() <= 16 && fn->code.size() <= 90) || (fn->code.size() <= 24 && fn->callICs.empty())))
+              gf->inlineHint = true;
+            be.fastIdx = gf->index;
+          } else {
+            std::string nm = "lua_e_" + u64Str(i);
+            IRFunc* gf = vmAddIRFunc(LM, nm.c_str(), IT_W, {IT_W, IT_W, IT_W, IT_W}, true);
+            gf->nothrow = true;
+            be.fastIdx = gf->index;
+          }
+        }
+        std::unordered_set<u32> genBatchIdxs;
+        for (LuaProto* fn : snap->batch)
+          genBatchIdxs.insert(localMap[fn].fastIdx);
+        bool exportedFast = false;
+        for (size_t i = 0; i < snap->batch.size(); i++) {
+          LuaProto* fn = snap->batch[i];
+          const BatchEntry& be = localMap[fn];
+          emitGeneralFunc(*snap->vm, LM.funcs[be.fastIdx], fn, be.fixedArity, be.fastCanGC, be.needsNret, -1,
+                          localMap, localExt, localH, &offSnap);
+          if (i == 0 && be.fixedArity && fn->hasLoops && snap->batch.size() > 1 && snap->batch.size() <= 16)
+            peelHotLoop(LM.funcs[be.fastIdx]);
+          if (be.fixedArity && !be.hasOsrParam && !be.hasOutRet && !be.hasOutDeopt && !fn->hasLoops && !fn->isVararg &&
+              !fn->hasTBC && !fn->capturesOwnLocals && fn->code.size() <= 40)
+            peelSelfCalls(LM.funcs[be.fastIdx], fn->code.size() <= 24 ? 2 : 1);
+          guardRecDepth(LM, LM.funcs[be.fastIdx], *snap->vm, localH, genBatchIdxs, fn);
+          if ((i == 0 || !be.fixedArity) && !fn->capturesOwnLocals) {
+            std::string en = "lua_e_" + u64Str(i);
+            if (be.fixedArity) {
+              if (i == 0 && !be.hasOsrParam && !be.hasOutRet && !be.hasOutDeopt) {
+                LM.funcs[be.fastIdx]->exported = true;
+                exportedFast = true;
+              }
+              emitFixedWrapper(*snap->vm, vmAddIRFunc(LM, en.c_str(), IT_W, {IT_W, IT_W, IT_W, IT_W}, true), fn, be.fastIdx,
+                               false, i == 0 && snap->rootSingleRetWrap);
+            }
+            outJob.addExport(en.c_str(), (u64)(uintptr_t)fn, 0);
+          }
+        }
+        if (exportedFast)
+          outJob.addExport("lua_g_0", (u64)(uintptr_t)snap->root, 1);
+        outJob.copySyms(localSyms);
+        return true;
+      };
+      if (!vmEnqueueAsyncLower(asyncJit, std::move(ljob), &offThreadLowered))
+        for (LuaProto* fn : queuedProtos)
+          fn->asyncQueued = false;
+      return nullptr;
     }
     std::unordered_set<u32> genBatchIdxs;
     for (LuaProto* fn : batch)
@@ -34360,16 +35084,26 @@ struct ExtJitSym {
   safepoints.registerImage(*img, o);
   trapScope.registerImage(*img, o);
   u8 installedTier = isDecisionTree ? 3 : ((useTier1Fast || opt.optLevel < 2) ? 1 : (opt.jitFast ? 2 : 3));
+  u64 curEp = jitEpoch();
   for (auto& e : entries)
     if (void* p = img->lookup(o, e.second.c_str())) {
       if (e.second == "lua_g_0") {
         e.first->jitFast = p;
         e.first->jitFastFixed = true;
+        if (e.first->baselineEntry == e.first->jitEntry && e.first->deoptState.baselineEpoch == curEp) {
+          e.first->baselineFast = p;
+          e.first->baselineFastFixed = true;
+        }
         patchJitCallers(e.first, nullptr, p);
       } else {
+        if (e.first->jitEntry && e.first->jitTier <= 2 && installedTier > e.first->jitTier)
+          e.first->preserveBaseline(curEp);
         e.first->jitEntry = (JitEntryFn)p;
         e.first->jitTried = true;
         e.first->jitTier = installedTier;
+        e.first->deoptState.resetForTierUp();
+        if (installedTier <= 2 && !e.first->baselineEntry)
+          e.first->preserveBaseline(curEp);
         patchJitCallers(e.first, p, nullptr);
         jitCompiled++;
       }
@@ -38444,10 +39178,82 @@ end
     vmA.asyncJit.flush();
     vmA.installAsyncJit();
     u64 r2 = vmA.call(fVal, &arg, 1, 1);
-    bool aOk = (fp->jitTier == 2 && vmA.asyncJit.completed.load() >= 1 && rawLuaEq(r2, valNum(5050.0)));
+    bool aOk = (fp->jitTier == 2 && vmA.asyncJit.completed.load() >= 1 && vmA.offThreadLowered.load() >= 1 &&
+                rawLuaEq(r2, valNum(5050.0)));
     allOk &= aOk;
     if (!aOk)
-      std::fprintf(stderr, "FAIL lua async re-JIT: tier=%u res=%s\n", fp->jitTier, vmA.toString(r2).c_str());
+      std::fprintf(stderr, "FAIL lua async re-JIT: tier=%u offThread=%llu res=%s\n", fp->jitTier,
+                   (unsigned long long)vmA.offThreadLowered.load(), vmA.toString(r2).c_str());
+
+    // Also verify off-thread lowering for general (table/megamorphic/2-way poly) Lua function + out-of-line mega stub
+    const char* gSrc =
+        "local function f1(o) return o.v + 1 end\n"
+        "local function f2(o) return o.v * 2 end\n"
+        "local function run(objs, fns)\n"
+        "  local s = 0\n"
+        "  for i = 1, #objs do\n"
+        "    local o = objs[i]\n"
+        "    local fn = fns[(i % 2) + 1]\n"
+        "    s = s + o.v + fn(o)\n"
+        "  end\n"
+        "  return s\n"
+        "end\n"
+        "local objs = {\n"
+        "  {v=1,a=1}, {v=2,b=1}, {v=3,c=1}, {v=4,d=1}, {v=5,e=1}, {v=6,f=1}, {v=7,g=1}, {v=8,h=1}, {v=9,k=1}, {v=10,m=1}\n"
+        "}\n"
+        "local fns = {f1, f2}\n"
+        "return run, objs, fns";
+    Parser P2(vmA, gSrc, std::strlen(gSrc));
+    LuaProto* ch2 = P2.compileChunk("async_gen_mega_test");
+    vmA.call(valClosure(vmA.makeClosure(ch2)), nullptr, 0, 3);
+    u64 runFn = vmA.retBuf[0], objsV = vmA.retBuf[1], fnsV = vmA.retBuf[2];
+    LuaProto* rp = asClosure(runFn)->proto;
+    u64 gargs[2] = {objsV, fnsV};
+    u64 gr1 = vmA.call(runFn, gargs, 2, 1);
+    u64 gr2 = vmA.call(runFn, gargs, 2, 1);
+    u64 beforeOff = vmA.offThreadLowered.load();
+    rp->jitTier = 1;
+    vmA.jitCompile(rp, -1, true, 2);
+    vmA.asyncJit.flush();
+    vmA.installAsyncJit();
+    u64 gr3 = vmA.call(runFn, gargs, 2, 1);
+    bool gOk = (vmA.megaGetStub != nullptr && vmA.offThreadLowered.load() > beforeOff && rp->jitTier == 2 &&
+                rawLuaEq(gr1, valNum(140.0)) && rawLuaEq(gr2, valNum(140.0)) && rawLuaEq(gr3, valNum(140.0)));
+    allOk &= gOk;
+    if (!gOk)
+      std::fprintf(stderr, "FAIL lua off-thread general+mega: stub=%p off=%llu tier=%u r1=%s r3=%s\n",
+                   vmA.megaGetStub, (unsigned long long)vmA.offThreadLowered.load(), rp->jitTier,
+                   vmA.toString(gr1).c_str(), vmA.toString(gr3).c_str());
+
+    // Verify deopt-to-baseline preservation & hysteresis (Tier-2 baseline -> Tier-3 upgrade -> deopt)
+    const char* dSrc =
+        "local function getx(t) return t.x + 1 end\n"
+        "return getx";
+    Parser P3(vmA, dSrc, std::strlen(dSrc));
+    LuaProto* ch3 = P3.compileChunk("deopt_baseline_test");
+    u64 getxFn = vmA.call(valClosure(vmA.makeClosure(ch3)), nullptr, 0, 1);
+    LuaProto* gp = asClosure(getxFn)->proto;
+    const char* tSrc = "return { x = 10 }";
+    Parser P4(vmA, tSrc, std::strlen(tSrc));
+    u64 a1 = vmA.call(valClosure(vmA.makeClosure(P4.compileChunk("deopt_tbl"))), nullptr, 0, 1);
+    const char* t2Src = "return { y = 1, x = 20 }";
+    Parser P5(vmA, t2Src, std::strlen(t2Src));
+    u64 a2 = vmA.call(valClosure(vmA.makeClosure(P5.compileChunk("deopt_tbl2"))), nullptr, 0, 1);
+    // Warm IC on t1, compile Tier-2 async (preserved as baseline), then upgrade to Tier-3
+    (void)vmA.call(getxFn, &a1, 1, 1);
+    vmA.jitCompile(gp, -1, true, 2);
+    for (int spin = 0; spin < 2000 && !gp->jitEntry; spin++) {
+      vmA.installAsyncJit();
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    vmA.jitCompile(gp);
+    u64 dr1 = vmA.call(getxFn, &a1, 1, 1);
+    u64 dr2 = vmA.call(getxFn, &a2, 1, 1);
+    bool dOk = (gp->baselineEntry != nullptr && rawLuaEq(dr1, valNum(11.0)) && rawLuaEq(dr2, valNum(21.0)));
+    allOk &= dOk;
+    if (!dOk)
+      std::fprintf(stderr, "FAIL lua deopt baseline: base=%p r1=%s r2=%s\n", (void*)gp->baselineEntry,
+                   vmA.toString(dr1).c_str(), vmA.toString(dr2).c_str());
   }
   return allOk;
 }

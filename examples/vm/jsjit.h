@@ -20,6 +20,7 @@
 #endif
 #include "examples/vm/js_regexp.h"
 #include "examples/vm/vm_bigint.h"
+#include "examples/vm/vm_cacheir.h"
 #include "examples/vm/vm_crypto.h"
 #include "examples/vm/vm_diskcache.h"
 #include "examples/vm/vm_hash.h"
@@ -1503,6 +1504,18 @@ struct JSProto {
   u32 jitProtoEpoch = 0;
   u32 lastDeoptPc = UINT32_MAX;
   u8 asyncQueued = 0;
+  JitEntryFn baselineEntry = nullptr;
+  void* baselineFast = nullptr;
+  bool baselineFastFixed = false;
+  VmDeoptState deoptState;
+  inline void preserveBaseline(u64 epoch) {
+    if (jitEntry && (!baselineEntry || deoptState.baselineEpoch != epoch)) {
+      baselineEntry = jitEntry;
+      baselineFast = jitFast;
+      baselineFastFixed = jitFastFixed;
+      deoptState.baselineEpoch = epoch;
+    }
+  }
 };
 
 struct JitBundle {
@@ -3245,6 +3258,13 @@ struct JSRuntime : JSIntrinsics {
   VmDiskCache diskCache;
   VmProfile diskProf;
   std::atomic<u64> asyncSubmitted{0};
+  std::atomic<u64> offThreadLowered{0};
+  void* megaGetObjStub = nullptr;
+  void* megaGetAnyStub = nullptr;
+  void* megaSetNumStub = nullptr;
+  void* megaSetAnyStub = nullptr;
+  std::unique_ptr<JitImage> megaStubImg;
+  void ensureMegaStubs();
   std::vector<std::unique_ptr<JitBundle>> jitBundles;
   std::vector<std::unique_ptr<VmAsyncResult>> asyncBundles;
   std::unordered_map<Sym, std::vector<JitImage*>> extPatchIdx;
@@ -4278,7 +4298,8 @@ struct JSRuntime : JSIntrinsics {
     tvec.push_back({sid, slot});
   }
   void patchOutProto(JSProto* p);
-  void dropJitEntry(JSProto* p);
+  void dropJitEntry(JSProto* p, bool clearBaseline = true);
+  bool restoreBaselineOrDrop(JSProto* p);
   static void dropJitLoops(JSProto* p);
   void dropJitCode(JSProto* p);
   bool isCodeOf(const JitCode& c, const std::pair<JSProto*, u32>& made) const;
@@ -12717,11 +12738,12 @@ inline bool JSRuntime::isCodeOf(const JitCode& c, const std::pair<JSProto*, u32>
   if (!c.img)
     return p->jitProtoEpoch == made.second;
   const auto has = [&](const void* at) { return (uintptr_t)at - (uintptr_t)c.img->base < c.img->size; };
-  return has((const void*)p->jitEntry) || has(p->jitFast) || has((const void*)p->jitGen) ||
+  return has((const void*)p->jitEntry) || has(p->jitFast) || has((const void*)p->baselineEntry) ||
+         has(p->baselineFast) || has((const void*)p->jitGen) ||
          (p->osr && std::any_of(p->osr->osrEntries.begin(), p->osr->osrEntries.end(), [&](const auto& e) { return has((const void*)e.second); }));
 }
 // Nothing calls the compiled code of p any more, neither other code nor the runtime. It can be compiled again
-inline void JSRuntime::dropJitEntry(JSProto* p) {
+inline void JSRuntime::dropJitEntry(JSProto* p, bool clearBaseline) {
   ++p->jitProtoEpoch;
   if (p->jitEntry || p->jitFast)
     patchOutProto(p);
@@ -12732,6 +12754,30 @@ inline void JSRuntime::dropJitEntry(JSProto* p) {
   p->jitTried = false;
   p->jitTier = 0;
   p->asyncQueued = 0;
+  if (clearBaseline) {
+    p->baselineEntry = nullptr;
+    p->baselineFast = nullptr;
+    p->baselineFastFixed = false;
+    p->deoptState.baselineEpoch = 0;
+  }
+}
+inline bool JSRuntime::restoreBaselineOrDrop(JSProto* p) {
+  if (p && p->deoptState.shouldDropToBaseline(p->baselineEntry != nullptr, jitInvalidEpoch) &&
+      p->baselineEntry != p->jitEntry) {
+    ++p->jitProtoEpoch;
+    p->jitEntry = p->baselineEntry;
+    p->jitFast = p->baselineFast;
+    p->jitFastFixed = p->baselineFastFixed;
+    p->jitTier = 1;
+    p->jitTried = true;
+    p->asyncQueued = 0;
+    p->updateJitFastKey();
+    void* ffb = (p->jitFast && p->jitFastFixed) ? p->jitFast : reenterFixedFor(p->nparams);
+    patchJitCallers(p, (void*)p->jitEntry, ffb);
+    return true;
+  }
+  dropJitEntry(p, false);
+  return false;
 }
 // The same for code that is entered in the middle: in a loop, or as a step of a generator
 inline void JSRuntime::dropJitLoops(JSProto* p) {
@@ -16652,6 +16698,21 @@ struct JitLower {
     if (isNew)
       it->second = vmRegHost(M, syms, d.name, (void*)d.fn, kValTy, {IT_W, kValTy, IT_W, IT_W}, true);
     return it->second;
+  }
+
+  u32 megaStubId[4] = {UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX};
+  u32 getMegaStub(u32 kind) {
+    if (megaStubId[kind] != UINT32_MAX)
+      return megaStubId[kind];
+    if (!rt.megaGetObjStub)
+      rt.ensureMegaStubs();
+    static const char* const kNames[4] = {"js_mega_get_obj", "js_mega_get_any", "js_mega_set_num", "js_mega_set_any"};
+    void* fns[4] = {rt.megaGetObjStub, rt.megaGetAnyStub, rt.megaSetNumStub, rt.megaSetAnyStub};
+    if (!fns[kind])
+      return UINT32_MAX;
+    if (kind < 2u)
+      return megaStubId[kind] = vmRegHost(M, syms, kNames[kind], fns[kind], kValTy, {kValTy, IT_W}, true);
+    return megaStubId[kind] = vmRegHost(M, syms, kNames[kind], fns[kind], IT_W, {kValTy, IT_W, kValTy}, true);
   }
 
   static bool runsNoCode(u32 id);

@@ -387,6 +387,7 @@ private:
 struct VmSpecSiteTracker {
   static constexpr u32 kDefaultMaxFaults = 3;
   u32 maxFaults = kDefaultMaxFaults;
+  mutable std::mutex mu;
   std::unordered_map<u64, u32> faults;
   std::unordered_set<u64> disabled;
 
@@ -395,10 +396,14 @@ struct VmSpecSiteTracker {
     return (a * 11400714819323198485ull) ^ ((u64)pc * 2654435761ull);
   }
 
-  bool canSpeculate(u64 siteKey) const { return disabled.find(siteKey) == disabled.end(); }
+  bool canSpeculate(u64 siteKey) const {
+    std::lock_guard<std::mutex> lk(mu);
+    return disabled.find(siteKey) == disabled.end();
+  }
 
   // Returns true on the exact fault that crosses maxFaults and disables speculation.
   bool recordFault(u64 siteKey) {
+    std::lock_guard<std::mutex> lk(mu);
     if (disabled.count(siteKey))
       return false;
     u32 c = ++faults[siteKey];
@@ -410,13 +415,18 @@ struct VmSpecSiteTracker {
   }
 
   u32 faultCount(u64 siteKey) const {
+    std::lock_guard<std::mutex> lk(mu);
     auto it = faults.find(siteKey);
     return it != faults.end() ? it->second : 0;
   }
 
-  size_t disabledCount() const { return disabled.size(); }
+  size_t disabledCount() const {
+    std::lock_guard<std::mutex> lk(mu);
+    return disabled.size();
+  }
 
   void reset() {
+    std::lock_guard<std::mutex> lk(mu);
     faults.clear();
     disabled.clear();
   }

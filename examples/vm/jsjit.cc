@@ -12089,6 +12089,187 @@ T("watchNoTypedArray transition", () => sameFirst + ":" + (t2 === gTaSlot) + ":"
   return ok;
 }
 
+// Mini-CacheIR off-thread lowering, out-of-line megamorphic stubs, deopt-to-baseline, 2-way poly trial inlining, and PEA cold/bailout sinking
+[[gnu::noinline, gnu::cold]] static bool runSotaArchitectureRegressions(bool verifyIr) {
+  static const char* const kSotaSrc = R"JS(
+    // 1. Out-of-line megamorphic stubs (own, proto, transition, frozen, dynamic string key)
+    const protoP = { inherited: 7 };
+    const mObjs = [];
+    for (let i = 0; i < 12; i++) {
+      const o = Object.create(protoP);
+      o["k" + i] = i;
+      o.v = i + 1;
+      mObjs.push(o);
+    }
+    function megaRead(o) { return o.v + o.inherited; }
+    function megaDynRead(o, k) { return o[k]; }
+    function megaWrite(o, x) { o.w = x; return o.w; }
+    let megaSum = 0;
+    for (let r = 0; r < 400; r++) {
+      const o = mObjs[r % mObjs.length];
+      megaSum += megaRead(o) + megaDynRead(o, "v") + megaWrite(o, r & 7);
+    }
+    const frozObj = Object.freeze({ k0: 1, v: 5, w: 99 });
+    megaWrite(frozObj, 123);
+
+    // 2. Pure-numeric hot function (forward-branch DAG) for off-thread VmCacheIR lowering
+    function pureNumHot(x, y) {
+      const d = x * 3 - y;
+      return d > 0 ? ((d | 0) + 1) : -d;
+    }
+    let numSum = 0;
+    for (let r = 0; r < 600; r++) numSum += pureNumHot(r & 31, 20);
+
+    // 3. Guarded 2-way polymorphic trial inlining (direct CallIC & 2-way prototype method PropIC)
+    function polyA(x) { return x * 2 + 1; }
+    function polyB(x) { return x * 3 - 1; }
+    function runPolyCall(fns, n) {
+      let s = 0;
+      for (let i = 0; i < n; i++) s += fns[i & 1](i & 15);
+      return s;
+    }
+    function P1(v) { this.v = v; }
+    P1.prototype.step = function(d) { return this.v + d; };
+    function P2(v) { this.v = v; }
+    P2.prototype.step = function(d) { return this.v * 2 + d; };
+    function runPolyMethod(arr, n) {
+      let s = 0;
+      for (let i = 0; i < n; i++) s += arr[i & 1].step(i & 7);
+      return s;
+    }
+    const pFns = [polyA, polyB];
+    const pObjs = [new P1(10), new P2(7)];
+    let polyCallSum = 0, polyMethSum = 0;
+    for (let r = 0; r < 400; r++) {
+      polyCallSum += runPolyCall(pFns, 16);
+      polyMethSum += runPolyMethod(pObjs, 16);
+    }
+
+    // 4. Deopt-to-baseline preservation & hysteresis
+    function deoptTarget(o) { return o.a + o.b; }
+    const dt1 = { a: 3, b: 4 };
+    const dt2 = { c: 1, a: 10, b: 20 };
+    let dtSum = 0;
+    for (let r = 0; r < 600; r++) dtSum += deoptTarget(dt1);
+    dtSum += deoptTarget(dt2);
+    for (let r = 0; r < 100; r++) dtSum += deoptTarget(dt1);
+
+    // 5. Extended PEA: cold-branch sinking (StoreGlobal, StoreUpval, SetElem, Throw, 2 disjoint sinks) + bailout identity
+    var gEsc1 = null, gEsc2 = null;
+    let uvEsc = null;
+    const elemEsc = [null];
+    function peaColdSinks(n, mode) {
+      let acc = 0;
+      for (let i = 0; i < n; i++) {
+        const tmp = { x: i, y: i + 10 };
+        acc += tmp.x + tmp.y;
+        if (mode === 1 && i === n - 1) gEsc1 = tmp;
+        else if (mode === 2 && i === n - 1) uvEsc = tmp;
+        else if (mode === 3 && i === n - 1) elemEsc[0] = tmp;
+        else if (mode === 4 && i === n - 1) throw tmp;
+      }
+      return acc;
+    }
+    let peaAcc = 0;
+    for (let r = 0; r < 500; r++) peaAcc += peaColdSinks(20, 0);
+    peaColdSinks(20, 1);
+    peaColdSinks(20, 2);
+    peaColdSinks(20, 3);
+    let thrownObj = null;
+    try { peaColdSinks(20, 4); } catch (e) { thrownObj = e; }
+
+    // Bailout allocation sinking preserving === identity across unexpected shape miss
+    function peaBailoutId(o, i) {
+      const box = { x: i, y: i + 5 };
+      const alias = box;
+      const v = o.k;
+      if (v < 0) return [box, alias];
+      return box.x + box.y + v;
+    }
+    let bailSum = 0;
+    const bShape1 = { k: 2 };
+    for (let r = 0; r < 600; r++) bailSum += peaBailoutId(bShape1, r & 7);
+    const bPair = peaBailoutId({ z: 1, k: -1 }, 42);
+    const bailIdOk = Array.isArray(bPair) && bPair[0] === bPair[1] && bPair[0].x === 42 && bPair[0].y === 47;
+
+    var sotaRes = [
+      megaSum, frozObj.w, numSum, polyCallSum, polyMethSum, dtSum,
+      peaAcc,
+      gEsc1 ? gEsc1.x + ":" + gEsc1.y : "bad",
+      uvEsc ? uvEsc.x + ":" + uvEsc.y : "bad",
+      elemEsc[0] ? elemEsc[0].x + ":" + elemEsc[0].y : "bad",
+      thrownObj ? thrownObj.x + ":" + thrownObj.y : "bad",
+      bailSum, bailIdOk
+    ].join("|");
+  )JS";
+
+  // Compare interpreter vs sync JIT vs async JIT (exercising off-thread lowering + baseline preservation)
+  std::string interpRes;
+  bool ok = true;
+  for (int mode = 0; mode < 3; mode++) {
+    JSRuntime rt(false);
+    rt.verifyIr = verifyIr;
+    rt.jitEnabled = (mode > 0);
+    rt.asyncJit.enabled = (mode == 2);
+    if (!evalRegression(rt, kSotaSrc, false)) {
+      fprintf(stderr, "FAIL SOTA regression (mode=%d): eval failed\n", mode);
+      return false;
+    }
+    std::string got = rt.toString(*rt.globalSlotAddr(rt.internGlobal("sotaRes")));
+    if (mode == 0) {
+      interpRes = got;
+    } else if (got != interpRes) {
+      fprintf(stderr, "FAIL SOTA regression (mode=%d): got %s, want %s\n", mode, got.c_str(), interpRes.c_str());
+      ok = false;
+    }
+    if (mode == 1) {
+      if (!rt.megaGetObjStub || !rt.megaGetAnyStub || !rt.megaSetNumStub || !rt.megaSetAnyStub) {
+        fprintf(stderr, "FAIL SOTA regression: out-of-line mega stubs not compiled\n");
+        ok = false;
+      }
+    }
+    if (mode == 2) {
+      JSProto* pnProto = nullptr;
+      for (auto& p : rt.protos)
+        if (p && p->name == "pureNumHot")
+          pnProto = p.get();
+      if (pnProto && rt.offThreadLowered.load(std::memory_order_relaxed) == 0)
+        rt.jitCompileBatch(pnProto, UINT32_MAX, true, 2u, false, true);
+      // Wait briefly for any queued off-thread lowering job to finish so we can verify offThreadLowered
+      for (int spin = 0; spin < 2000 && rt.offThreadLowered.load(std::memory_order_relaxed) == 0; spin++) {
+        rt.installAsyncJit();
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      }
+      rt.installAsyncJit();
+      if (rt.offThreadLowered.load(std::memory_order_relaxed) == 0 || !pnProto || !pnProto->jitEntry) {
+        fprintf(stderr, "FAIL SOTA regression: offThreadLowered=%llu pnJit=%p\n",
+                (unsigned long long)rt.offThreadLowered.load(std::memory_order_relaxed), pnProto ? (void*)pnProto->jitEntry : nullptr);
+        ok = false;
+      }
+      // Execute the off-thread-lowered pure-numeric function including large ToInt32 (>2^53) edge cases
+      if (!evalRegression(rt, "var pnPost = pureNumHot(10, 20) + pureNumHot(2e16, 1);", false)) {
+        ok = false;
+      } else {
+        double want = 11.0 + ((double)vmToInt32(6e16 - 1.0) + 1.0);
+        double gotPost = toNumber(*rt.globalSlotAddr(rt.internGlobal("pnPost")));
+        if (gotPost != want) {
+          fprintf(stderr, "FAIL SOTA regression: off-thread pureNumHot got %.17g want %.17g\n", gotPost, want);
+          ok = false;
+        }
+      }
+      JSProto* dtProto = nullptr;
+      for (auto& p : rt.protos)
+        if (p && p->name == "deoptTarget")
+          dtProto = p.get();
+      if (!dtProto || (!dtProto->baselineEntry && !dtProto->jitEntry)) {
+        fprintf(stderr, "FAIL SOTA regression: deoptTarget lost baseline/jit entry\n");
+        ok = false;
+      }
+    }
+  }
+  return ok;
+}
+
 // Scripts and RegExps compiled by several runtimes at the same time, one per thread. For ThreadSanitizer too.
 static const char* const kThreadScript = R"JS(
 var out = [];
@@ -16270,6 +16451,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
     ok &= runScriptRegressions("result type", {kResultTypeScript}, verifyIr);
     ok &= runScriptRegressions("new.target of derived classes", {kPassedNewTargetScript}, verifyIr);
     ok &= runDeoptRegressions(verifyIr);
+    ok &= runSotaArchitectureRegressions(verifyIr);
     ok &= runScriptRegressions("shape of built-in objects", {kBuiltinShapeScript}, verifyIr);
     // 22. Runtimes on several threads, run above
     if (!threadsOk)
