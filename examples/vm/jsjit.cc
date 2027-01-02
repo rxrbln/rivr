@@ -7738,6 +7738,13 @@ struct JSRuntime : JSIntrinsics {
     gcPeakElems = gcLastMajorElems;
     releaseBuffers();
   }
+  // Calls leave old addresses in their frames. Later ones come to the same place, and what they do not write in their own
+  // frames would be found as values by a collection in there. So that is cleared after each, and where one is due
+  [[gnu::noinline]] static void clearStackBelow() {
+    volatile uintptr_t old[4096 / sizeof(uintptr_t)];
+    for (volatile uintptr_t& w : old)
+      w = 0;
+  }
   [[gnu::noinline]] void collectGC(bool forceMajor = true) {
     if (!jitOuter)
       return runGC(forceMajor);
@@ -7749,6 +7756,7 @@ struct JSRuntime : JSIntrinsics {
 #endif
     runGC(forceMajor);
     gcStackFrom = 0;
+    clearStackBelow();
   }
   [[gnu::noinline]] void runGC(bool forceMajor) {
     if (jitOuter && !gcStackFrom)
@@ -8180,6 +8188,7 @@ struct JSRuntime : JSIntrinsics {
     return objPool.hasUnswept() || arrPool.hasUnswept() || strPool.hasUnswept() || clPool.hasUnswept() ||
            uvPool.hasUnswept() || gcSweepRunning.load(std::memory_order_relaxed);
   }
+  [[gnu::always_inline]] bool isGcDue() const { return allocSinceGC >= gcThreshold || allocBytes + tableGrowth >= gcByteThreshold; }
   inline void maybeGC() {
     if (!gcEnabled)
       return;
@@ -50832,6 +50841,8 @@ JSVal JSRuntime::execBytecode(JSClosure* cl, JSVal thisVal, const JSVal* argv, u
       u32 tgt = in.imm;
       if (tgt <= pc)
         checkExecDeadline();
+      if (tgt < pc && __builtin_expect(isGcDue(), 0))
+        clearStackBelow();
       if constexpr (!IsGen) {
         if (tgt < pc) {
           proto->totalBackedges++;
@@ -54147,6 +54158,20 @@ struct JitLower {
   bool ranCode = false;           // the code made so far can have run other code of the script
   JSProto* lostShapes = nullptr;  // this function has to do without shapes and arrays of integers known at its entry
 
+  // A helper that allocates, called with the stack below the compiled code cleared if it is going to collect
+  template <auto Fn, typename... A>
+  [[gnu::noinline]] static JSVal callBody(JSRuntime* rt, A... a) { return Fn(rt, a...); }
+  template <auto Fn, typename... A>
+  static JSVal clean(JSRuntime* rt, A... a) {
+    if (__builtin_expect(rt->isGcDue(), 0))
+      JSRuntime::clearStackBelow();
+    return callBody<Fn, A...>(rt, a...);
+  }
+  template <auto Fn, typename... A>
+  static void* cleanOf(JSVal (*)(JSRuntime*, A...)) { return (void*)&clean<Fn, A...>; }
+  template <auto Fn>
+  static void* fromClean() { return cleanOf<Fn>(Fn); }
+
   u32 getH(u32 id) {
     ranCode |= !runsNoCode(id);
     if (h[id] != UINT32_MAX)
@@ -54160,8 +54185,8 @@ struct JitLower {
         {"js_setelem", (void*)&js_setelem, kValTy, 5, {IT_W, kValTy, kValTy, kValTy, IT_W}},
         {"js_setelem_strict", (void*)&js_setelem_strict, kValTy, 5, {IT_W, kValTy, kValTy, kValTy, IT_W}},
         {"js_delelem", (void*)&js_delelem, kValTy, 4, {IT_W, kValTy, kValTy, IT_W}},
-        {"js_binop", (void*)&js_binop, kValTy, 4, {IT_W, IT_W, kValTy, kValTy}},
-        {"js_concat3", (void*)&js_concat3, kValTy, 4, {IT_W, kValTy, kValTy, kValTy}},
+        {"js_binop", fromClean<&js_binop>(), kValTy, 4, {IT_W, IT_W, kValTy, kValTy}},
+        {"js_concat3", fromClean<&js_concat3>(), kValTy, 4, {IT_W, kValTy, kValTy, kValTy}},
         {"js_unop", (void*)&js_unop, kValTy, 3, {IT_W, IT_W, kValTy}},
         {"js_fmod", (void*)&js_fmod, IT_F64, 2, {IT_F64, IT_F64}},
         {"js_pow", (void*)&js_pow, IT_F64, 2, {IT_F64, IT_F64}},
@@ -54172,42 +54197,42 @@ struct JitLower {
         {"js_exp", (void*)&js_exp, IT_F64, 1, {IT_F64}},
         {"js_log", (void*)&js_log, IT_F64, 1, {IT_F64}},
         {"js_gen_next", (void*)&js_gen_next, kValTy, 3, {IT_W, kValTy, kValTy}},
-        {"js_make_iter_result", (void*)&js_make_iter_result, kValTy, 3, {IT_W, kValTy, IT_W}},
+        {"js_make_iter_result", fromClean<&js_make_iter_result>(), kValTy, 3, {IT_W, kValTy, IT_W}},
         {"js_call_interp", (void*)&js_call_interp, kValTy, 5, {IT_W, IT_W, kValTy, IT_W, IT_W}},
         {"js_bailout", (void*)&js_bailout, kValTy, 5, {IT_W, IT_W, kValTy, kValTy, IT_W}},
         {"js_map_set", (void*)&js_map_set, kValTy, 4, {IT_W, kValTy, kValTy, kValTy}},
         {"js_tonum", (void*)&js_tonum, IT_F64, 2, {IT_W, kValTy}},
         {"js_typeof", (void*)&js_typeof, kValTy, 2, {IT_W, kValTy}},
         {"js_truthy", (void*)&js_truthy, IT_W, 1, {kValTy}},
-        {"js_new_inst", (void*)&js_new_inst, kValTy, 2, {IT_W, IT_W}},
-        {"js_new_obj", (void*)&js_new_obj, kValTy, 4, {IT_W, IT_W, IT_W, IT_W}},
-        {"js_new_arr", (void*)&js_new_arr, kValTy, 3, {IT_W, IT_W, IT_W}},
-        {"js_new_typed", (void*)&js_new_typed, kValTy, 3, {IT_W, IT_W, kValTy}},
-        {"js_alloc_upval", (void*)&js_alloc_upval, kValTy, 1, {IT_W}},
-        {"js_closure", (void*)&js_closure, kValTy, 4, {IT_W, IT_W, IT_W, IT_W}},
+        {"js_new_inst", fromClean<&js_new_inst>(), kValTy, 2, {IT_W, IT_W}},
+        {"js_new_obj", fromClean<&js_new_obj>(), kValTy, 4, {IT_W, IT_W, IT_W, IT_W}},
+        {"js_new_arr", fromClean<&js_new_arr>(), kValTy, 3, {IT_W, IT_W, IT_W}},
+        {"js_new_typed", fromClean<&js_new_typed>(), kValTy, 3, {IT_W, IT_W, kValTy}},
+        {"js_alloc_upval", fromClean<&js_alloc_upval>(), kValTy, 1, {IT_W}},
+        {"js_closure", fromClean<&js_closure>(), kValTy, 4, {IT_W, IT_W, IT_W, IT_W}},
         {"js_materialize_cl", (void*)&js_materialize_cl, kValTy, 2, {IT_W, kValTy}},
         {"js_set_class_proto", (void*)&js_set_class_proto, kValTy, 3, {IT_W, kValTy, kValTy}},
         {"js_set_home_obj", (void*)&js_set_home_obj, kValTy, 3, {IT_W, kValTy, kValTy}},
         {"js_get_super_prop", (void*)&js_get_super_prop, kValTy, 4, {IT_W, IT_W, kValTy, IT_W}},
         {"js_get_super_elem", (void*)&js_get_super_elem, kValTy, 4, {IT_W, IT_W, kValTy, kValTy}},
-        {"js_make_arguments", (void*)&js_make_arguments, kValTy, 5, {IT_W, IT_W, IT_W, IT_W, IT_W}},
+        {"js_make_arguments", fromClean<&js_make_arguments>(), kValTy, 5, {IT_W, IT_W, IT_W, IT_W, IT_W}},
         {"js_args_elem_slow", (void*)&js_args_elem_slow, kValTy, 6, {IT_W, IT_W, IT_W, IT_W, IT_W, kValTy}},
         {"js_get_new_target", (void*)&js_get_new_target, kValTy, 2, {IT_W, IT_W}},
-        {"js_call_val", (void*)&js_call_val, kValTy, 6, {IT_W, kValTy, kValTy, IT_W, IT_W, IT_W}},
-        {"js_call_val_scope", (void*)&js_call_val_scope, kValTy, 6, {IT_W, kValTy, kValTy, IT_W, IT_W, IT_W}},
-        {"js_construct", (void*)&js_construct, kValTy, 5, {IT_W, kValTy, IT_W, IT_W, IT_W}},
+        {"js_call_val", fromClean<&js_call_val>(), kValTy, 6, {IT_W, kValTy, kValTy, IT_W, IT_W, IT_W}},
+        {"js_call_val_scope", fromClean<&js_call_val_scope>(), kValTy, 6, {IT_W, kValTy, kValTy, IT_W, IT_W, IT_W}},
+        {"js_construct", fromClean<&js_construct>(), kValTy, 5, {IT_W, kValTy, IT_W, IT_W, IT_W}},
         {"js_call_super", (void*)&js_call_super, kValTy, 6, {IT_W, IT_W, kValTy, IT_W, IT_W, kValTy}},
         {"js_call_super_spread", (void*)&js_call_super_spread, kValTy, 5, {IT_W, IT_W, kValTy, kValTy, kValTy}},
         {"js_spread", (void*)&js_spread, kValTy, 4, {IT_W, kValTy, kValTy, kValTy}},
         {"js_call_spread", (void*)&js_call_spread, kValTy, 6, {IT_W, IT_W, kValTy, kValTy, kValTy, IT_W}},
         {"js_call_spread_scope", (void*)&js_call_spread_scope, kValTy, 6, {IT_W, IT_W, kValTy, kValTy, kValTy, IT_W}},
-        {"js_collect_rest", (void*)&js_collect_rest, kValTy, 4, {IT_W, IT_W, IT_W, IT_W}},
-        {"js_arr_push", (void*)&js_arr_push, kValTy, 3, {IT_W, kValTy, kValTy}},
+        {"js_collect_rest", fromClean<&js_collect_rest>(), kValTy, 4, {IT_W, IT_W, IT_W, IT_W}},
+        {"js_arr_push", fromClean<&js_arr_push>(), kValTy, 3, {IT_W, kValTy, kValTy}},
         {"js_pack_i32_arr", (void*)&js_pack_i32_arr, IT_VOID, 2, {IT_W, IT_W}},
         {"js_stamp_arr_obj_mono", (void*)&js_stamp_arr_obj_mono, IT_W, 3, {IT_W, IT_W, IT_W}},
-        {"js_str_slice", (void*)&js_str_slice, kValTy, 5, {IT_W, kValTy, kValTy, kValTy, IT_W}},
+        {"js_str_slice", fromClean<&js_str_slice>(), kValTy, 5, {IT_W, kValTy, kValTy, kValTy, IT_W}},
         {"js_str_slice_ascii", (void*)&hostStrSliceAscii, kValTy, 4, {IT_W, IT_W, IT_W, kValTy}},
-        {"js_str_append_owned", (void*)&js_str_append_owned, kValTy, 3, {IT_W, kValTy, kValTy}},
+        {"js_str_append_owned", fromClean<&js_str_append_owned>(), kValTy, 3, {IT_W, kValTy, kValTy}},
         {"js_str_charcodeat", (void*)&js_str_charcodeat, kValTy, 3, {IT_W, kValTy, kValTy}},
         {"js_str_charat", (void*)&js_str_charat, kValTy, 3, {IT_W, kValTy, kValTy}},
         {"js_str_indexof", (void*)&js_str_indexof, kValTy, 4, {IT_W, kValTy, kValTy, kValTy}},
@@ -54216,7 +54241,7 @@ struct JitLower {
         {"js_str_replace", (void*)&js_str_replace, kValTy, 4, {IT_W, kValTy, kValTy, kValTy}},
         {"js_str_le32_slow", (void*)&js_str_le32_slow, kValTy, 4, {IT_W, kValTy, kValTy, IT_W}},
         {"js_u8_le32_slow", (void*)&js_u8_le32_slow, kValTy, 4, {IT_W, kValTy, kValTy, IT_W}},
-        {"js_get_keys", (void*)&js_get_keys, kValTy, 2, {IT_W, kValTy}},
+        {"js_get_keys", fromClean<&js_get_keys>(), kValTy, 2, {IT_W, kValTy}},
         {"js_iter_start", (void*)&js_iter_start, kValTy, 3, {IT_W, kValTy, IT_W}},
         {"js_iter_len", (void*)&js_iter_len, kValTy, 2, {IT_W, kValTy}},
         {"js_get_iter", (void*)&js_get_iter, kValTy, 3, {IT_W, kValTy, IT_W}},
@@ -54224,7 +54249,7 @@ struct JitLower {
         {"js_iter_track", (void*)&js_iter_track, kValTy, 3, {IT_W, kValTy, IT_W}},
         {"js_with_obj", (void*)&js_with_obj, kValTy, 2, {IT_W, kValTy}},
         {"js_with_has", (void*)&js_with_has, kValTy, 4, {IT_W, kValTy, IT_W, IT_W}},
-        {"js_slice_rest", (void*)&js_slice_rest, kValTy, 3, {IT_W, kValTy, IT_W}},
+        {"js_slice_rest", fromClean<&js_slice_rest>(), kValTy, 3, {IT_W, kValTy, IT_W}},
         {"js_obj_rest", (void*)&js_obj_rest, kValTy, 4, {IT_W, kValTy, IT_W, IT_W}},
         {"js_copy_props", (void*)&js_copy_props, kValTy, 3, {IT_W, kValTy, kValTy}},
         {"js_def_accessor", (void*)&js_def_accessor, kValTy, 5, {IT_W, kValTy, IT_W, kValTy, IT_W}},
@@ -54232,8 +54257,8 @@ struct JitLower {
         {"js_dyn_import", (void*)&js_dyn_import, kValTy, 3, {IT_W, kValTy, IT_W}},
         {"js_has_priv", (void*)&js_has_priv, kValTy, 3, {IT_W, kValTy, IT_W}},
         {"js_new_regex", (void*)&js_new_regex, kValTy, 3, {IT_W, IT_W, IT_W}},
-        {"js_tostr", (void*)&js_tostr, kValTy, 2, {IT_W, kValTy}},
-        {"js_concat", (void*)&js_concat, kValTy, 3, {IT_W, IT_W, IT_W}},
+        {"js_tostr", fromClean<&js_tostr>(), kValTy, 2, {IT_W, kValTy}},
+        {"js_concat", fromClean<&js_concat>(), kValTy, 3, {IT_W, IT_W, IT_W}},
         {"js_throw", (void*)&js_throw, kValTy, 2, {IT_W, kValTy}},
         {"js_throw_tdz", (void*)&js_throw_tdz, kValTy, 2, {IT_W, IT_W}},
         {"js_throw_const", (void*)&js_throw_const, kValTy, 2, {IT_W, IT_W}},
@@ -95631,6 +95656,76 @@ delete refs.junk;
   for (volatile char& c : old)
     c = 0;
 }
+// A collection leaves nothing of what it marked on the stack, where the frames of later calls are
+#if !defined(__SANITIZE_ADDRESS__)
+[[gnu::noinline]] static u32 findBelow(const JSArray* list) {
+  volatile uintptr_t w[400];  // not written: it has what was there
+#if (defined(__GNUC__) || defined(__clang__)) && !defined(__rivr__)
+  __asm__ volatile("" : "=m"(w));
+#endif
+  u32 found = 0;
+  for (const volatile uintptr_t& at : w)
+    for (u32 i = 0; i < list->len; i++)
+      found += (at & (uintptr_t)PTR_MASK) == (uintptr_t)(list->data[i] & PTR_MASK);
+  return found;
+}
+#endif
+[[gnu::noinline, gnu::cold]] static bool runOldStackRegressions() {
+  bool ok = true;
+#if !defined(__SANITIZE_ADDRESS__) && UINTPTR_MAX > 0xFFFFFFFFu
+  for (int mode = 0; mode < 2; mode++) {
+    JSRuntime rt(false);
+    rt.jitEnabled = mode != 0;
+    rt.globals[rt.internGlobal("collect")] = fromPtr(TAG_FUNC, rt.newClosure(nullptr, [](JSRuntime* r, JSVal, const JSVal*, u32) -> JSVal {
+      r->collectGC(true);
+      return JS_UNDEF;
+    }));
+    rt.globals[rt.internGlobal("find")] = fromPtr(TAG_FUNC, rt.newClosure(nullptr, [](JSRuntime*, JSVal, const JSVal* a, u32) -> JSVal {
+      return fromNum(findBelow(asPtr<JSArray>(a[0])));
+    }));
+    ok &= evalRegression(rt, "var bad = []; const list = []; for (let i = 0; i < 300; i++) list.push({ i, next: list[i - 1] }); let n = 0; for (let i = 0; i < 20; i++) { collect(); n += find(list); } if (n) bad.push(n + ' old addresses on the stack');", false);
+    if (const std::string bad = rt.toString(*rt.globalSlotAddr(rt.internGlobal("bad"))); !bad.empty()) {
+      fprintf(stderr, "FAIL after a collection (jit=%d): %s\n", mode, bad.c_str());
+      ok = false;
+    }
+  }
+#endif
+  return ok;
+}
+// A helper that collects finds nothing in the places of its frame that it did not write
+static JSArray* leftList;
+[[gnu::noinline]] static void leaveOldWords(JSRuntime* rt) {
+  leftList = rt->newArray(5003);
+  volatile JSVal words[300];
+  for (volatile JSVal& w : words)
+    w = fromPtr(TAG_ARR, leftList);
+}
+[[gnu::noinline]] static JSVal collectInHoles(JSRuntime* rt) {
+  volatile JSVal holes[100];
+#if (defined(__GNUC__) || defined(__clang__)) && !defined(__rivr__)
+  __asm__ volatile("" : "=m"(holes));
+#endif
+  rt->collectGC(true);
+  return holes[0] == 1 ? JS_TRUE : JS_FALSE;
+}
+[[gnu::noinline]] static void callOverOldWords(JSRuntime* rt) {
+  const JSRuntime::InCompiled in(rt);  // the search ends here, before the runtime in the frame of the caller
+  leaveOldWords(rt);
+  rt->allocSinceGC = rt->gcThreshold;
+  ((JSVal (*)(JSRuntime*))JitLower::fromClean<&collectInHoles>())(rt);
+}
+[[gnu::noinline, gnu::cold]] static bool runOldWordRegressions() {
+#if !defined(__SANITIZE_ADDRESS__) && UINTPTR_MAX > 0xFFFFFFFFu
+  JSRuntime rt(false);
+  callOverOldWords(&rt);
+  rt.finishAllLazySweeps();
+  if ((leftList->flags & GC_LIVE) && leftList->len == 5003) {
+    fprintf(stderr, "FAIL an old word of the stack keeps a list\n");
+    return false;
+  }
+#endif
+  return true;
+}
 static bool runWarmCacheRegressions(bool verifyIr) {
   bool ok = true;
   // A frame of the host that has old return addresses at each collection: no code runs there
@@ -103289,6 +103384,8 @@ static bool runHostFrameRegressions(bool verifyIr) {
     ok &= runModuleRegressions(verifyIr);
     ok &= runColdCacheRegressions(verifyIr);
     ok &= runWarmCacheRegressions(verifyIr);
+    ok &= runOldStackRegressions();
+    ok &= runOldWordRegressions();
     ok &= runErrorPlaceRegressions(verifyIr);
     ok &= runHostFrameRegressions(verifyIr);
     ok &= runHostKindRegressions(verifyIr);
