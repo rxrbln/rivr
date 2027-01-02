@@ -3447,11 +3447,8 @@ struct WasmCompiler {
         addArg(call, ctx);
         for (Inst* a : args)
           addArg(call, a);
+        call->vol = true;  // no jump instead of the call: an endless recursion has to reach the end of the stack
         pushCallResults(ctx, call, cft);
-        // Prevent rivr sibling tail-call optimization on non-tail Wasm `call` (0x10)
-        // when immediately followed by `end`/`return` so runaway recursion traps on stack exhaustion.
-        if (r.pos < r.n && (r.p[r.pos] == 0x0B || r.p[r.pos] == 0x0F))
-          storeField(f, cur, slotAddr(f, cur, guardSlot), 0, cnst(f, cur, 0), kPtrSz, true);
         break;
       }
       case 0x11: {  // call_indirect typeIdx tblIdx
@@ -3505,6 +3502,7 @@ struct WasmCompiler {
               addArg(call, ctx);
               for (Inst* a : args)
                 addArg(call, a);
+              call->vol = true;
               if (!cft.results.empty()) {
                 Inst* retBuf = (cft.results.size() > 1 || firstIsV128)
                                    ? loadField(f, cb, ctx, offsetof(WasmCtx, retBuf), kPtrSz)
@@ -3548,6 +3546,7 @@ struct WasmCompiler {
         call->imm = sigOf(typeIdx);
         for (Inst* a : args)
           addArg(call, a);
+        call->vol = true;
         pushCallResults(calleeCtx, call, cft);
         break;
       }
@@ -3680,9 +3679,8 @@ struct WasmCompiler {
         call->imm = sigOf(typeIdx);
         for (Inst* a : args)
           addArg(call, a);
+        call->vol = true;
         pushCallResults(calleeCtx, call, cft);
-        if (r.pos < r.n && (r.p[r.pos] == 0x0B || r.p[r.pos] == 0x0F))
-          storeField(f, cur, slotAddr(f, cur, guardSlot), 0, cnst(f, cur, 0), kPtrSz, true);
         break;
       }
       case 0x15: {  // return_call_ref typeIdx
