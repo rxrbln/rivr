@@ -681,7 +681,7 @@ struct RecordPool {
   T* alloc() {
     static_assert(std::is_same_v<T, JSPromise> || std::is_same_v<T, JSGenObj>);
     void* p = pool.allocFreeList(bucketOf<T>(), sizeof(T), 65536u / sizeof(T));
-    return p ? new (p) T() : nullptr;
+    return p ? new (p) T : nullptr;
   }
   template <class T>
   void free(T* p) {
@@ -2382,6 +2382,32 @@ struct JSPromise {
 enum ResumeKind : u8 { RESUME_NEXT = 0,
                        RESUME_THROW = 1,
                        RESUME_RETURN = 2 };
+// Values, the first N without memory of their own
+template <u32 N>
+struct ValVec : SmallVec<JSVal, N> {
+  using Base = SmallVec<JSVal, N>;
+  size_t size() const { return this->n; }
+  bool empty() const { return !this->n; }
+  JSVal* data() { return this->p; }
+  void push_back(JSVal v) { this->push(v); }
+  void pop_back() { this->n--; }
+  void resize(size_t m, JSVal v = JS_UNDEF) {
+    const u32 had = this->n;
+    this->reserve((u32)m);
+    this->n = (u32)m;
+    if (m > had)
+      std::fill(this->p + had, this->p + m, v);
+  }
+  void assign(size_t m, JSVal v) {
+    this->n = 0;
+    resize(m, v);
+  }
+  void assign(const JSVal* from, const JSVal* to) {
+    this->reserve((u32)(to - from));
+    std::copy(from, to, this->p);
+    this->n = (u32)(to - from);
+  }
+};
 struct JSGenObj {
   enum State : u8 { GEN_SUSPENDED_START = 0,
                     GEN_EXECUTING = 1,
@@ -2410,24 +2436,27 @@ struct JSGenObj {
   bool returnAwaited = false;  // the value of return() has been waited for
   JSGenObj* prevActive = nullptr;
   ErrFrame* savedErr = nullptr;
-  std::vector<JSVal> locals, stack, restArgs;
+  ValVec<12> locals;
+  ValVec<4> stack;
+  std::vector<JSVal> restArgs;
   std::vector<TryEntry> tryStack;
   std::vector<OpenIter> openIters;  // while it does not run
   struct ReqQueue {
-    std::vector<AsyncGenReq> v;
-    size_t head = 0;
-    bool empty() const { return head == v.size(); }
-    void push_back(const AsyncGenReq& r) { v.push_back(r); }
+    SmallVec<AsyncGenReq, 1> v;
+    u32 head = 0;
+    bool empty() const { return head == v.n; }
+    void push_back(const AsyncGenReq& r) { v.push(r); }
     AsyncGenReq take() {
       const AsyncGenReq r = v[head++];
-      if (head == v.size() || (head >= 32 && head * 2 >= v.size())) {
-        v.erase(v.begin(), v.begin() + (ptrdiff_t)head);
+      if (head == v.n || (head >= 32 && head * 2 >= v.n)) {
+        std::copy(v.p + head, v.p + v.n, v.p);
+        v.n -= head;
         head = 0;
       }
       return r;
     }
-    auto begin() const { return v.begin() + (ptrdiff_t)head; }
-    auto end() const { return v.end(); }
+    auto begin() const { return v.begin() + head; }
+    auto end() const { return v.begin() + v.n; }
   } reqQueue;
   // While compiled code runs: its try, and when it stops the number of operands, which are behind the locals
   u32 jitRegion = 0, jitDepth = 0;
@@ -2435,7 +2464,8 @@ struct JSGenObj {
   size_t tries() const { return inJit ? cl->proto->tryDepth(jitRegion) : tryStack.size(); }
   void leaveJit() {
     inJit = false;
-    tryStack.clear();
+    if (!tryStack.empty())
+      tryStack.clear();
     const auto& regions = cl->proto->tryRegions;
     for (u32 k = jitRegion; k; k = regions[k - 1].outer)
       tryStack.insert(tryStack.begin(), TryEntry{regions[k - 1].catchPc, 0, cl->proto->code[regions[k - 1].pushPc].aux != 0});
@@ -2549,7 +2579,12 @@ struct Microtask {
   JSVal fn = JS_UNDEF, arg = JS_UNDEF, onFulfilled = JS_UNDEF, onRejected = JS_UNDEF;
   JSVal alsSnap = JS_UNDEF;
   JSObject* child = nullptr;
-  std::vector<JSVal> args;
+  std::unique_ptr<std::vector<JSVal>> args;  // of JOB_CALL_ARGS, if there are some
+  void addArg(JSVal v) {
+    if (!args)
+      args = std::make_unique<std::vector<JSVal>>();
+    args->push_back(v);
+  }
 };
 struct MicrotaskRing {
   std::vector<Microtask> buf;
@@ -2571,10 +2606,6 @@ struct MicrotaskRing {
       grow();
     buf[(head + len) & (buf.size() - 1)] = std::move(mt);
     len++;
-  }
-  inline void push_back(const Microtask& mt) {
-    Microtask copy = mt;
-    push_back(std::move(copy));
   }
   inline Microtask pop_front() {
     size_t idx = head;
@@ -7056,8 +7087,9 @@ struct JSRuntime : JSIntrinsics {
         markVal(mt.onRejected);
         markVal(mt.alsSnap);
         markObj(mt.child);
-        for (JSVal a : mt.args)
-          markVal(a);
+        if (mt.args)
+          for (JSVal a : *mt.args)
+            markVal(a);
       });
     };
     markMtQueue(nextTicks);
@@ -7811,7 +7843,7 @@ struct JSRuntime : JSIntrinsics {
           Microtask mt;
           mt.kind = JOB_CALL_ARGS;
           mt.fn = fr->cleanupCb;
-          mt.args.push_back(e.held);
+          mt.addArg(e.held);
           microtasks.push_back(std::move(mt));
           fr->drop(e);
         }
@@ -14805,7 +14837,7 @@ struct JSRuntime : JSIntrinsics {
   void settleReactions(JSPromise* pr);
   void addReaction(JSObject* pObj, const JSPromise::Reaction& rc);
   JSVal promiseThen(JSObject* pObj, JSVal onFulfilled, JSVal onRejected);
-  void enqueueMicrotask(const Microtask& mt);
+  void enqueueMicrotask(Microtask& mt);  // takes what is in it
   void drainMicrotasks();
   void runEventLoop();
   JSVal makeIterResult(JSVal val, bool done);
@@ -28398,11 +28430,10 @@ JSObject* JSRuntime::newPromise() {
   return o;
 }
 
-void JSRuntime::enqueueMicrotask(const Microtask& mt) {
-  Microtask copy = mt;
-  if (copy.alsSnap == JS_UNDEF && alsContext != JS_UNDEF)
-    copy.alsSnap = alsContext;
-  microtasks.push_back(std::move(copy));
+void JSRuntime::enqueueMicrotask(Microtask& mt) {
+  if (mt.alsSnap == JS_UNDEF && alsContext != JS_UNDEF)
+    mt.alsSnap = alsContext;
+  microtasks.push_back(std::move(mt));
 }
 
 void JSRuntime::resolvePromise(JSObject* pObj, JSVal val) {
@@ -28555,9 +28586,9 @@ void JSRuntime::drainMicrotasks() {
     std::vector<JSVal> extraRoots;
     JSVal* rPtr = inlineRoots;
     size_t rCnt = countof(inlineRoots);
-    if (!mt.args.empty()) {
+    if (mt.args) {
       extraRoots.assign(inlineRoots, inlineRoots + countof(inlineRoots));
-      extraRoots.insert(extraRoots.end(), mt.args.begin(), mt.args.end());
+      extraRoots.insert(extraRoots.end(), mt.args->begin(), mt.args->end());
       rPtr = extraRoots.data();
       rCnt = extraRoots.size();
     }
@@ -28589,7 +28620,7 @@ void JSRuntime::drainMicrotasks() {
       ErrFrame ef;
       pushErrFrame(ef);
       if (setjmp(ef.env) == 0) {
-        call(mt.fn, JS_UNDEF, mt.args.empty() ? nullptr : mt.args.data(), (u32)mt.args.size());
+        call(mt.fn, JS_UNDEF, mt.args ? mt.args->data() : nullptr, mt.args ? (u32)mt.args->size() : 0u);
         errTop = ef.prev;
       } else {
         errTop = ef.prev;
@@ -31149,7 +31180,7 @@ static JSVal natProcNextTick(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   mt.fn = cb;
   mt.alsSnap = rt->alsContext;
   for (u32 i = 1; i < n; i++)
-    mt.args.push_back(a[i]);
+    mt.addArg(a[i]);
   rt->nextTicks.push_back(std::move(mt));
   return JS_UNDEF;
 }
@@ -52228,6 +52259,7 @@ JSVal JSRuntime::runFunc(JSClosure* cl, JSVal thisVal, const JSVal* args, u32 ar
     gp->isAsyncGen = isAG;
     if (proto->isAsync && proto->callScope == kAnyScope)
       gp->scope = curScope;
+    gp->locals.reserve((u32)(proto->nlocals + proto->jitGenStack));
     gp->locals.assign(proto->nlocals, JS_UNDEF);
     for (u32 i = 0; i < proto->nparams && i < argc; i++)
       gp->locals[i] = args[i];
