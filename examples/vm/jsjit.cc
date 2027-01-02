@@ -4943,6 +4943,7 @@ struct JSRuntime : JSIntrinsics {
   u32 execTickCounter = 0;
   bool execTimedOut = false;
   bool hasNoDeadlineJit = false;
+  bool hostLimitsTime = false;  // the host sets limits for some of its calls: all compiled code minds them
 
   // With a time limit, also one far away, the host can look after its own work in a long task: it is called at a check
   // of the time from hostPollAtMs on, which it sets again. It runs no script and makes no value, since compiled code has
@@ -83530,8 +83531,8 @@ bool JSRuntime::canJitTryProto(JSProto* p) {
       }
     }
   }
-  const bool emitDeadline = (execDeadlineMs > 0.0);
-  const bool tightDeadline = emitDeadline && (execDeadlineMs - vmNowMs() < 500.0);
+  const bool emitDeadline = execDeadlineMs > 0.0 || hostLimitsTime;
+  const bool tightDeadline = execDeadlineMs > 0.0 && (execDeadlineMs - vmNowMs() < 500.0);
   if (!emitDeadline)
     hasNoDeadlineJit = true;
 
@@ -91441,6 +91442,30 @@ struct HostEdges {
     const double left = asNum(rt.evalSource("list.length", true));
     if (left != 2.0) {
       fprintf(stderr, "FAIL work after the time limit: %g of 2 left\n", left);
+      ok = false;
+    }
+  }
+  {
+    // Code made without a limit stays when one comes, and minds it
+    JSRuntime rt(false);
+    rt.verifyIr = verifyIr;
+    rt.hostLimitsTime = true;
+    rt.evalSource("function turn(n) { let s = 0; for (let i = 0; i !== n; i++) s += i & 3; return s; } for (let i = 0; i < 3000; i++) turn(50);", false);
+    const JSProto* turn = asPtr<JSClosure>(*rt.globalSlotAddr(rt.internGlobal("turn")))->proto;
+    const void* const code = reinterpret_cast<const void*>(turn->jitEntry);
+    rt.execDeadlineMs = vmNowMs() + 60.0;
+    ErrFrame ef;
+    rt.pushErrFrame(ef);
+    volatile bool caught = false;
+    if (setjmp(ef.env) == 0)
+      rt.evalSource("turn(-1)", false);
+    else
+      caught = true;
+    rt.errTop = ef.prev;
+    rt.execDeadlineMs = 0.0;
+    rt.execTimedOut = false;
+    if (!code || !caught || reinterpret_cast<const void*>(turn->jitEntry) != code) {
+      fprintf(stderr, "FAIL code and a time limit that comes later: compiled=%d ended=%d kept=%d\n", code != nullptr, (int)caught, (int)(reinterpret_cast<const void*>(turn->jitEntry) == code));
       ok = false;
     }
   }
