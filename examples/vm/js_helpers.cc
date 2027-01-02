@@ -1487,12 +1487,23 @@ JSVal js_closure(JSRuntime* rt, JSClosure* curCl, JSProto* sub, JSVal* locals) {
   GcFrame gf{rt->gcTop, roots, 2};
   rt->gcTop = &gf;
   rt->maybeGC();
-  JSClosure* cl = rt->newClosure(sub, nullptr, (u32)sub->upvalDescs.size());
+  const u32 nup = (u32)sub->upvalDescs.size();
+  const bool large = nup > CL_INLINE_UPVALS;
+  JSClosure* cl = rt->newClosure(sub, nullptr, large ? 0 : nup);
   roots[1] = fromPtr(TAG_FUNC, cl);
+  // The sibling is there as long as nothing was collected
+  JSClosure* const sibling = large && sub->lastMaker == curCl && sub->lastMadeAt == rt->gcRuns ? sub->lastClosure : nullptr;
+  if (large) {
+    cl->upvals = sibling ? SharedUpvals::share(sibling->upvals) : SharedUpvals::make(nup);
+    cl->nupvals = nup;
+    ClosureSlabPool::markDirty(cl);
+  }
+  bool allOuter = large && !sibling && !(curCl->flags & (CL_STACK | CL_STACK_HO));
   StackMover mover{rt, {}};
-  for (size_t i = 0; i < sub->upvalDescs.size(); i++) {
+  for (size_t i = 0; i < (sibling ? 0 : nup); i++) {
     const UpvalDesc& d = sub->upvalDescs[i];
     if (d.inLocal) {
+      allOuter = false;
       if (!isTag(locals[d.idx], TAG_UPVAL))
         locals[d.idx] = fromPtr(TAG_UPVAL, rt->newUpval(JS_TDZ));
       cl->upvals[i] = mover.captured(asPtr<Upval>(locals[d.idx]));
@@ -1502,14 +1513,21 @@ JSVal js_closure(JSRuntime* rt, JSClosure* curCl, JSProto* sub, JSVal* locals) {
         JSRuntime::wbClosure(curCl);
       }
       cl->upvals[i] = mover.captured(curCl->upvals[d.idx]);
+      allOuter &= cl->upvals[i] == curCl->upvals[d.idx];
     }
+  }
+  if (allOuter) {
+    sub->lastClosure = cl;
+    sub->lastMaker = curCl;
+    sub->lastMadeAt = rt->gcRuns;
   }
   if (sub->isArrow) {
     cl->superCtor = curCl->superCtor;
     cl->superProto = curCl->superProto;
     cl->homeObj = curCl->homeObj;
   }
-  rt->noteClosureUpvals(sub, cl);
+  if (!sibling)
+    rt->noteClosureUpvals(sub, cl);
   rt->gcTop = gf.prev;
   return roots[1];
 }

@@ -751,6 +751,27 @@ struct JSClosure {
   Upval* inlineUpvals[CL_INLINE_UPVALS];
 };
 static_assert(std::is_standard_layout_v<JSClosure>, "JSClosure must be standard layout");
+// An array of captured cells outside of its closure. Closures of one function that the same closure made have one together
+struct alignas(16) SharedUpvals {
+  size_t refs;
+  Upval** cells() { return reinterpret_cast<Upval**>(this + 1); }
+  static SharedUpvals* of(Upval** cells) { return reinterpret_cast<SharedUpvals*>(cells) - 1; }
+  static Upval** make(u32 n) {
+    auto* const s = static_cast<SharedUpvals*>(std::calloc(1, sizeof(SharedUpvals) + n * sizeof(Upval*)));
+    if (!s)
+      std::abort();
+    s->refs = 1;
+    return s->cells();
+  }
+  static Upval** share(Upval** cells) {
+    of(cells)->refs++;
+    return cells;
+  }
+  static void release(const JSClosure& cl) {
+    if (cl.upvals && cl.upvals != cl.inlineUpvals && !--of(cl.upvals)->refs)
+      std::free(of(cl.upvals));
+  }
+};
 using ClosureSlabPool = VmAlignedSlabPool<JSClosure, 131072u, false, true, true>;
 
 inline std::string_view strView(const JSString* s) {
@@ -1517,6 +1538,10 @@ struct JSProto {
   u32 icGen = 0;
   u32 jitProtoEpoch = 0;
   u32 lastDeoptPc = UINT32_MAX;
+  // Of a function with many captures that are all captures of the function around it: its last closure, which closure
+  // made it, and JSRuntime::gcRuns then
+  JSClosure *lastClosure = nullptr, *lastMaker = nullptr;
+  size_t lastMadeAt = 0;
   u32 correctedNo = 0;  // JSRuntime::jitNo when code was left last: older code does not know why
   u8 asyncQueued = 0;
 };
