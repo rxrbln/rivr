@@ -85843,7 +85843,7 @@ bool JSRuntime::canJitTryProto(JSProto* p) {
 
 #ifdef RIVR_JS_WASM
 // Direct Wasm->JS JIT Bridge: compiles pure-numeric JS callbacks straight into native Wasm-ABI
-// machine code (zero C++ trampoline, zero boxing, zero exnDepth), and compiles 4
+// machine code (zero C++ trampoline, zero boxing), and compiles 4
 // universal direct Wasm-ABI thunks for general jitFastFixed JS callbacks.
 static void* jsCompileWasmPureHost(JSRuntime* rt, JSProto* p, uint8_t fastKind) {
   if (!rt || !rt->wasmState || !p || fastKind < 1 || fastKind > 4)
@@ -86208,7 +86208,6 @@ static void wasmMakeCall(JSRuntime* rt, JSWasmFunc* wf) {
   J::stOffPtr(f, b, frame, offsetof(TrapFrame, stack), frame);
   J::stOffPtr(f, b, frame, offsetof(TrapFrame, leave), J::kW(f, b, (i64)(uintptr_t)&wasmLeaveByTrap));
   J::stOffPtr(f, b, frame, offsetof(TrapFrame, host), rtA);
-  J::stOff(f, b, frame, offsetof(TrapFrame, exnDepth), J::ldOff(f, b, ctx, offsetof(WasmCtx, exnDepth), IT_W, 4), 4);
   J::stOff(f, b, ctx, offsetof(WasmCtx, trap), J::kW(f, b, 0), 4);
   Inst* const count = J::ldOff(f, b, calls, offsetof(CallState, activation), IT_W, 8);
   J::stOff(f, b, calls, offsetof(CallState, activation), J::binW(f, b, Op::Add, count, J::binC(f, b, Op::Eq, trap, 0)), 8);
@@ -86341,9 +86340,10 @@ static void* jsGetWasmDirectThunk(JSRuntime* rt, uint8_t fastKind) {
     a1->imm = 3;
   }
 
-  // 1. Guard ctx->exnDepth == 0
-  Inst* exnD = JitLower::ldOff(f, bEntry, ctx, (i64)offsetof(rivr_wasm::WasmCtx, exnDepth), IT_W, 4, false, TC_ANY);
-  JitLower::condBr(f, bEntry, JitLower::binW(f, bEntry, Op::Eq, exnD, JitLower::kW(f, bEntry, 0)), bChkFixed, bSlow,
+  // 1. No try block of WebAssembly is around the call
+  Inst* handler = JitLower::ldOff(f, bEntry, JitLower::kW(f, bEntry, (i64)(uintptr_t)&rivr_wasm::callState()),
+                                  (i64)offsetof(rivr_wasm::CallState, exn), IT_W, kPtrSz, false, TC_ANY);
+  JitLower::condBr(f, bEntry, JitLower::binW(f, bEntry, Op::Eq, handler, JitLower::kW(f, bEntry, 0)), bChkFixed, bSlow,
                    999);
 
   // 2. Guard *fh->jitFastFixedPtr != 0
@@ -86359,7 +86359,7 @@ static void* jsGetWasmDirectThunk(JSRuntime* rt, uint8_t fastKind) {
                                   JitLower::binW(f, bChkFixed, Op::Eq, scope, fnScope)),
                    bFast, bSlow, 999);
 
-  // Slow path: tail-call wasmFastHost* (handles exnDepth, warmup -> JS JIT, or deopted proto)
+  // Slow path: tail-call wasmFastHost* (handles try blocks, warmup -> JS JIT, or deopted proto)
   Inst* fbCall = f->emitEnd(bSlow, Op::Call, argTy);
   fbCall->imm = hFallback;
   addArg(fbCall, ctx);

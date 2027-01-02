@@ -248,8 +248,8 @@ static const VmHostDesc kHostDescs[H_COUNT] = {
     {"rivr_wasm_atomic_store", (void*)rivr_wasm_atomic_store, IT_VOID, 5, {IT_W, IT_W, kI64Ty, kI64Ty, IT_W}},
     {"rivr_wasm_atomic_rmw", (void*)rivr_wasm_atomic_rmw, kI64Ty, 5, {IT_W, IT_W, kI64Ty, kI64Ty, IT_W}},
     {"rivr_wasm_atomic_cmpxchg", (void*)rivr_wasm_atomic_cmpxchg, kI64Ty, 6, {IT_W, IT_W, kI64Ty, kI64Ty, kI64Ty, IT_W}},
-    {"rivr_wasm_exn_push", (void*)rivr_wasm_exn_push, IT_VOID, 2, {IT_W, IT_W}},
-    {"rivr_wasm_exn_pop", (void*)rivr_wasm_exn_pop, IT_VOID, 2, {IT_W, IT_W}},
+    {"rivr_wasm_exn_push", (void*)rivr_wasm_exn_push, IT_VOID, 1, {IT_W}},
+    {"rivr_wasm_exn_pop", (void*)rivr_wasm_exn_pop, IT_VOID, 1, {IT_W}},
     {"rivr_wasm_throw", (void*)rivr_wasm_throw, IT_VOID, 2, {IT_W, IT_W}},
     {"rivr_wasm_throw_ref", (void*)rivr_wasm_throw_ref, IT_VOID, 2, {IT_W, kI64Ty}},
     {"rivr_wasm_exn_match", (void*)rivr_wasm_exn_match, kI64Ty, 4, {IT_W, IT_W, IT_W, IT_W}},
@@ -2332,7 +2332,7 @@ struct WasmCompiler {
     auto emitPopExnFrames = [&](Block* b, size_t targetIdx) {
       for (size_t i = cstack.size(); i-- > targetIdx;)
         if (cstack[i].listed())
-          emitCall(f, b, hostFn(H_EXN_POP), IT_VOID, {ctx, slotAddr(f, b, cstack[i].exnSlot)});
+          emitCall(f, b, hostFn(H_EXN_POP), IT_VOID, {slotAddr(f, b, cstack[i].exnSlot)});
     };
 
     auto emitPopAllExnFrames = [&](Block* b) { emitPopExnFrames(b, 0); };
@@ -2342,7 +2342,7 @@ struct WasmCompiler {
       cf.exnSlot = f->slots.n;
       f->slots.push(Slot{(u32)sizeof(ExnFrame), 16});
       Inst* exnPtr = slotAddr(f, cur, cf.exnSlot);
-      emitCall(f, cur, hostFn(H_EXN_PUSH), IT_VOID, {ctx, exnPtr});
+      emitCall(f, cur, hostFn(H_EXN_PUSH), IT_VOID, {exnPtr});
       Inst* rc = emitCall(f, cur, hostFn(H_SETJMP), IT_W, {exnPtr});
       Inst* isNormal = emit(f, cur, Op::Eq, IT_W, zext32(f, cur, rc), cnst(f, cur, 0));
       Block* bodyB = newBlk(f);
@@ -2356,7 +2356,7 @@ struct WasmCompiler {
       for (size_t k = cf.resultTypes.size(); k-- > 0;)
         storeToSlot(f, cur, cf.resultSlots[k], pop().first, cf.resultTypes[k], hasTryTable);
       if (cf.listed())
-        emitCall(f, cur, hostFn(H_EXN_POP), IT_VOID, {ctx, slotAddr(f, cur, cf.exnSlot)});
+        emitCall(f, cur, hostFn(H_EXN_POP), IT_VOID, {slotAddr(f, cur, cf.exnSlot)});
       br(f, cur, cf.endBlk);
     };
 

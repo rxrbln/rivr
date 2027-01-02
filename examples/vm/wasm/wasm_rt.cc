@@ -78,7 +78,6 @@ inline void link(TrapFrame& frame, WasmCtx* ctx, TrapExit leave, void* host) {
   frame.prev = gCalls.trap;
   frame.exn = gCalls.exn;
   frame.activeCtx = ctx;
-  frame.exnDepth = ctx->exnDepth;
   frame.stack = reinterpret_cast<uintptr_t>(__builtin_frame_address(0));
   frame.leave = leave;
   frame.host = host;
@@ -97,7 +96,6 @@ inline void unlink(const TrapFrame& frame) {
     WASM_LONGJMP(static_cast<JumpFrame*>(frame)->env, code ? code : 1);
   WasmCtx* const ctx = frame->activeCtx;
   unlink(*frame);
-  ctx->exnDepth = frame->exnDepth;
   const int32_t trap = ctx->trap ? ctx->trap : code;
   ctx->trap = 0;
   frame->leave(frame->host, ctx->inst, trap);
@@ -1407,7 +1405,6 @@ void Instance::syncCtx() {
   _ctx.mems = _memViews.empty() ? nullptr : _memViews.data();
   _ctx.stackLimit = vmGetStackLimit();
   _ctx.fastHosts = _fastHosts.empty() ? nullptr : _fastHosts.data();
-  _ctx.exnDepth = 0;
 }
 
 // Code of other threads may run with a shared memory, which grows but never moves
@@ -1448,7 +1445,6 @@ void Instance::leaveViews() {
   int code = WASM_SETJMP(frame.env);
   if (code != 0) {
     unlink(frame);
-    _ctx.exnDepth = frame.exnDepth;
     int tcode = _ctx.trap ? _ctx.trap : code;
     _ctx.trap = 0;
     return tcode;
@@ -1704,7 +1700,6 @@ void Instance::throwRef(uint64_t exnRef) {
 uint64_t Instance::matchException(ExnFrame* frame, int32_t tagIdx, uint32_t withRef) {
   if (!frame || !frame->caughtExn)
     return 0;
-  _ctx.exnDepth = frame->depth;  // the blocks that the exception left did not count themselves out
   auto* ex = static_cast<WasmException*>(frame->caughtExn);
   if (tagIdx >= 0) {
     if ((size_t)tagIdx >= _tags.size() || !_tags[tagIdx] || !ex->tag || ex->tag.get() != _tags[tagIdx].get())
@@ -1903,15 +1898,13 @@ float rivr_wasm_f32_nearest(float x) {
 
 // Exception handling (Wasm 3.0 try_table / throw / throw_ref)
 
-void rivr_wasm_exn_push(WasmCtx* ctx, ExnFrame* frame) {
-  frame->depth = ctx->exnDepth++;
+void rivr_wasm_exn_push(ExnFrame* frame) {
   frame->prev = gCalls.exn;
   frame->caughtExn = nullptr;
   gCalls.exn = frame;
 }
 
-void rivr_wasm_exn_pop(WasmCtx* ctx, ExnFrame* frame) {
-  ctx->exnDepth = frame->depth;
+void rivr_wasm_exn_pop(ExnFrame* frame) {
   if (gCalls.exn == frame)
     gCalls.exn = frame->prev;
 }

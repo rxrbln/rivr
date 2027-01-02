@@ -1602,7 +1602,7 @@ static inline bool wasmCallsDirectly(const JSWasmFastHostCtx* fh, u32 numArgs) {
 static int32_t wasmFastHostI32_1(rivr_wasm::WasmCtx* ctx, void* ud, int32_t a0) {
   auto* fh = static_cast<JSWasmFastHostCtx*>(ud);
   JSVal v0 = wasmI32ToJsNum(a0);
-  if (__builtin_expect(ctx->exnDepth != 0, 0))
+  if (__builtin_expect(rivr_wasm::hasHandler(), 0))
     return wasmFastHostI32Exn(ctx, fh, &v0, 1);
   JSClosure* cl = fh->cl;
   const WasmRealm in(fh->rt, fh->realm);
@@ -1618,7 +1618,7 @@ static int32_t wasmFastHostI32_1(rivr_wasm::WasmCtx* ctx, void* ud, int32_t a0) 
 static int32_t wasmFastHostI32_2(rivr_wasm::WasmCtx* ctx, void* ud, int32_t a0, int32_t a1) {
   auto* fh = static_cast<JSWasmFastHostCtx*>(ud);
   JSVal v0 = wasmI32ToJsNum(a0), v1 = wasmI32ToJsNum(a1);
-  if (__builtin_expect(ctx->exnDepth != 0, 0)) {
+  if (__builtin_expect(rivr_wasm::hasHandler(), 0)) {
     JSVal ca[2] = {v0, v1};
     return wasmFastHostI32Exn(ctx, fh, ca, 2);
   }
@@ -1638,7 +1638,7 @@ static int32_t wasmFastHostI32_2(rivr_wasm::WasmCtx* ctx, void* ud, int32_t a0, 
 static double wasmFastHostF64_1(rivr_wasm::WasmCtx* ctx, void* ud, double a0) {
   auto* fh = static_cast<JSWasmFastHostCtx*>(ud);
   JSVal v0 = fromNum(a0);
-  if (__builtin_expect(ctx->exnDepth != 0, 0))
+  if (__builtin_expect(rivr_wasm::hasHandler(), 0))
     return wasmFastHostF64Exn(ctx, fh, &v0, 1);
   JSClosure* cl = fh->cl;
   const WasmRealm in(fh->rt, fh->realm);
@@ -1654,7 +1654,7 @@ static double wasmFastHostF64_1(rivr_wasm::WasmCtx* ctx, void* ud, double a0) {
 static double wasmFastHostF64_2(rivr_wasm::WasmCtx* ctx, void* ud, double a0, double a1) {
   auto* fh = static_cast<JSWasmFastHostCtx*>(ud);
   JSVal v0 = fromNum(a0), v1 = fromNum(a1);
-  if (__builtin_expect(ctx->exnDepth != 0, 0)) {
+  if (__builtin_expect(rivr_wasm::hasHandler(), 0)) {
     JSVal ca[2] = {v0, v1};
     return wasmFastHostF64Exn(ctx, fh, ca, 2);
   }

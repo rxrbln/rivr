@@ -2035,7 +2035,7 @@ static int runTests(bool verifyIR, bool helpersOnly) {
     check("legacy_eh_loop", inst.call("loop", {Val::makeI32(1000)}, res, &err) && res[0].u.i32 == 250250);
     check("legacy_eh_uncaught", !inst.call("uncaught", {Val::makeI32(3)}, res, &err) && inst.lastException() &&
                                     inst.lastException()->payload[0].u.i32 == 3);
-    check("legacy_eh_depth", inst.ctx()->exnDepth == 0);
+    check("legacy_eh_depth", !hasHandler());
   }
 
   // --- Test 12: Relaxed SIMD (0xFD 256..275) & Strict validate() ---

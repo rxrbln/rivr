@@ -800,7 +800,6 @@ struct alignas(16) ExnFrame {
   jmp_buf env;                // offset 0: _setjmp target
   ExnFrame* prev = nullptr;   // linked list of active try_table frames
   void* caughtExn = nullptr;  // WasmException* caught here
-  uint32_t depth = 0;         // WasmCtx::exnDepth outside of this block
 };
 static_assert(offsetof(ExnFrame, env) == 0);
 
@@ -859,11 +858,10 @@ struct alignas(16) WasmCtx {
   FastHost* fastHosts = nullptr;        // offset 88: direct typed host import callbacks
   void** codeFns = nullptr;             // offset 96: what the stubs call
   uint32_t numMems = 0;                 // offset 104
-  uint32_t exnDepth = 0;                // offset 108: try blocks around the code that runs
-  uint32_t lazyIdx = 0;                 // offset 112: the function whose stub runs
-  void** gcFree = nullptr;              // offset 120: GcHeap::freeCells()
-  GcHeap* heap = nullptr;               // offset 128
-  int32_t rounds = 0;                   // offset 136: of loops until rivr_wasm_poll() is called, when the module is polled
+  uint32_t lazyIdx = 0;                 // offset 108: the function whose stub runs
+  void** gcFree = nullptr;              // offset 112: GcHeap::freeCells()
+  GcHeap* heap = nullptr;               // offset 120
+  int32_t rounds = 0;                   // offset 128: of loops until rivr_wasm_poll() is called, when the module is polled
 };
 
 #if UINTPTR_MAX == 0xFFFFFFFFFFFFFFFFULL
@@ -882,11 +880,10 @@ static_assert(offsetof(WasmCtx, stackLimit) == 80);
 static_assert(offsetof(WasmCtx, fastHosts) == 88);
 static_assert(offsetof(WasmCtx, codeFns) == 96);
 static_assert(offsetof(WasmCtx, numMems) == 104);
-static_assert(offsetof(WasmCtx, exnDepth) == 108);
-static_assert(offsetof(WasmCtx, lazyIdx) == 112);
-static_assert(offsetof(WasmCtx, gcFree) == 120);
-static_assert(offsetof(WasmCtx, heap) == 128);
-static_assert(offsetof(WasmCtx, rounds) == 136);
+static_assert(offsetof(WasmCtx, lazyIdx) == 108);
+static_assert(offsetof(WasmCtx, gcFree) == 112);
+static_assert(offsetof(WasmCtx, heap) == 120);
+static_assert(offsetof(WasmCtx, rounds) == 128);
 #else
 static_assert(offsetof(WasmCtx, memBase) == 0);
 #endif
@@ -906,13 +903,12 @@ struct TrapFrame {
   uintptr_t stack;  // where that of the WebAssembly begins
   TrapExit leave;
   void* host;
-  uint32_t exnDepth;
 };
 
 // Of a thread. Compiled code of a host links its own frames here
 struct CallState {
   TrapFrame* trap = nullptr;
-  ExnFrame* exn = nullptr;
+  ExnFrame* exn = nullptr;  // the innermost try block around the code that runs, of any instance
   uint64_t activation = 0;  // counts the outermost calls
 };
 CallState& callState();
@@ -1133,8 +1129,8 @@ void rivr_wasm_array_init_elem(WasmCtx* ctx, uint64_t dst, uint32_t at, uint32_t
 double rivr_wasm_f64_nearest(double x);
 float rivr_wasm_f32_nearest(float x);
 // Exception handling helpers (Wasm 3.0 try_table / throw / throw_ref)
-void rivr_wasm_exn_push(WasmCtx* ctx, ExnFrame* frame);
-void rivr_wasm_exn_pop(WasmCtx* ctx, ExnFrame* frame);
+void rivr_wasm_exn_push(ExnFrame* frame);
+void rivr_wasm_exn_pop(ExnFrame* frame);
 void rivr_wasm_throw(WasmCtx* ctx, uint32_t tagIdx);
 void rivr_wasm_throw_ref(WasmCtx* ctx, uint64_t exnRef);
 // tagIdx >= 0: match specific tag; tagIdx < 0: catch_all. Returns 1 if matched (and unpacks payload to retBuf), else 0.
