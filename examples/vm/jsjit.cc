@@ -21954,9 +21954,8 @@ static JSVal natStrSplit(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
     }
   } else {
     for (size_t pos = 0;;) {
-      const void* f = s.size() - pos >= sep.size() ? vmReFastMemmem(s.data() + pos, s.size() - pos, sep.data(), sep.size()) : nullptr;
-      const size_t at = f ? (size_t)((const char*)f - s.data()) : s.size();
-      if (!push(pos, at) || !f)
+      const size_t at = vmFind(s, sep, pos);
+      if (!push(pos, std::min(at, s.size())) || at == s.npos)
         break;
       pos = at + sep.size();
     }
@@ -22039,8 +22038,7 @@ static JSVal rePlainReplace(JSRuntime* rt, JSVal* roots) {
   if (!isFn && !dollar && !sticky && run.eng.isPureLit && !run.eng.prefix.empty()) {
     const std::string& lit = run.eng.prefix;
     size_t from = 0;
-    while (const void* f = run.s.size() - from >= lit.size() ? vmReFastMemmem(run.s.data() + from, run.s.size() - from, lit.data(), lit.size()) : nullptr) {
-      const size_t at = (size_t)((const char*)f - run.s.data());
+    for (size_t at; (at = vmFind(run.s, lit, from)) != run.s.npos;) {
       if (isShort(lit.size())) {
         recordLegacyReMatch(run, at, at + lit.size());
         return finishShort(at, at + lit.size());
@@ -22294,10 +22292,7 @@ static JSVal natStrReplaceImpl(JSRuntime* rt, JSVal th, const JSVal* a, u32 n) {
     pat = halves = vmSplitSurrogates(pat);
   }
   auto findNext = [&](size_t pos) {
-    if (pos > s.size() || s.size() - pos < pat.size())
-      return s.npos;
-    const void* f = pat.empty() ? s.data() + pos : vmReFastMemmem(s.data() + pos, s.size() - pos, pat.data(), pat.size());
-    return f ? (size_t)((const char*)f - s.data()) : s.npos;
+    return vmFind(s, pat, pos);
   };
   auto after = [&](size_t at) {
     return !All ? s.npos : at + (!pat.empty() ? pat.size() : at == s.size() ? 1
@@ -38976,11 +38971,7 @@ static JSVal js_str_indexof(JSRuntime* rt, JSVal strVal, JSVal subVal, JSVal pos
       return fromNum(sb->len == 0 ? (double)sa->len : -1.0);
     if (sb->len == 0)
       return fromNum((double)pos);
-    if (sb->len == 1) {
-      const void* p = std::memchr(sa->data + pos, (unsigned char)sb->data[0], sa->len - (size_t)pos);
-      return fromNum(p ? (double)((const char*)p - sa->data) : -1.0);
-    }
-    size_t f = std::string_view(sa->data, sa->len).find(std::string_view(sb->data, sb->len), (size_t)pos);
+    const size_t f = vmFind({sa->data, sa->len}, {sb->data, sb->len}, (size_t)pos);
     return fromNum(f == std::string_view::npos ? -1.0 : (double)f);
   }
   JSVal args[2] = {subVal, posVal};
@@ -90235,6 +90226,50 @@ if (all !== want) bad = all.split("\n").filter((x, i) => x !== want.split("\n")[
 })();
 }
 )JS";
+// Searches in strings against one letter by letter. The results are those of node
+static const char* kFindTextScript = R"JS(
+var bad;
+{
+const out = [], log = (...a) => out.push(a.join(' ')), miss = [];
+let seed = 12345; const rnd = n => (seed = Math.imul(seed, 1103515245) + 12345 & 0x7fffffff) % n;
+const plain = (s, p, from, last) => { let at = -1; for (let i = 0; i + p.length <= s.length; i++) { let k = 0; while (k < p.length && s.charCodeAt(i + k) === p.charCodeAt(k)) k++; if (k === p.length && (last ? i <= from : i >= from)) { at = i; if (!last) break; } } return at; };
+const text = (n, l) => { let r = ""; for (let i = 0; i < n; i++) r += l[rnd(l.length)]; return r; };
+const check = (s, p) => {
+  const from = rnd(s.length + 2), f = plain(s, p, 0), g = plain(s, p, from), l = plain(s, p, from, true);
+  const got = [s.indexOf(p), s.indexOf(p, from), s.lastIndexOf(p, from), s.includes(p), s.split(p, 2)[0] === (f < 0 ? s : p ? s.slice(0, f) : s.slice(0, 1)), s.replace(p, "<>") === (f < 0 ? s : s.slice(0, f) + "<>" + s.slice(f + p.length)), s.replace(p, () => "") === (f < 0 ? s : s.slice(0, f) + s.slice(f + p.length)), s.split(p).join(p) === s, s.replaceAll(p, p) === s];
+  const want = [f, p ? g : Math.min(from, s.length), p ? l : Math.min(from, s.length), f >= 0, true, true, true, true, true];
+  if (got.join() !== want.join()) miss.push(JSON.stringify([s, p, from]) + " " + got + " not " + want);
+};
+for (const letters of ["a", "ab", "abc", "a\u00e9", "\u00e9\u00ea", "a\ud83d\ude00", "\ud83d\ude00\ude01"])
+  for (let m = 0; m <= 20; m++)
+    for (let k = 0; k < 40; k++) {
+      const n = rnd(k % 8 ? 40 : 700), s = text(n, letters), p = k & 1 && n >= m ? s.slice(rnd(n - m + 1)).slice(0, m) : text(m, letters);
+      check(s, p);
+    }
+// at both ends and at each distance from them, starts that overlap
+for (let m = 1; m <= 20; m++)
+  for (let n = m; n < m + 24; n++) {
+    const p = "x".repeat(m - 1) + "y", d = ".".repeat(n - m);
+    check(p + d, p); check(d + p, p); check("x".repeat(n) + "y", p); check(p.slice(0, -1) + d, p); check(d + p.slice(1), p);
+  }
+const long = "the quick brown fox jumps over the lazy dog. ".repeat(3000);
+for (const p of ["fox jumped", "dog. the#", "Quick", "zy dog. t", "\u00e9", "dog. "]) { const g = long + p, h = p + long; log(p, g.indexOf(p), g.indexOf(p, 400), h.lastIndexOf(p), g.lastIndexOf(p), long.includes(p), g.split(p).length); }
+// many places that begin like the text and differ late
+const A = "a".repeat(1 << 20), half = "a".repeat(120000), t0 = Date.now();
+log(A.indexOf(half + "b" + half), A.lastIndexOf(half + "b" + half), (A + "b" + half).indexOf(half + "b" + half), (half + "b" + A).lastIndexOf(half + "b" + half), Date.now() - t0 < 1500);
+log([miss.length, ...miss.slice(0, 5)].join("; "));
+bad = "";
+const all = out.join("\n"), want = `fox jumped 135000 135000 0 135000 false 2
+dog. the# 135000 135000 0 135000 false 2
+Quick 135000 135000 0 135000 false 2
+zy dog. t 37 442 134956 135000 true 3001
+é 135000 135000 0 135000 false 2
+dog.  40 400 135000 135000 true 3002
+-1 -1 928576 0 true
+0`;
+if (all !== want) bad = all.split("\n").filter((x, i) => x !== want.split("\n")[i]).slice(0, 5).join(" | ") || "less";
+}
+)JS";
 [[gnu::noinline, gnu::cold]] static bool runScriptRegressions(const char* what, std::initializer_list<const char*> srcs, bool verifyIr,
                                                               void (*setup)(JSRuntime&) = nullptr, int step = 1, bool ownGlobal = false) {
   bool ok = true;
@@ -101538,6 +101573,7 @@ static bool runHostFrameRegressions(bool verifyIr) {
     ok &= runScriptRegressions("promises of asynchronous generators", {kAsyncGenPromiseScript}, verifyIr, collectOften);
     ok &= runScriptRegressions("properties of arrays", {kArrPropsScript}, verifyIr);
     ok &= runScriptRegressions("parts of strings", {kStrPartScript}, verifyIr);
+    ok &= runScriptRegressions("searches in strings", {kFindTextScript}, verifyIr);
     ok &= runScriptRegressions("elements of arrays", {kElemScript}, verifyIr);
     ok &= runScriptRegressions("writes at the end of arrays", {kAppendScript}, verifyIr);
     ok &= runScriptRegressions("typeof in switch", {kTypeofSwitchScript}, verifyIr);

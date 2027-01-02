@@ -88,7 +88,7 @@ static bool utf16HasAt(std::string_view s, VmUtf16Pos at, std::string_view sub) 
 // Where `sub` begins and which of its two halves, searched from `from` on or backwards from there
 static bool utf16Find(std::string_view s, std::string_view sub, VmUtf16Pos from, bool back, VmUtf16Pos& at) {
   if (!vmStartsWithLow(sub) && !vmEndsWithHigh(sub)) {
-    const size_t f = back ? s.rfind(sub, from.byte) : s.find(sub, from.byte + from.low);
+    const size_t f = back ? vmFindLast(s, sub, from.byte) : vmFind(s, sub, from.byte + from.low);
     at = {f, false};
     return f != s.npos;
   }

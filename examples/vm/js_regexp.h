@@ -1216,10 +1216,9 @@ struct ReEngine : std::enable_shared_from_this<ReEngine> {
       count.to = i;
       if (!sticky && !anchoredBol) {
         if (!prefix.empty()) {
-          const void* f = vmReFastMemmem(s.data() + i, s.size() - i, prefix.data(), prefix.size());
-          if (!f)
+          i = vmFind(s, prefix, i);
+          if (i == s.npos)
             return false;
-          i = (size_t)((const char*)f - s.data());
         } else if (hasFirst) {
           while (i < s.size() && !VmReProg::testBit(first, (u8)s[i]))
             i++;

@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #pragma once
 
+#include "vm_find.h"
 #include "vm_jit.h"
 #include <array>
 #include <cstdint>
@@ -595,60 +596,10 @@ inline VmReJitPool& vmReJitPool() {
   return *pool;
 }
 
-inline u32 vmReByteRarity(u8 c) {
-  if (c >= 128)
-    return 4;
-  if ((c >= 'a' && c <= 'z') || c == ' ' || c == '"' || c == ',' || c == '.' || c == '=')
-    return 0;
-  if (c >= 'A' && c <= 'Z')
-    return 2;
-  if (c >= '0' && c <= '9')
-    return 2;
-  return 3;
-}
-
-inline size_t vmRePickNeedleByte(std::string_view lit) {
-  size_t best = 0;
-  u32 bestScore = 0;
-  for (size_t i = 0; i < lit.size(); i++) {
-    u32 sc = vmReByteRarity((u8)lit[i]);
-    if (sc > bestScore || (sc == bestScore && i == lit.size() - 1)) {
-      bestScore = sc;
-      best = i;
-    }
-  }
-  return best;
-}
-
 inline const void* vmReHostMemchr(const void* s, int c, size_t n) { return std::memchr(s, c, n); }
-inline const void* vmReFastMemmem(const void* h, size_t hl, const void* nd, size_t nl) {
-  if (nl == 0)
-    return h;
-  if (nl > hl)
-    return nullptr;
-  const char* p = (const char*)h;
-  const char* n = (const char*)nd;
-  if (nl == 1)
-    return std::memchr(p, (unsigned char)n[0], hl);
-  size_t bestOff = vmRePickNeedleByte(std::string_view(n, nl));
-  unsigned char cb = (unsigned char)n[bestOff];
-  unsigned char c0 = (unsigned char)n[0];
-  size_t tail = nl - 1 - bestOff;
-  const char* scan = p + bestOff;
-  const char* scanEnd = p + hl - tail;
-  while (scan < scanEnd) {
-    const char* f = (const char*)std::memchr(scan, cb, (size_t)(scanEnd - scan));
-    if (!f)
-      return nullptr;
-    const char* cand = f - bestOff;
-    if ((unsigned char)cand[0] == c0 && std::memcmp(cand + 1, n + 1, nl - 1) == 0)
-      return cand;
-    scan = f + 1;
-  }
-  return nullptr;
-}
 inline const void* vmReHostMemmem(const void* h, size_t hl, const void* nd, size_t nl) {
-  return vmReFastMemmem(h, hl, nd, nl);
+  const size_t at = vmFind({(const char*)h, hl}, {(const char*)nd, nl});
+  return at == std::string_view::npos ? nullptr : (const char*)h + at;
 }
 
 struct VmReJitBuilder {
@@ -1132,7 +1083,7 @@ struct VmReJitBuilder {
   // Returns block where posSlot holds match start (or branches to notFoundB)
   Block* emitFindLitInline(Block* b, Block* notFoundB, std::string_view lit, Inst* startPos) {
     size_t nlen = lit.size();
-    size_t bestOff = vmRePickNeedleByte(lit);
+    size_t bestOff = vmRarestLetter(lit);
     Block* bLoop = f->newBlock(nullptr);
     B.stPtr(b, posSlot, startPos, TC_RE_POS);
     B.br(b, bLoop);
