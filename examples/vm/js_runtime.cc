@@ -950,7 +950,7 @@ void JSRuntime::invalidateAllJit(const char*) {
     installAsyncJit();
   if (!owner || !canJitTry(owner) || verifyIr || dumpIr)
     return;
-  if (owner->isAsync || owner->isGen)
+  if (owner->suspends())
     return renewJitGen(owner);
   if (!owner->jitEntry) {
     if (owner->batchCallers.empty() || owner->icRecompiles >= 2 || isOwnAsyncJitFull())
@@ -1538,13 +1538,15 @@ bool JSRuntime::isValMarked(JSVal v) const {
         markVal(v);
       for (JSVal v : g->stack)
         markVal(v);
-      for (JSVal v : g->restArgs)
-        markVal(v);
-      for (const OpenIter& oi : g->openIters)
-        markVal(oi.next);  // the iterator is in a local
-      for (const auto& rq : g->reqQueue) {
-        markVal(rq.arg);
-        markObj(rq.promiseObj);
+      if (const auto* r = g->rarely.get()) {
+        for (JSVal v : r->restArgs)
+          markVal(v);
+        for (const OpenIter& oi : r->openIters)
+          markVal(oi.next);  // the iterator is in a local
+        for (const auto& rq : r->reqQueue) {
+          markVal(rq.arg);
+          markObj(rq.promiseObj);
+        }
       }
       break;
     }
@@ -2836,8 +2838,9 @@ void JSRuntime::markAllRoots(bool minor) {
       }
     }
   }
-  markStr(strArguments);
   markVal(valObjToStr);
+  for (JSVal f : settleFns)
+    markVal(f);
   for (JSArray* ja : joinActive)
     markArr(ja);
   for (JSVal jv : jsonVisited)
@@ -2877,13 +2880,15 @@ void JSRuntime::markAllRoots(bool minor) {
         markVal(v);
       for (JSVal v : g->stack)
         markVal(v);
-      for (JSVal v : g->restArgs)
-        markVal(v);
-      for (const OpenIter& oi : g->openIters)
-        markVal(oi.next);  // the iterator is in a local
-      for (const auto& rq : g->reqQueue) {
-        markVal(rq.arg);
-        markObj(rq.promiseObj);
+      if (const auto* r = g->rarely.get()) {
+        for (JSVal v : r->restArgs)
+          markVal(v);
+        for (const OpenIter& oi : r->openIters)
+          markVal(oi.next);  // the iterator is in a local
+        for (const auto& rq : r->reqQueue) {
+          markVal(rq.arg);
+          markObj(rq.promiseObj);
+        }
       }
     }
 #ifdef RIVR_JS_WASM
@@ -3799,6 +3804,16 @@ void JSRuntime::sweepLazyBackground(u32 budget) {
   static_cast<JSMappedArgs*>(o->nativeData)->cells[(size_t)mi]->val = val;
   wbUpvalVal(static_cast<JSMappedArgs*>(o->nativeData)->cells[(size_t)mi], val);
   return 1;
+}
+
+// The element gets its own value in place of that of the parameter
+Upval* JSRuntime::unmapArg(JSObject* o, u32 pid) {
+  const int mi = (o->flags & OBJ_NATIVE) && o->nativeKind == NK_ARGS ? mappedArgIdx(o, pid) : -1;
+  if (mi < 0)
+    return nullptr;
+  Upval* cell = std::exchange(static_cast<JSMappedArgs*>(o->nativeData)->cells[(size_t)mi], nullptr);
+  storeOwn(o, pid, cell->val, nullptr);
+  return cell;
 }
 
 // Strict arguments objects get their accessor `callee` when somebody looks at it
@@ -6242,16 +6257,16 @@ void JSRuntime::materializeArgsMeta(JSObject* o) {
   if (o->flags & OBJ_HAS_ACC)
     makeArgsCallee(o);
   o->flags = (o->flags & ~OBJ_ARGS_META) | OBJ_HAS_META;
+  if (!(o->flags & OBJ_NATIVE))
+    attachNative<JSMappedArgs, NK_ARGS>(o);  // it is known by that from now on
   ensureObjSlowSet(o);
   ObjSlabPool::markSlow(o);
-  markPidRO(propSymToStringTag);
   if (o->flags & OBJ_HAS_ACC)
     markPidRO(propCallee);
   auto& pm = propMeta[o];
   pm[propLength] = PropMeta{true, false, true};
   pm[propCallee] = (o->flags & OBJ_HAS_ACC) ? PropMeta{false, false, false} : PropMeta{true, false, true};
   pm[propSymIterator] = PropMeta{true, false, true};
-  pm[propSymToStringTag] = PropMeta{false, false, true};
 }
 
 bool JSRuntime::isPropEnumerable(JSObject* o, u32 pid) {
@@ -8802,7 +8817,7 @@ JSVal JSRuntime::boxPrimitive(JSVal v) {
   JSObject* o = newObject(0, proto);
   attachNative<JSPrimBox, NK_PRIM_BOX>(o, JSPrimBox{v});
   if (isTag(v, TAG_STR)) {
-    createDataProp(*this, o, propLength, fromNum((double)strU16Len(asPtr<JSString>(v))));
+    storeOwn(o, propLength, fromNum((double)strU16Len(asPtr<JSString>(v))), nullptr);
     setObjSlowFlags(o, OBJ_HAS_META);
     ObjSlabPool::markSlow(o);
     propMeta[o][propLength] = PropMeta{false, false, false};

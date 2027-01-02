@@ -5,6 +5,7 @@
 
 #include "codegen/jit.h"
 #include "comp/ir.h"
+#include "examples/vm/wasm/wasm_calls.h"
 #include <atomic>
 #include <cassert>
 #include <csetjmp>
@@ -370,6 +371,8 @@ struct TypeDef {
 };
 // Adds the Rtts of types that are defined together behind those that rtts has. Null, or what is wrong with them
 const char* addTypeGroup(const std::vector<TypeDef>& group, std::vector<const Rtt*>& rtts);
+// The type that `func` is if nothing more is said of it
+const Rtt* plainFuncType(FuncType func);
 
 struct Limits {
   uint64_t min = 0;
@@ -441,6 +444,7 @@ struct FuncBody {
   uint32_t typeIdx = 0;
   std::vector<ValType> locals;
   std::vector<uint8_t> code;
+  uint32_t size = 0;  // in the module, with the declarations
 };
 
 struct CustomSection {
@@ -449,12 +453,17 @@ struct CustomSection {
 };
 
 struct CompiledModule;
+// Which compiler makes the code of a module: the quick one first and the other for what runs often, or one alone for tests
+enum class Tier : uint8_t { Both,
+                            Quick,
+                            Optimized };
 struct CodeOptions {
   bool verifyIR = false;
   bool guardMem0 = false;  // memory 0 has pages without access behind it
   bool isPolled = false;   // loops call rivr_wasm_poll() from time to time
+  Tier tier = Tier::Both;
   bool operator==(const CodeOptions& o) const {
-    return verifyIR == o.verifyIR && guardMem0 == o.guardMem0 && isPolled == o.isPolled;
+    return verifyIR == o.verifyIR && guardMem0 == o.guardMem0 && isPolled == o.isPolled && tier == o.tier;
   }
 };
 
@@ -479,6 +488,7 @@ struct Module {
   uint32_t numImportedMems = 0;
   uint32_t numImportedGlobals = 0;
   uint32_t numImportedTags = 0;
+  bool usesExn = false;  // names a type of exceptions, outside of the bodies
 
   std::vector<uint8_t> directFuncs;  // Import::isDirect of the imported functions, if there is any
   bool isDirect(uint32_t func) const { return func < directFuncs.size() && directFuncs[func]; }
@@ -487,6 +497,8 @@ struct Module {
   bool memIsShared(uint32_t idx) const { return idx < memsShared.size() && memsShared[idx]; }
   std::vector<uint8_t> mems64;  // of each memory, the imported ones first: whether its addresses have 64 bits
   bool memIs64(uint32_t idx) const { return idx < mems64.size() && mems64[idx]; }
+  std::vector<uint8_t> tables64;  // the same of the tables
+  bool tableIs64(uint32_t idx) const { return idx < tables64.size() && tables64[idx]; }
   uint32_t totalMems() const { return numImportedMems + (uint32_t)memories.size(); }
   uint32_t totalTables() const { return numImportedTables + (uint32_t)tables.size(); }
   uint32_t totalTags() const { return numImportedTags + (uint32_t)tags.size(); }
@@ -540,8 +552,8 @@ bool readHeapTypeBy(R& r, F&& concrete, bool nullable, ValType& out) {
   case 0x73: return is(ValType::FuncRef, RefKind::Bottom);
   case 0x6F: return is(ValType::ExternRef, RefKind::Top);
   case 0x72: return is(ValType::ExternRef, RefKind::Bottom);
-  case 0x69: return is(ValType::ExnRef, RefKind::Top);
-  case 0x74: return is(ValType::ExnRef, RefKind::Bottom);
+  case 0x69:
+  case 0x74: r.sawExn = true; return is(ValType::ExnRef, ht + 0x80 == 0x69 ? RefKind::Top : RefKind::Bottom);
   case 0x6E: return is(ValType::AnyRef, RefKind::Top);
   case 0x6D: return is(ValType::AnyRef, RefKind::Eq);
   case 0x6C: return is(ValType::AnyRef, RefKind::I31);
@@ -626,7 +638,8 @@ class Memory {
 public:
   static constexpr size_t PAGE_SIZE = 65536;
   static constexpr uint64_t MAX_PAGES = 65536;
-  static constexpr uint64_t MAX_PAGES_64 = (1ull << 24);  // 1 TiB virtual cap
+  static constexpr uint64_t MAX_PAGES_64 = (1ull << 24);           // 1 TiB virtual cap
+  static constexpr uint64_t MAX_DECLARED_PAGES_64 = (1ull << 48);  // what a type may say
 #if UINTPTR_MAX == 0xFFFFFFFFFFFFFFFFULL
   static constexpr size_t GUARD_RESERVE = (6ull << 30);  // 4 GiB + 2 GiB guard zone on 64-bit Linux
 #else
@@ -647,11 +660,16 @@ public:
   size_t byteSize() const { return (size_t)_pages.load(std::memory_order_acquire) * PAGE_SIZE; }
   uint64_t pages() const { return _pages.load(std::memory_order_acquire); }
   uint64_t maxPages() const { return _maxPages.load(std::memory_order_acquire); }
-  void limitMaxPages(uint64_t pages) {
+  // It does not grow beyond, whatever its type says; before init() also the limit for the reserved space
+  void limitPages(uint64_t pages) {
     std::lock_guard<std::mutex> lk(_mu);
-    if (_maxPages > pages)
-      _maxPages.store(pages, std::memory_order_release);
+    _pageLimit = std::min(_pageLimit, pages);
   }
+  uint64_t growLimit() const {
+    std::lock_guard<std::mutex> lk(_mu);
+    return std::min<uint64_t>(_maxPages, _pageLimit);
+  }
+  const char* mismatch(const Limits& wanted) const;  // why an import of this type does not take it, or null
   bool hasMax() const { return _hasMax; }
   bool isShared() const { return _shared; }
   bool is64() const { return _is64; }
@@ -674,6 +692,7 @@ private:
   size_t _reservedBytes = 0;
   std::atomic<uint64_t> _pages{0};
   std::atomic<uint64_t> _maxPages{MAX_PAGES};
+  uint64_t _pageLimit = MAX_PAGES_64;
   bool _hasMax = false;
   bool _shared = false;
   bool _is64 = false;
@@ -686,7 +705,8 @@ private:
 // Runtime exception tag (nominal identity by pointer address).
 struct Tag {
   FuncType type;
-  explicit Tag(FuncType ft = {}) : type(std::move(ft)) {}
+  const Rtt* rtt;  // an import has to be of the same type
+  explicit Tag(const Rtt* of) : type(of->func), rtt(of) {}
 };
 
 // Runtime WebAssembly exception instance (allocated on throw, held by exnref or JS WebAssembly.Exception).
@@ -736,13 +756,15 @@ public:
   static constexpr uint32_t MAX_SIZE = 10000000;  // WebAssembly JavaScript Interface 9
 
   Table() = default;
-  Table(ValType elemType, uint32_t initial, uint32_t max = 0xFFFFFFFFu, bool hasMax = false)
-      : _elemType(elemType), _max(max), _hasMax(hasMax), _entries(initial) {}
+  Table(ValType elemType, uint32_t initial, uint64_t max = UINT64_MAX, bool hasMax = false, bool is64 = false)
+      : _elemType(elemType), _max(max), _hasMax(hasMax), _is64(is64), _entries(initial) {}
 
   ValType elemType() const { return _elemType; }
   uint32_t size() const { return (uint32_t)_entries.size(); }
-  uint32_t max() const { return _max; }
+  uint64_t max() const { return _max; }
   bool hasMax() const { return _hasMax; }
+  bool is64() const { return _is64; }
+  const char* mismatch(ValType wantedElem, const Limits& wanted) const;  // as in Memory
   TableEntry* data() { return _entries.data(); }
   const TableEntry* data() const { return _entries.data(); }
   void attach(Instance* user);  // as in Memory
@@ -756,8 +778,9 @@ public:
 
 private:
   ValType _elemType = ValType::FuncRef;
-  uint32_t _max = 0xFFFFFFFFu;
+  uint64_t _max = UINT64_MAX;
   bool _hasMax = false;
+  bool _is64 = false;
   std::vector<TableEntry> _entries;
   std::unordered_set<Instance*> _users;
 };
@@ -906,12 +929,6 @@ struct TrapFrame {
   void* host;
 };
 
-// Of a thread. Compiled code of a host links its own frames here
-struct CallState {
-  TrapFrame* trap = nullptr;
-  ExnFrame* exn = nullptr;  // the innermost try block around the code that runs, of any instance
-  uint64_t activation = 0;  // counts the outermost calls
-};
 CallState& callState();
 
 // The functions of a module; each is compiled when it is called for the first time
@@ -968,6 +985,7 @@ struct HostImports {
   std::function<bool()> poll;
   VmAsyncJit* helpers = nullptr;  // compiler threads for optimized code, which stay longer than the instance
   std::shared_ptr<GcHeap> heap;  // for the objects of the instance; by default that of the thread
+  Tier tier = Tier::Both;
 };
 
 class Instance : public std::enable_shared_from_this<Instance> {
@@ -1112,10 +1130,6 @@ bool hasHandler();  // whether code that runs would get an exception
 
 bool isRefOf(uint64_t ref, ValType type);  // of the hierarchy of any
 uintptr_t outermostCall();  // where the stack of the WebAssembly that runs begins, or 0
-
-// Save/restore active Wasm trap/exception frames across host exception unwinds.
-void saveFrames(void*& trap, void*& exn);
-void restoreFrames(void* trap, void* exn);
 
 // Host helper symbols exposed to JIT-compiled Wasm code.
 extern "C" {

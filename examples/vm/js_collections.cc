@@ -604,7 +604,7 @@ void readPropDesc(JSRuntime* rt, JSVal from, PropDesc& d) {
   d.v[PropDesc::kGet] = func("get", "Getter", d.hasGet);
   d.v[PropDesc::kSet] = func("set", "Setter", d.hasSet);
   if ((d.hasGet || d.hasSet) && (d.hasVal || d.hasW))
-    rt->throwTypeError("Invalid property descriptor. Cannot both specify accessors and a value or writable attribute");
+    rt->throwTypeError("Invalid property descriptor. Cannot both specify accessors and a value or writable attribute, " + briefText(rt, from));
 }
 
 // 6.2.6.4 FromPropertyDescriptor
@@ -788,21 +788,20 @@ JSVal arrayLength(JSRuntime* rt, JSVal v) {
       rt->throwTypeError("Cannot redefine property: " + rt->propNames[pid]);
     return same;
   }
-  if (const int at = (o->flags & OBJ_NATIVE) && o->nativeKind == NK_ARGS ? rt->mappedArgIdx(o, pid) : -1; at >= 0) {
-    // ECMA-262 10.4.4.2: an ordinary property first, then the parameter takes the value or is no longer the element
-    auto& cells = static_cast<JSMappedArgs*>(o->nativeData)->cells;
-    Upval* const cell = cells[(size_t)at];
-    cells.push_back(cell);  // holds it meanwhile
-    cells[(size_t)at] = nullptr;
-    rt->setObjProp(o, pid, cell->val);
+  // ECMA-262 10.4.4.2: an element of `arguments` that stays writable stays the same as the parameter
+  if (Upval* cell = rt->unmapArg(o, pid)) {
+    JSVal root = fromPtr(TAG_UPVAL, cell);
+    GcFrame gf{rt->gcTop, &root, 1};
+    rt->gcTop = &gf;
     const bool ok = definePropertyAs(rt, objVal, keyVal, desc, false);
-    if (ok && desc.hasVal) {
-      cell->val = desc.v[PropDesc::kValue];
-      rt->wbUpvalVal(cell, cell->val);
+    rt->gcTop = gf.prev;
+    if (!ok || (!isAccDesc && !(hasW && !dW))) {
+      static_cast<JSMappedArgs*>(o->nativeData)->cells[(size_t)strToNum(rt->propNames[pid])] = cell;
+      if (ok && hasVal) {
+        cell->val = dVal;
+        rt->wbUpvalVal(cell, dVal);
+      }
     }
-    if (!ok || !(desc.hasGet || desc.hasSet || (desc.hasW && !desc.w)))
-      cells[(size_t)at] = cell;
-    cells.pop_back();
     if (!ok && throwOnFail)
       rt->throwTypeError("Cannot redefine property: " + rt->propNames[pid]);
     return ok;
@@ -813,7 +812,7 @@ JSVal arrayLength(JSRuntime* rt, JSVal v) {
   if (!exists) {
     if (o->flags & (OBJ_FROZEN | OBJ_SEALED | OBJ_NONEXT)) {
       if (throwOnFail)
-        rt->throwTypeError("Cannot define property on non-extensible object");
+        rt->throwTypeError("Cannot define property " + rt->propNames[pid] + ", object is not extensible");
       return false;
     }
     PropMeta pm{hasW ? dW : false, hasEnum ? dE : false, hasConf ? dC : false};
@@ -949,6 +948,38 @@ JSVal arrayLength(JSRuntime* rt, JSVal v) {
     rt->noteProtoPropWrite(o, pid);
   }
   return true;
+}
+
+// ECMA-262 20.1.2.3.1 ObjectDefineProperties: all descriptors are read before the first property is defined
+void defineFromProps(JSRuntime* rt, JSVal obj, JSVal props) {
+  if (isNullish(props))
+    rt->throwTypeError("Cannot convert undefined or null to object");
+  JSVal roots[5] = {obj, isObjectLike(props) ? props : rt->boxPrimitive(props), JS_UNDEF, JS_UNDEF, JS_UNDEF};
+  GcFrame gf{rt->gcTop, roots, 5};
+  rt->gcTop = &gf;
+  roots[2] = objectOwnKeys(rt, roots[1]);
+  JSArray* keys = asPtr<JSArray>(roots[2]);
+  roots[3] = fromPtr(TAG_ARR, rt->newArray());
+  JSArray* vals = asPtr<JSArray>(roots[3]);
+  OnFrame<std::vector<std::pair<u32, PropDesc>>> descs(rt);
+  for (u32 i = 0; i < keys->len; i++) {
+    const JSVal at[2] = {roots[1], rt->arrGetAt(keys, i)};
+    roots[4] = natObjectGetOwnPropDesc(rt, JS_UNDEF, at, 2);
+    if (!isObjectLike(roots[4]) || !isTruthy(rt->getProp(roots[4], rt->internProp("enumerable"))))
+      continue;
+    roots[4] = rt->getElem(roots[1], keys->data[i]);
+    PropDesc d;
+    GcFrame gfDesc{rt->gcTop, d.v, PropDesc::kValues};
+    rt->gcTop = &gfDesc;
+    readPropDesc(rt, roots[4], d);
+    for (const JSVal v : d.v)
+      rt->arrAppend(vals, v);
+    rt->gcTop = gfDesc.prev;
+    descs.push_back({i, d});
+  }
+  for (const auto& [i, d] : descs)
+    definePropertyAs(rt, roots[0], keys->data[i], d, true);
+  rt->gcTop = gf.prev;
 }
 
 JSVal makeDataDesc(JSRuntime* rt, JSVal val, bool w, bool e, bool c) {
@@ -1230,12 +1261,9 @@ JSVal objRestrictImpl(JSRuntime* rt, const JSVal* a, u32 n, u32 objFl, u32 arrFl
       return a[0];
     }
     rt->spreadIfRe(fromPtr(TAG_OBJ, o));
-    if ((objFl & OBJ_FROZEN) && (o->flags & OBJ_NATIVE) && o->nativeKind == NK_ARGS) {  // elements are no longer the parameters
-      auto& cells = static_cast<JSMappedArgs*>(o->nativeData)->cells;
-      for (size_t i = 0; i < cells.size(); i++)
-        if (Upval* const cell = std::exchange(cells[i], nullptr))
-          rt->setObjProp(o, rt->propKeyId(fromNum((double)i)), cell->val);
-    }
+    if ((objFl & OBJ_FROZEN) && (o->flags & OBJ_NATIVE) && o->nativeKind == NK_ARGS)
+      for (size_t i = 0; i < static_cast<JSMappedArgs*>(o->nativeData)->cells.size(); i++)
+        rt->unmapArg(o, rt->internProp(std::to_string(i)));
     rt->setObjSlowFlags(o, objFl);
     if (objFl & OBJ_FROZEN) {
       rt->anyFrozenObj = true;

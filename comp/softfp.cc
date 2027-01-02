@@ -436,6 +436,8 @@ struct SoftFP : Rewriter {
       Inst* aNan = mk(Op::Eq, IT_W, fcmp(i->ty == IT_F32, a, a), konst(IT_W, 3));
       Inst* nanRes = mk(Op::Select, wt, aNan, propNan ? a : b);
       addArg(nanRes, propNan ? b : a);
+      if (propNan)  // made quiet
+        nanRes = mk(Op::Or, wt, nanRes, konst(wt, (i64)1 << (i->ty == IT_F32 ? 22 : 51)));
       Inst* eqRes = mk(isMin ? Op::Or : Op::And, wt, a, b);
       Inst* r = mk(Op::Select, wt, mk(Op::Eq, IT_W, c, konst(IT_W, 3)), nanRes);
       addArg(r, eqRes);

@@ -4,6 +4,7 @@
 
 #include "vm_jit.h"
 #include "wasm.h"
+#include "wasm_spec.h"
 #include <chrono>
 #include <climits>
 #include <cmath>
@@ -2866,14 +2867,12 @@ static int runBench(const HostImports& imports) {
 
 }  // namespace
 
-namespace rivr_wasm {
-int runSpecJson(const char* jsonPath, bool verifyIR, bool verbose);
-}
-
 int main(int argc, char** argv) {
   bool test = false, helpersOnly = false, bench = false, verifyIR = false, verbose = false;
   rivr_wasm::HostImports imports;
-  const char* specJson = nullptr;
+  rivr_wasm::SpecOptions spec;
+  bool isSpec = false, bothTiers = true;
+  std::vector<std::string> specFiles;
   const char* file = nullptr;
   const char* exportName = nullptr;
   std::vector<rivr_wasm::Val> args;
@@ -2890,23 +2889,36 @@ int main(int argc, char** argv) {
       imports.poll = [] { return false; };
     else if (std::strcmp(argv[i], "--verbose") == 0)
       verbose = true;
-    else if (std::strcmp(argv[i], "--spec-json") == 0 && i + 1 < argc)
-      specJson = argv[++i];
+    else if (std::strcmp(argv[i], "--spec") == 0)
+      isSpec = true;
+    else if (std::strncmp(argv[i], "--tier=", 7) == 0) {
+      bothTiers = false;
+      spec.tier = !std::strcmp(argv[i] + 7, "quick") ? rivr_wasm::Tier::Quick : !std::strcmp(argv[i] + 7, "optimized") ? rivr_wasm::Tier::Optimized : rivr_wasm::Tier::Both;
+    } else if (std::strncmp(argv[i], "--jobs=", 7) == 0)
+      spec.jobs = std::max(1, std::atoi(argv[i] + 7));
+    else if (std::strncmp(argv[i], "--seconds=", 10) == 0)
+      spec.seconds = std::atof(argv[i] + 10);
+    else if (isSpec)
+      specFiles.push_back(argv[i]);
     else if (!file)
       file = argv[i];
     else if (!exportName)
       exportName = argv[i];
     else
       args.push_back(rivr_wasm::Val::makeI32((int32_t)std::strtol(argv[i], nullptr, 0)));
-  if (specJson)
-    return rivr_wasm::runSpecJson(specJson, verifyIR, verbose);
+  if (isSpec) {
+    spec.verifyIR = verifyIR;
+    spec.verbose = verbose;
+    return rivr_wasm::runSpec(specFiles, spec, bothTiers);
+  }
   if (test)
     return runTests(verifyIR, helpersOnly);
   if (bench)
     return runBench(imports);
   if (!file) {
     std::fprintf(stderr,
-                 "usage: wasmjit [--test] [--test-helpers] [--bench] [--verify-ir] [--poll] [--verbose] [--spec-json <file.json>] "
+                 "usage: wasmjit [--test] [--test-helpers] [--bench] [--verify-ir] [--poll] [--verbose] "
+                 "[--spec [--tier=quick|optimized|both] [--jobs=N] [--seconds=N] <file.wast or folder>...] "
                  "[file.wasm [export [i32-args...]]]\n");
     return 1;
   }

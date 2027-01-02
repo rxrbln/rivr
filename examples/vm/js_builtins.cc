@@ -3000,7 +3000,6 @@ JSVal natParseFloat(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   return outV;
 }
 
-static void definePropertiesOf(JSRuntime* rt, JSVal target, JSVal from);
 JSVal natObjectCreate(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   if (n == 0 || (a[0] != JS_NULL && !isObjectLike(a[0])))
     rt->throwTypeError("Object prototype may only be an Object or null");
@@ -3023,8 +3022,9 @@ JSVal natObjectCreate(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   }
   JSVal ov = fromPtr(TAG_OBJ, o);
   if (argRoots[1] != JS_UNDEF) {
-    argRoots[0] = ov;
-    definePropertiesOf(rt, ov, argRoots[1]);
+    GcFrame gf{rt->gcTop, &ov, 1};
+    rt->gcTop = &gf;
+    defineFromProps(rt, ov, argRoots[1]);
   }
   rt->gcTop = agf.prev;
   return ov;
@@ -3285,49 +3285,10 @@ bool hasOwnVal(JSRuntime* rt, JSVal obj, JSVal key) {
   return false;
 }
 
-// ECMA-262 ObjectDefineProperties: all descriptors are read before the first property is defined
-static void definePropertiesOf(JSRuntime* rt, JSVal target, JSVal from) {
-  if (isNullish(from))
-    rt->throwTypeError("Cannot convert undefined or null to object");
-  JSVal roots[5] = {target, isObjectLike(from) ? from : rt->boxPrimitive(from), JS_UNDEF, JS_UNDEF, JS_UNDEF};
-  const JSVal &props = roots[1], &keys = roots[2], &kept = roots[3];
-  GcFrame gf{rt->gcTop, roots, 5};
-  rt->gcTop = &gf;
-  roots[2] = objectOwnKeys(rt, props);
-  roots[3] = fromPtr(TAG_ARR, rt->newArray(0));
-  OnFrame<std::vector<PropDesc>> descs(rt);
-  for (u32 i = 0; i < asPtr<JSArray>(keys)->len; i++) {
-    const JSVal key = rt->arrGetAt(asPtr<JSArray>(keys), i), a[2] = {props, key};
-    const JSVal own = roots[4] = natObjectGetOwnPropDesc(rt, JS_UNDEF, a, 2);
-    if (own == JS_UNDEF || !isTruthy(rt->getProp(own, rt->internProp("enumerable"))))
-      continue;
-    PropDesc d;
-    GcFrame gfD{rt->gcTop, d.v, PropDesc::kValues};
-    rt->gcTop = &gfD;
-    roots[4] = rt->getElem(props, key);
-    if (!isObjectLike(roots[4]))
-      rt->throwTypeError("Property description must be an object: " + rt->shownText(roots[4]));
-    readPropDesc(rt, roots[4], d);
-    rt->arrAppend(asPtr<JSArray>(kept), key);
-    for (const JSVal v : d.v)
-      rt->arrAppend(asPtr<JSArray>(kept), v);
-    rt->gcTop = gfD.prev;
-    descs.push_back(d);
-  }
-  u32 at = 0;
-  for (PropDesc& d : descs) {
-    const JSVal key = rt->arrGetAt(asPtr<JSArray>(kept), at++);
-    for (JSVal& v : d.v)
-      v = rt->arrGetAt(asPtr<JSArray>(kept), at++);
-    definePropertyAs(rt, target, key, d, true);
-  }
-  rt->gcTop = gf.prev;
-}
-
 JSVal natObjectDefineProperties(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
-  if (n < 1 || !isObjectLike(a[0]))
+  if (!n || !isObjectLike(a[0]))
     rt->throwTypeError("Object.defineProperties called on non-object");
-  definePropertiesOf(rt, a[0], n > 1 ? a[1] : JS_UNDEF);
+  defineFromProps(rt, a[0], n > 1 ? a[1] : JS_UNDEF);
   return a[0];
 }
 
@@ -3426,7 +3387,7 @@ JSVal natObjLookupGetterSetter(JSRuntime* rt, JSVal th, const JSVal* a, u32 n, b
     JSObject* o = asPtr<JSObject>(th);
     if (o->flags & OBJ_ERROR)
       builtinTag = "Error";
-    else if ((o->flags & OBJ_NATIVE) && o->nativeKind == NK_ARGS)
+    else if ((o->flags & OBJ_ARGS_META) || ((o->flags & OBJ_NATIVE) && o->nativeKind == NK_ARGS))
       builtinTag = "Arguments";
     else if ((o->flags & OBJ_NATIVE) && o->nativeKind == NK_PRIM_BOX) {
       JSVal bv = static_cast<JSPrimBox*>(o->nativeData)->val;

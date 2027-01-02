@@ -269,6 +269,7 @@ struct CodeReader {
   const uint8_t* p;
   size_t n;
   size_t pos = 0;
+  bool sawExn = false;
 
   bool eof() const { return pos >= n; }
   bool readByte(uint8_t& out) {
@@ -584,7 +585,11 @@ static bool nextInstr(const Module& mod, CodeReader& r, Instr& in) {
       return false;
     in.a = (uint32_t)i32;
     return true;
-  case 0x42:    // i64.const
+  case 0x42:  // i64.const: the low and the high half
+    if (!r.readI64(i64))
+      return false;
+    in.a = (uint32_t)i64, in.b = (uint32_t)((uint64_t)i64 >> 32);
+    return true;
   case 0xD0: return r.readI64(i64);  // ref.null
   case 0x43: return r.skip(4);
   case 0x44: return r.skip(8);
@@ -921,6 +926,7 @@ struct WasmCode {
   const Module& mod;
   CompiledModule& out;
   const bool guardMem0, verifyIR, isPolled;
+  const Tier tier;
   std::unique_ptr<Target> target;
   std::shared_ptr<JitCodeCache> cache = std::make_shared<JitCodeCache>();
   std::vector<std::unique_ptr<JitImage>> images;
@@ -1530,6 +1536,16 @@ struct WasmCompiler {
     z->imm = 32;
     return z;
   }
+  // An index, a size or a count of a table as a word, which is over any size if it does not fit
+  static Inst* tableWord(IRFunc* f, Block* b, Inst* x, bool is64) {
+    if (!is64)
+      return zext32(f, b, x);
+    Inst* fits = emit(f, b, Op::LeU, IT_W, x, cnst(f, b, 0xFFFFFFFFll, kI64Ty));
+    Inst* low = kIs64 ? x : emit(f, b, Op::Trunc64, IT_W, x);
+    return emit(f, b, Op::Select, IT_W, fits, low, cnst(f, b, (i64)(size_t)0xFFFFFFFFu));
+  }
+  // The same for code that compares the whole word with the size itself
+  static Inst* tableIndex(IRFunc* f, Block* b, Inst* x, bool is64) { return kIs64 && is64 ? x : tableWord(f, b, x, is64); }
   static Inst* sext32(IRFunc* f, Block* b, Inst* x) {
     if constexpr (!kIs64)
       return x;
@@ -3446,11 +3462,8 @@ struct WasmCompiler {
         addArg(call, ctx);
         for (Inst* a : args)
           addArg(call, a);
+        call->vol = true;  // no jump instead of the call: an endless recursion has to reach the end of the stack
         pushCallResults(ctx, call, cft);
-        // Prevent rivr sibling tail-call optimization on non-tail Wasm `call` (0x10)
-        // when immediately followed by `end`/`return` so runaway recursion traps on stack exhaustion.
-        if (r.pos < r.n && (r.p[r.pos] == 0x0B || r.p[r.pos] == 0x0F))
-          storeField(f, cur, slotAddr(f, cur, guardSlot), 0, cnst(f, cur, 0), kPtrSz, true);
         break;
       }
       case 0x11: {  // call_indirect typeIdx tblIdx
@@ -3465,7 +3478,7 @@ struct WasmCompiler {
         for (size_t k = cft.params.size(); k-- > 0;)
           args[k] = passCallArg(pop().first, cft.params[k]);
 
-        Inst* idx64 = zext32(f, cur, elemIdx.first);
+        Inst* idx64 = tableIndex(f, cur, elemIdx.first, mod.tableIs64(tblIdx));
         if (tblIdx < constTable.size() && constTable[tblIdx] && fixedTableLen[tblIdx] > 0 &&
             fixedTableLen[tblIdx] <= 8) {
           // Closed-table devirtualization: private immutable function table lowers to Switch of direct Calls.
@@ -3504,6 +3517,7 @@ struct WasmCompiler {
               addArg(call, ctx);
               for (Inst* a : args)
                 addArg(call, a);
+              call->vol = true;
               if (!cft.results.empty()) {
                 Inst* retBuf = (cft.results.size() > 1 || firstIsV128)
                                    ? loadField(f, cb, ctx, offsetof(WasmCtx, retBuf), kPtrSz)
@@ -3547,6 +3561,7 @@ struct WasmCompiler {
         call->imm = sigOf(typeIdx);
         for (Inst* a : args)
           addArg(call, a);
+        call->vol = true;
         pushCallResults(calleeCtx, call, cft);
         break;
       }
@@ -3614,7 +3629,7 @@ struct WasmCompiler {
         for (size_t k = cft.params.size(); k-- > 0;)
           args[k] = passCallArg(pop().first, cft.params[k]);
 
-        Inst* idx64 = zext32(f, cur, elemIdx.first);
+        Inst* idx64 = tableIndex(f, cur, elemIdx.first, mod.tableIs64(tblIdx));
         bool isFix = tblIdx < fixedTable.size() && fixedTable[tblIdx] != 0;
         Inst* tables = cachedTablesPtr ? cachedTablesPtr
                                        : loadField(f, cur, ctx, offsetof(WasmCtx, tables), kPtrSz, IT_W, false, false, TC_RO);
@@ -3679,9 +3694,8 @@ struct WasmCompiler {
         call->imm = sigOf(typeIdx);
         for (Inst* a : args)
           addArg(call, a);
+        call->vol = true;
         pushCallResults(calleeCtx, call, cft);
-        if (r.pos < r.n && (r.p[r.pos] == 0x0B || r.p[r.pos] == 0x0F))
-          storeField(f, cur, slotAddr(f, cur, guardSlot), 0, cnst(f, cur, 0), kPtrSz, true);
         break;
       }
       case 0x15: {  // return_call_ref typeIdx
@@ -3830,7 +3844,7 @@ struct WasmCompiler {
         if (!r.readU32(tblIdx) || tblIdx >= tableElemTypes.size())
           return false;
         auto idx = pop();
-        Inst* idx64 = zext32(f, cur, idx.first);
+        Inst* idx64 = tableIndex(f, cur, idx.first, mod.tableIs64(tblIdx));
         Inst* tables = loadField(f, cur, ctx, offsetof(WasmCtx, tables), kPtrSz, IT_W, false, false, TC_WASM_CTX);
         Inst* tvPtr = tblIdx ? emit(f, cur, Op::Add, IT_W, tables, cnst(f, cur, (i64)tblIdx * sizeof(TableView)))
                              : tables;
@@ -3848,7 +3862,7 @@ struct WasmCompiler {
           return false;
         auto val = pop();
         auto idx = pop();
-        Inst* idx64 = zext32(f, cur, idx.first);
+        Inst* idx64 = tableIndex(f, cur, idx.first, mod.tableIs64(tblIdx));
         Inst* tables = loadField(f, cur, ctx, offsetof(WasmCtx, tables), kPtrSz, IT_W, false, false, TC_WASM_CTX);
         Inst* tvPtr = tblIdx ? emit(f, cur, Op::Add, IT_W, tables, cnst(f, cur, (i64)tblIdx * sizeof(TableView)))
                              : tables;
@@ -4659,7 +4673,7 @@ struct WasmCompiler {
             return false;
           auto len = pop(), src = pop(), dst = pop();
           emitCall(f, cur, hostFn(H_TABLE_INIT), IT_VOID,
-                   {ctx, cnst(f, cur, tblIdx), cnst(f, cur, elemIdx), zext32(f, cur, dst.first),
+                   {ctx, cnst(f, cur, tblIdx), cnst(f, cur, elemIdx), tableWord(f, cur, dst.first, mod.tableIs64(tblIdx)),
                     zext32(f, cur, src.first), zext32(f, cur, len.first)});
         } else if (sub == 13) {  // elem.drop elemIdx
           uint32_t elemIdx = 0;
@@ -4671,17 +4685,19 @@ struct WasmCompiler {
           if (!r.readU32(dstTbl) || !r.readU32(srcTbl))
             return false;
           auto len = pop(), src = pop(), dst = pop();
+          const bool d64 = mod.tableIs64(dstTbl), s64 = mod.tableIs64(srcTbl);
           emitCall(f, cur, hostFn(H_TABLE_COPY), IT_VOID,
-                   {ctx, cnst(f, cur, dstTbl), cnst(f, cur, srcTbl), zext32(f, cur, dst.first),
-                    zext32(f, cur, src.first), zext32(f, cur, len.first)});
+                   {ctx, cnst(f, cur, dstTbl), cnst(f, cur, srcTbl), tableWord(f, cur, dst.first, d64),
+                    tableWord(f, cur, src.first, s64), tableWord(f, cur, len.first, d64 && s64)});
         } else if (sub == 15) {  // table.grow tblIdx
           uint32_t tblIdx = 0;
           if (!r.readU32(tblIdx))
             return false;
           auto delta = pop(), initRef = pop();
+          const bool is64 = mod.tableIs64(tblIdx);
           Inst* res = emitCall(f, cur, hostFn(H_TABLE_GROW), IT_W,
-                               {ctx, cnst(f, cur, tblIdx), initRef.first, zext32(f, cur, delta.first)});
-          push(zext32(f, cur, res), ValType::I32);
+                               {ctx, cnst(f, cur, tblIdx), initRef.first, tableWord(f, cur, delta.first, is64)});
+          push(is64 ? sextToI64(f, cur, res) : zext32(f, cur, res), is64 ? ValType::I64 : ValType::I32);
         } else if (sub == 16) {  // table.size tblIdx
           uint32_t tblIdx = 0;
           if (!r.readU32(tblIdx))
@@ -4690,14 +4706,16 @@ struct WasmCompiler {
           Inst* tvPtr = tblIdx ? emit(f, cur, Op::Add, IT_W, tables, cnst(f, cur, (i64)tblIdx * sizeof(TableView)))
                                : tables;
           Inst* tlen = loadField(f, cur, tvPtr, offsetof(TableView, len), 4);
-          push(zext32(f, cur, tlen), ValType::I32);
+          const bool is64 = mod.tableIs64(tblIdx);
+          push(is64 ? zextToI64(f, cur, tlen) : zext32(f, cur, tlen), is64 ? ValType::I64 : ValType::I32);
         } else if (sub == 17) {  // table.fill tblIdx
           uint32_t tblIdx = 0;
           if (!r.readU32(tblIdx))
             return false;
           auto len = pop(), valRef = pop(), dst = pop();
+          const bool is64 = mod.tableIs64(tblIdx);
           emitCall(f, cur, hostFn(H_TABLE_FILL), IT_VOID,
-                   {ctx, cnst(f, cur, tblIdx), zext32(f, cur, dst.first), valRef.first, zext32(f, cur, len.first)});
+                   {ctx, cnst(f, cur, tblIdx), tableWord(f, cur, dst.first, is64), valRef.first, tableWord(f, cur, len.first, is64)});
         } else {
           err = "unsupported 0xFC opcode";
           return false;
@@ -6242,7 +6260,7 @@ struct WasmCompiler {
 }  // namespace
 
 WasmCode::WasmCode(const Module& m, CompiledModule& o, const CodeOptions& options)
-    : mod(m), out(o), guardMem0(options.guardMem0), verifyIR(options.verifyIR), isPolled(options.isPolled), target(vmMakeHostTarget(true)) {
+    : mod(m), out(o), guardMem0(options.guardMem0), verifyIR(options.verifyIR), isPolled(options.isPolled), tier(options.tier), target(vmMakeHostTarget(true)) {
   for (const Import& imp : mod.imports)
     if (imp.kind == 0)
       out.funcTypeIds.push_back(imp.typeIdx);
@@ -6341,11 +6359,11 @@ bool WasmCode::begin(std::string& err) {
     if (seg.mode != 0 || seg.tableIdx >= constTable.size() || !constTable[seg.tableIdx])
       continue;
     CodeReader r{seg.offset.code.data(), seg.offset.code.size(), 0};
-    uint8_t op = 0;
-    int32_t off = 0;
+    Instr offset;
     std::vector<uint32_t>& has = constTableFuncs[seg.tableIdx];
-    if (!known || !r.readByte(op) || op != 0x41 || !r.readI32(off) || !r.eof() || off < 0 ||
-        (uint64_t)off + funcs.size() > has.size()) {
+    const bool isConst = nextInstr(mod, r, offset) && r.eof() && (offset.op == 0x41 || offset.op == 0x42);
+    const uint64_t off = (uint64_t)offset.b << 32 | offset.a;
+    if (!known || !isConst || off > has.size() || has.size() - off < funcs.size()) {
       constTable[seg.tableIdx] = 0;
       continue;
     }
@@ -6457,7 +6475,7 @@ bool WasmCode::makeStubs(const std::vector<uint32_t>& funcs, std::string& err) {
 // Whether the first code of a function comes from the quick compiler. The optimized one follows at a later call or round of
 // a loop
 bool WasmCode::startsQuick(uint32_t func) const {
-  if (func < numImportedFuncs)
+  if (func < numImportedFuncs || tier == Tier::Optimized)
     return false;
   const BodyInfo bi = scanBody(mod, mod.funcs[func - numImportedFuncs], func);
   if (bi.tail)
@@ -6550,7 +6568,7 @@ void WasmCode::setCode(uint32_t func, void* fn, bool isQuick) {
   out.hasCode[func] = true;
   out.isOptimized[func] = !isQuick;
   out.hotFns[func] = isQuick ? compileFns[out.funcTypeIds[func]] : fn;
-  out.callsLeft[func] = isQuick ? kQuickRuns : 0;
+  out.callsLeft[func] = !isQuick ? 0 : tier == Tier::Quick ? INT32_MAX : kQuickRuns;
   for (const Site& at : sites[func])
     patch(at, fn);
   if (!isQuick)

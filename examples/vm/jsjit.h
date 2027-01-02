@@ -15,6 +15,9 @@
 #include "lib/intl/number.h"
 #include "lib/intl/subtags.h"
 #include "lib/intl/zone.h"
+#ifdef RIVR_JS_WASM
+#include "examples/vm/wasm/wasm_calls.h"
+#endif
 #include "examples/vm/js_regexp.h"
 #include "examples/vm/vm_bigint.h"
 #include "examples/vm/vm_crypto.h"
@@ -1375,6 +1378,8 @@ struct JSProto {
   bool hasTry = false, hasLoops = false, hasHoClosure = false;
   bool isAsync = false, isGen = false;
   bool bindsAtCall = false;  // a generator whose parameters run code: the call goes up to the first Yield, which has aux 1
+  bool neverWaits = false;  // asynchronous without await: an ordinary function that returns a promise, see emitSettled()
+  bool suspends() const { return isGen || (isAsync && !neverWaits); }
   bool jitTried = false, jitGenTried = false, isLazy = false;
   bool jitAlone = false, jitTooLarge = false;  // too large to compile: with the functions it calls, by itself
   std::unique_ptr<LazyFuncInfo> lazy;
@@ -2260,9 +2265,6 @@ struct JSGenObj {
   ErrFrame* savedErr = nullptr;
   GenLocals locals;
   ValVec<4> stack;
-  std::vector<JSVal> restArgs;
-  std::vector<TryEntry> tryStack;
-  std::vector<OpenIter> openIters;  // while it does not run
   struct ReqQueue {
     SmallVec<AsyncGenReq, 1> v;
     u32 head = 0;
@@ -2285,18 +2287,38 @@ struct JSGenObj {
     }
     auto begin() const { return v.begin() + head; }
     auto end() const { return v.begin() + v.n; }
-  } reqQueue;
-  // While compiled code runs: its try, and when it stops the number of operands, which are behind the locals
+  };
+  struct Rare {
+    std::vector<JSVal> restArgs;
+    std::vector<TryEntry> tryStack;
+    std::vector<OpenIter> openIters;  // while it does not run
+    ReqQueue reqQueue;
+  };
+  std::unique_ptr<Rare> rarely;  // what most have no need of
+  Rare& rare() {
+    if (!rarely)
+      rarely = std::make_unique<Rare>();
+    return *rarely;
+  }
+  const JSVal* args() const { return rarely && !rarely->restArgs.empty() ? rarely->restArgs.data() : nullptr; }
+  u32 argCount() const { return rarely ? (u32)rarely->restArgs.size() : 0; }
+  // Of compiled code: its try, also while it waits, and when it stops the number of operands, which are behind the locals
   u32 jitRegion = 0, jitDepth = 0;
   bool inJit = false;
-  size_t tries() const { return inJit ? cl->proto->tryDepth(jitRegion) : tryStack.size(); }
-  void leaveJit() {
-    inJit = false;
-    if (!tryStack.empty())
-      tryStack.clear();
+  size_t tries() const { return jitRegion ? cl->proto->tryDepth(jitRegion) : inJit || !rarely ? 0 : rarely->tryStack.size(); }
+  void enterJit() {
+    if (rarely)
+      rarely->tryStack.clear();
+    jitDepth = jitRegion = 0;
+    inJit = true;
+  }
+  // The same try for the interpreter
+  std::vector<TryEntry>& tryStack() {
+    std::vector<TryEntry>& ts = rare().tryStack;
     const auto& regions = cl->proto->tryRegions;
-    for (u32 k = jitRegion; k; k = regions[k - 1].outer)
-      tryStack.insert(tryStack.begin(), TryEntry{regions[k - 1].catchPc, 0, cl->proto->code[regions[k - 1].pushPc].aux != 0});
+    for (u32 k = std::exchange(jitRegion, 0); k; k = regions[k - 1].outer)
+      ts.insert(ts.begin(), TryEntry{regions[k - 1].catchPc, 0, cl->proto->code[regions[k - 1].pushPc].aux != 0});
+    return ts;
   }
 };
 inline size_t RecordPool::sizeOf(u32 b) {
@@ -2515,10 +2537,6 @@ void markWasmRoots(JSRuntime* rt, bool minor = false);
 void sweepWasmExternRefs(JSRuntime* rt);
 void markWasmNativeObj(JSRuntime* rt, JSObject* o);
 void destroyWasmNativeObj(JSObject& o);
-namespace rivr_wasm {
-void saveFrames(void*& trap, void*& exn);
-void restoreFrames(void* trap, void* exn);
-}  // namespace rivr_wasm
 inline void destroyWasmState(JSWasmState* st);
 inline u32 wasmGetCallDepth(const JSWasmState* st);
 inline void wasmSetCallDepth(JSWasmState* st, u32 d);
@@ -3159,6 +3177,8 @@ struct JSRuntime : JSIntrinsics {
   std::vector<std::unique_ptr<VmAsyncResult>> asyncBundles;
   std::unordered_map<Sym, std::vector<JitImage*>> extPatchIdx;
   std::vector<JSVal> jitPinnedRoots;
+  JSVal settleFns[2] = {JS_UNDEF, JS_UNDEF};  // what asynchronous functions that never wait call, see emitSettled()
+  JSVal settleFn(JSNativeFn how);
   std::vector<std::shared_ptr<JitCode>> jitCode;
   u32 jitRunNo = 0;         // of the last search for running code
   std::vector<const JitCode*> jitRunning;  // what it found
@@ -3821,7 +3841,6 @@ struct JSRuntime : JSIntrinsics {
   u32 propLength = 0, propByteLength = 0, propByteOffset = 0, propBuffer = 0, propCallee = 0;
   u32 idxPids[16] = {};
   std::vector<u32> argsShapes[2];  // by the number of arguments, sloppy and strict
-  JSString* strArguments = nullptr;
   JSVal valTypeUndef = JS_UNDEF, valTypeBool = JS_UNDEF, valTypeNum = JS_UNDEF, valTypeStr = JS_UNDEF;
   JSVal valTypeObj = JS_UNDEF, valTypeFunc = JS_UNDEF, valTypeSym = JS_UNDEF, valTypeBigint = JS_UNDEF;
   bool customHasInstance = false;
@@ -4874,6 +4893,7 @@ struct JSRuntime : JSIntrinsics {
     return shapes[o->shapeId].propSlot.has(pid) || (__builtin_expect(pid == propLastIndex, 0) && bareRe(o));
   }
   [[gnu::noinline, gnu::cold]] int mappedArgIdx(const JSObject* o, u32 pid) const;
+  [[gnu::noinline, gnu::cold]] Upval* unmapArg(JSObject* o, u32 pid);
   [[gnu::noinline, gnu::cold]] bool getMappedArg(const JSObject* o, u32 pid, JSVal& out) const;
   [[gnu::noinline, gnu::cold]] int setMappedArg(JSObject* o, u32 pid, JSVal val);
   inline bool objGetOwn(const JSObject* o, u32 pid, JSVal& out) const {
@@ -5626,8 +5646,6 @@ struct JSRuntime : JSIntrinsics {
   PropMeta argsDefaultMeta(const JSObject* o, u32 pid) const {
     if (pid == propLength || pid == propSymIterator)
       return PropMeta{true, false, true};
-    if (pid == propSymToStringTag)
-      return PropMeta{false, false, true};
     if (pid == propCallee)
       return (o->flags & OBJ_HAS_ACC) ? PropMeta{false, false, false} : PropMeta{true, false, true};
     return PropMeta{true, true, true};
@@ -5807,7 +5825,7 @@ struct JSRuntime : JSIntrinsics {
     return in.fnProto;
   }
   static inline bool funcHasLazyProto(const JSClosure* cl) {
-    return cl && !cl->native && cl->proto && (cl->proto->isGen || (!cl->proto->isArrow && !cl->proto->isMethod && !cl->proto->isAsync));
+    return cl && !cl->native && cl->proto && (cl->proto->isGen || !(cl->proto->isArrow || cl->proto->isMethod || cl->proto->isAsync));
   }
   // Whether `pid` is a property that the function has without an entry in props
   bool isFuncBuiltin(const JSClosure* cl, u32 pid) const {
@@ -6041,7 +6059,7 @@ struct JSRuntime : JSIntrinsics {
   JSVal delElem(JSVal objVal, JSVal idxVal, bool strict = false);
 
   inline bool isPlainDefaultToPrim(JSObject* o) {
-    if (__builtin_expect((o->flags & (OBJ_PROXY | OBJ_HAS_ACC | OBJ_NATIVE | OBJ_DICT | OBJ_EXOTIC_PROTO)) != 0, 0))
+    if (__builtin_expect((o->flags & (OBJ_PROXY | OBJ_HAS_ACC | OBJ_NATIVE | OBJ_DICT | OBJ_EXOTIC_PROTO | OBJ_ARGS_META)) != 0, 0))
       return false;
     Shape& osh = shapes[o->shapeId];
     if (__builtin_expect(!osh.multiProto && osh.uniqueProto == o->proto && osh.plainToPrimEpoch == protoEpoch, 1))
@@ -7070,6 +7088,7 @@ inline JSVal natObjectHasOwn(JSRuntime* rt, JSVal, const JSVal* a, u32 n) {
   return hasOwnVal(rt, a[0], toPropKey(rt, n > 1 ? a[1] : JS_UNDEF)) ? JS_TRUE : JS_FALSE;
 }
 JSVal natObjectDefineProperties(JSRuntime* rt, JSVal, const JSVal* a, u32 n);
+void defineFromProps(JSRuntime* rt, JSVal obj, JSVal props);
 JSVal natObjectGetOwnPropDesc(JSRuntime* rt, JSVal, const JSVal* a, u32 n);
 JSVal natObjPropIsEnum(JSRuntime* rt, JSVal th, const JSVal* a, u32 n);
 JSVal natObjIsPrototypeOf(JSRuntime* rt, JSVal th, const JSVal* a, u32 n);
@@ -7478,10 +7497,10 @@ inline JSVal natDateToISOString(JSRuntime* rt, JSVal th, const JSVal*, u32) {
   return fromPtr(TAG_STR, rt->newString(formatIsoDate(t)));
 }
 inline JSVal natDateToJSON(JSRuntime* rt, JSVal th, const JSVal*, u32) {
-  auto* d = asNativeVal<JSDate, NK_DATE>(th);
-  if (!d || !std::isfinite(d->ms))
-    return JS_NULL;
-  return fromPtr(TAG_STR, rt->newString(formatIsoDate(d->ms)));
+  if (!isObjectLike(th))
+    th = rt->boxPrimitive(th);
+  const JSVal tv = rt->toPrimitive(th, "number");
+  return isNum(tv) && !std::isfinite(asNum(tv)) ? JS_NULL : rt->call(rt->getProp(th, rt->internProp("toISOString")), th, nullptr, 0);
 }
 inline JSVal natDateGetYear(JSRuntime* rt, JSVal th, const JSVal*, u32) {
   double t = requireDate(rt, th)->ms;
@@ -12648,7 +12667,7 @@ inline void JSRuntime::dropJitLoops(JSProto* p) {
     p->osr->osrEntries.clear();
     p->osr->osrTried.clear();
   }
-  if (p->isGen || p->isAsync) {  // what is being made for it relies on the same
+  if (p->suspends()) {  // what is being made for it relies on the same
     ++p->jitProtoEpoch;
     p->asyncQueued = 0;
   }
@@ -12763,6 +12782,9 @@ inline JSVal js_get_super_elem(JSRuntime* rt, JSClosure* cl, JSVal thisVal, JSVa
   return rt->superGet(sp ? fromPtr(TAG_OBJ, sp) : JS_NULL, rt->propKeyId(key), thisVal);
 }
 JSVal natThrowTypeError(JSRuntime* rt, JSVal th, const JSVal*, u32);
+// The promises of asynchronous functions that never wait
+JSVal natAsyncReturned(JSRuntime* rt, JSVal, const JSVal* a, u32);
+JSVal natAsyncThrew(JSRuntime* rt, JSVal, const JSVal* a, u32);
 [[gnu::noinline, gnu::cold]] u32 makeArgsShape(JSRuntime* rt, u32 argc, bool strict);
 [[gnu::noinline, gnu::cold]] JSVal js_make_arguments(JSRuntime* rt, JSClosure* cl, JSVal* paramCells, const JSVal* args, uintptr_t argc);
 [[gnu::noinline, gnu::cold]] JSVal js_args_elem_slow(JSRuntime* rt, JSClosure* cl, JSVal* paramCells, const JSVal* args, uintptr_t argc, JSVal idx);
@@ -13042,6 +13064,10 @@ inline JSVal js_has_priv(JSRuntime* rt, JSVal obj, uintptr_t pid) {
   return rt->privHas(obj, (u32)pid) ? JS_TRUE : JS_FALSE;
 }
 JSVal js_new_regex(JSRuntime* rt, JSProto* pr, uintptr_t idx);
+// ToPropertyKey, but numbers stay as they are
+inline JSVal js_tokey(JSRuntime* rt, JSVal v) {
+  return isNum(v) || isTag(v, TAG_STR) || isSym(v) ? v : rt->propKeyToVal(rt->propKeyId(v));
+}
 inline JSVal js_tostr(JSRuntime* rt, JSVal v) {
   if (isTag(v, TAG_STR))
     return v;
@@ -13094,6 +13120,8 @@ struct Lexer : LexState {
     static_cast<LexState&>(*this) = s;
     return *this;
   }
+  // At a word that is a keyword here but a name elsewhere, which has to be written without escapes
+  bool isWord(std::string_view w) const { return kind == T_ID && text == w && pos - tokStart == w.size(); }
   std::string_view keep(const std::string& s, size_t from) {
     const std::string_view here = src.substr(from, s.size());
     return here == s ? here : std::string_view(cooked.emplace_back(s));
@@ -13520,6 +13548,7 @@ struct Parser {
   } jumps;
   size_t ownLabels = 0;               // labels right in front of the next statement
   bool listItem = false;              // the next statement is one of a list, not the body of another one
+  bool caseItem = false;              // ... and right in a clause of a switch
   bool atTop = false;                 // ... of the program
   bool hostModule = false;            // the next body is a module, which the host has put in a function
   bool noIn = false;                  // `in` ends the expression: the head of a for statement
@@ -13822,7 +13851,7 @@ struct Parser {
   std::unordered_map<const Ast*, ImportSource> importSources;
   void parseImportSource(Ast* n);
   void eatFrom() {
-    if (!(lex.kind == T_ID && lex.text == "from"))
+    if (!lex.isWord("from"))
       err("unexpected token");
     lex.next();
   }
@@ -13974,6 +14003,7 @@ struct Compiler {
     std::vector<WithBinding> withSlots;
     const EvalSite* evalSite = nullptr;  // of an eval in `with`
     const EvalVars* evalVars = nullptr;
+    bool inParams = false;     // in the parameter list, whose names an eval there can not declare again
     bool ownEvalVars = false;
     std::vector<u32> withTemps;  // locals of emitWithBase() and emitStoreWith(), used as a stack
     size_t withTempsUsed = 0;
@@ -14955,6 +14985,14 @@ struct Compiler {
     emit(BcOp::Pop);
   }
 
+  // The promise of a function that never waits, for what the next instruction pushes
+  template <class Fn>
+  void emitSettled(JSNativeFn how, Fn&& value) {
+    emitVal(JS_UNDEF);
+    emitVal(rt.settleFn(how));
+    value();
+    emit(BcOp::CallMethod, addCallIC(), 1);
+  }
   void addCleanup(CleanupItem item) {
     item.tryDepth = fc->tryDepth;
     fc->activeFinallies.push_back(item);
@@ -14969,6 +15007,9 @@ struct Compiler {
   void emitExit(Exit ex, u32 retSlot = UINT32_MAX);
 
   void compileBlockBody(const Ast* blk, bool isProgramRoot);
+  template <class Body>
+  void compileWithDisposal(bool isAsyncUsing, Body&& body);
+  const Ast* disposedFor = nullptr;  // the statement whose own `using` is being compiled
 
   // var a = 1 in `with` assigns to the property a, if there is one
   bool emitVarInWith(const std::string& name) {
@@ -15062,8 +15103,9 @@ inline void JSRuntime::resumeAwait(JSObject* genObj, bool ok, JSVal v, bool ofRe
   auto* gp = asNative<JSGenObj, NK_GEN>(genObj);
   gp->awaiting = false;
   gp->returnAwaited = ok && ofReturn;
+  const bool requests = gp->isAsyncGen;
   stepGen(genObj, !ok ? RESUME_THROW : ofReturn ? RESUME_RETURN : RESUME_NEXT, v);
-  if (gp->isAsyncGen && !gp->awaiting)
+  if (requests && !gp->awaiting)
     pumpAsyncGen(genObj);
 }
 
@@ -15384,7 +15426,7 @@ JSVal JSRuntime::execBytecode(JSClosure* cl, JSVal thisVal, const JSVal* argv, u
     }
     case BcOp::PushTry:
       if constexpr (IsGen) {
-        gp->tryStack.push_back(JSGenObj::TryEntry{in.imm, gp->stack.size(), in.aux != 0});
+        gp->tryStack().push_back(JSGenObj::TryEntry{in.imm, gp->stack.size(), in.aux != 0});
       } else {
         if (!tryStack)
           tryStack.make(this);
@@ -15409,8 +15451,8 @@ JSVal JSRuntime::execBytecode(JSClosure* cl, JSVal thisVal, const JSVal* argv, u
       break;
     case BcOp::PopTry:
       if constexpr (IsGen) {
-        if (!gp->tryStack.empty())
-          gp->tryStack.pop_back();
+        if (gp->tries())
+          gp->tryStack().pop_back();
       } else if (tryStack && !tryStack->empty()) {
         errTop = tryStack->back().ef.prev;
         tryStack->pop_back();
@@ -15664,7 +15706,8 @@ JSVal JSRuntime::execBytecode(JSClosure* cl, JSVal thisVal, const JSVal* argv, u
     case BcOp::Await:
       if constexpr (IsGen) {
         JSVal av = pop();
-        av = natPromiseResolve(this, fromPtr(TAG_FUNC, promiseCtor), &av, 1);  // its errors are those of this step
+        if (isObjectLike(av))
+          av = natPromiseResolve(this, fromPtr(TAG_FUNC, promiseCtor), &av, 1);  // its errors are those of this step
         gp->state = JSGenObj::GEN_SUSPENDED_YIELD;
         if (gp->isAsyncGen)
           gp->awaiting = true;
@@ -15728,6 +15771,12 @@ JSVal JSRuntime::execBytecode(JSClosure* cl, JSVal thisVal, const JSVal* argv, u
 
 // The generator goes on with the result of a promise, for return(v) as its result
 inline void JSRuntime::awaitInGen(JSObject* genObj, JSVal promise, bool ofReturn) {
+  if (!isObjectLike(promise)) {  // as after a promise that has this value
+    Microtask& mt = newJob(ofReturn ? JOB_AWAIT_RETURN : JOB_AWAIT, JS_UNDEF, promise);
+    mt.state = JSPromise::P_FULFILLED;
+    mt.child = genObj;
+    return;
+  }
   JSVal roots[2] = {fromPtr(TAG_OBJ, genObj), promise};
   GcFrame gf{gcTop, roots, 2};
   gcTop = &gf;
@@ -15755,8 +15804,8 @@ inline void JSRuntime::pumpAsyncGen(JSObject* genObj) {
   auto* gp = asNative<JSGenObj, NK_GEN>(genObj);
   if (!gp || !gp->isAsyncGen)
     return;
-  while (!gp->reqQueue.empty() && !gp->awaiting && gp->state != JSGenObj::GEN_EXECUTING) {
-    const auto req = gp->reqQueue.take();
+  while (gp->rarely && !gp->rarely->reqQueue.empty() && !gp->awaiting && gp->state != JSGenObj::GEN_EXECUTING) {
+    const auto req = gp->rarely->reqQueue.take();
     gp->promiseObj = req.promiseObj;
     wbObj(genObj);
     stepGen(genObj, req.kind, req.arg);
@@ -16435,6 +16484,7 @@ struct JitLower {
     H_HASPRIV,
     H_NEWREGEX,
     H_TOSTR,
+    H_TOKEY,
     H_CONCAT,
     H_THROW,
     H_THROW_TDZ,

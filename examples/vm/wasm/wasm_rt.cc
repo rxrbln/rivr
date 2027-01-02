@@ -72,8 +72,6 @@ struct JumpFrame : TrapFrame {
   jmp_buf env;
 };
 
-thread_local CallState gCalls;
-
 inline void link(TrapFrame& frame, WasmCtx* ctx, TrapExit leave, void* host) {
   frame.prev = gCalls.trap;
   frame.exn = gCalls.exn;
@@ -175,6 +173,7 @@ struct ConstReader {
   const uint8_t* p;
   size_t n;
   size_t pos = 0;
+  bool sawExn = false;
 
   bool eof() const { return pos >= n; }
   bool readByte(uint8_t& out) {
@@ -260,16 +259,6 @@ CallState& callState() { return gCalls; }
 
 bool hasHandler() { return gCalls.exn != nullptr; }
 
-void saveFrames(void*& trap, void*& exn) {
-  trap = gCalls.trap;
-  exn = gCalls.exn;
-}
-
-void restoreFrames(void* trap, void* exn) {
-  gCalls.trap = static_cast<TrapFrame*>(trap);
-  gCalls.exn = static_cast<ExnFrame*>(exn);
-}
-
 // ============================================================================
 // Memory (unshared growable + shared fixed-base atomic with wait/notify)
 // ============================================================================
@@ -327,7 +316,7 @@ bool Memory::init(uint64_t initialPages, uint64_t maxPages, bool hasMax, bool sh
 
   uint64_t cap = is64 ? MAX_PAGES_64 : MAX_PAGES;
   uint64_t effMax = hasMax ? maxPages : cap;
-  if (initialPages > cap || effMax > cap || initialPages > effMax)
+  if (initialPages > std::min(cap, _pageLimit) || initialPages > effMax)
     return false;
   if (shared && !hasMax)
     return false;
@@ -368,10 +357,10 @@ bool Memory::init(uint64_t initialPages, uint64_t maxPages, bool hasMax, bool sh
 #endif
 
   if (shared) {
-    size_t reserveBytes = (size_t)_maxPages * PAGE_SIZE;
+    size_t reserveBytes = (size_t)std::min({effMax, cap, _pageLimit}) * PAGE_SIZE;
     if (reserveBytes > 0) {
 #ifdef RIVR_WASM_HAS_MMAP
-      void* p = mmap(nullptr, reserveBytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+      void* p = mmap(nullptr, reserveBytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
       if (p == MAP_FAILED)
         return false;
       _base = static_cast<uint8_t*>(p);
@@ -403,9 +392,9 @@ int64_t Memory::grow(uint64_t delta) {
 
   {
     std::lock_guard<std::mutex> lk(_mu);
-    uint64_t cap = _is64 ? MAX_PAGES_64 : MAX_PAGES;
+    const uint64_t cap = std::min<uint64_t>({_maxPages, _pageLimit, _is64 ? MAX_PAGES_64 : MAX_PAGES});
     prevPages = _pages.load(std::memory_order_relaxed);
-    if (delta > _maxPages || prevPages > _maxPages - delta || prevPages + delta > cap)
+    if (delta > cap || prevPages > cap - delta)
       return -1;
 
     uint64_t nextPages = prevPages + delta;
@@ -568,6 +557,28 @@ uint32_t Memory::atomicNotify(uint64_t addr, uint32_t count) {
 void Table::attach(Instance* user) {
   _users.insert(user);
   user->placeTable(*this);
+}
+
+static const char* limitsMismatch(const Limits& wanted, uint64_t size, bool hasMax, uint64_t max, bool is64) {
+  if (is64 != wanted.is64)
+    return "address type mismatch";
+  if (size < wanted.min)
+    return "too small";
+  if (wanted.hasMax && (!hasMax || max > wanted.max))
+    return "maximum size mismatch";
+  return nullptr;
+}
+
+const char* Memory::mismatch(const Limits& wanted) const {
+  if (_shared != wanted.shared)
+    return "shared flag mismatch";
+  return limitsMismatch(wanted, pages(), _hasMax, maxPages(), _is64);
+}
+
+const char* Table::mismatch(ValType wantedElem, const Limits& wanted) const {
+  if (_elemType != wantedElem)
+    return "element type mismatch";
+  return limitsMismatch(wanted, size(), _hasMax, _max, _is64);
 }
 
 int32_t Table::grow(uint32_t delta, const TableEntry& init) {
@@ -1207,12 +1218,8 @@ bool Instance::instantiate(std::shared_ptr<Module> mod, const HostImports& impor
       if (it == imports.tables.end() || !it->second)
         return fail("missing table import: " + key);
       const auto& tbl = it->second;
-      if (tbl->elemType() != imp.tableElemType)
-        return fail("table import element type mismatch: " + key);
-      if (tbl->size() < imp.tableLimits.min)
-        return fail("table import too small: " + key);
-      if (imp.tableLimits.hasMax && (!tbl->hasMax() || tbl->max() > imp.tableLimits.max))
-        return fail("table import max limit mismatch: " + key);
+      if (const char* why = tbl->mismatch(imp.tableElemType, imp.tableLimits))
+        return fail(std::string("table import, ") + why + ": " + key);
       _tables.push_back(tbl);
       break;
     }
@@ -1221,14 +1228,8 @@ bool Instance::instantiate(std::shared_ptr<Module> mod, const HostImports& impor
       if (it == imports.memories.end() || !it->second)
         return fail("missing memory import: " + key);
       const auto& mem = it->second;
-      if (mem->isShared() != imp.memLimits.shared)
-        return fail("memory import shared flag mismatch: " + key);
-      if (mem->is64() != imp.memLimits.is64)
-        return fail("memory import address type mismatch: " + key);
-      if (mem->pages() < imp.memLimits.min)
-        return fail("memory import too small: " + key);
-      if (imp.memLimits.hasMax && (!mem->hasMax() || mem->maxPages() > imp.memLimits.max))
-        return fail("memory import max limit mismatch: " + key);
+      if (const char* why = mem->mismatch(imp.memLimits))
+        return fail(std::string("memory import, ") + why + ": " + key);
       _mems.push_back(mem);
       break;
     }
@@ -1248,7 +1249,7 @@ bool Instance::instantiate(std::shared_ptr<Module> mod, const HostImports& impor
         return fail("missing tag import: " + key);
       if (imp.typeIdx >= _mod->types.size())
         return fail("invalid tag import type: " + key);
-      if (it->second->type.params != _mod->types[imp.typeIdx].params)
+      if (it->second->rtt != _mod->rtts[imp.typeIdx])
         return fail("tag import type mismatch: " + key);
       _tags.push_back(it->second);
       break;
@@ -1271,6 +1272,7 @@ bool Instance::instantiate(std::shared_ptr<Module> mod, const HostImports& impor
   options.verifyIR = verifyIR;
   options.guardMem0 = sizeof(void*) >= 8 && !_mems.empty() && _mems[0] && _mems[0]->isGuarded();
   options.isPolled = (bool)(_poll = imports.poll);
+  options.tier = imports.tier;
   _helpers = imports.helpers;
   std::string compErr;
   _failure = Failure::Compile;
@@ -1285,7 +1287,9 @@ bool Instance::instantiate(std::shared_ptr<Module> mod, const HostImports& impor
   // 3. Allocate defined tables.
   _failure = Failure::Trap;  // all that can fail from here on
   for (const TableDef& td : _mod->tables) {
-    auto tbl = std::make_shared<Table>(td.elemType, (uint32_t)td.limits.min, (uint32_t)td.limits.max, td.limits.hasMax);
+    if (td.limits.min > Table::MAX_SIZE)
+      return fail("initial size of a table is over the limit");
+    auto tbl = std::make_shared<Table>(td.elemType, (uint32_t)td.limits.min, td.limits.max, td.limits.hasMax, td.limits.is64);
     if (td.hasInit && td.limits.min > 0) {
       Val iv;
       if (!evalConstExpr(td.init, td.elemType, iv, outError))
@@ -1304,10 +1308,8 @@ bool Instance::instantiate(std::shared_ptr<Module> mod, const HostImports& impor
   }
 
   // 4b. Allocate defined exception tags.
-  for (uint32_t tidx : _mod->tags) {
-    FuncType ft = tidx < _mod->types.size() ? _mod->types[tidx] : FuncType{};
-    _tags.push_back(std::make_shared<Tag>(std::move(ft)));
-  }
+  for (uint32_t tidx : _mod->tags)
+    _tags.push_back(std::make_shared<Tag>(_mod->rtts[tidx]));
 
   // Sync context before active element segments expose ownerCtx = &_ctx in imported tables.
   _memViews.assign(_mems.size(), {});
@@ -1340,13 +1342,16 @@ bool Instance::instantiate(std::shared_ptr<Module> mod, const HostImports& impor
 
     if (seg.mode == 0) {  // active
       Val offVal;
-      if (!evalConstExpr(seg.offset, ValType::I32, offVal, outError))
+      if (seg.tableIdx >= _tables.size())
+        return fail("element segment out of bounds");
+      const bool is64 = _tables[seg.tableIdx]->is64();
+      if (!evalConstExpr(seg.offset, is64 ? ValType::I64 : ValType::I32, offVal, outError))
         return false;
-      uint32_t off = (uint32_t)offVal.u.i32;
-      if (seg.tableIdx >= _tables.size() || (uint64_t)off + vals.size() > _tables[seg.tableIdx]->size())
+      const uint64_t off = is64 ? (uint64_t)offVal.u.i64 : (uint32_t)offVal.u.i32, size = _tables[seg.tableIdx]->size();
+      if (off > size || size - off < vals.size())
         return fail("element segment out of bounds");
       for (size_t k = 0; k < vals.size(); k++)
-        _tables[seg.tableIdx]->set(off + (uint32_t)k, vals[k]);
+        _tables[seg.tableIdx]->set((uint32_t)(off + k), vals[k]);
       _elemDropped[i] = true;
     } else if (seg.mode == 2) {  // declarative
       _elemDropped[i] = true;

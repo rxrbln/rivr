@@ -22,7 +22,6 @@ void JSRuntime::initBuiltins() {
   strProto = newBuiltinObj(objProto);
   numProto = newBuiltinObj(objProto);
   boolProto = newBuiltinObj(objProto);
-  // ECMA-262 has these three as objects around "", 0 and false
   attachNative<JSPrimBox, NK_PRIM_BOX>(numProto, JSPrimBox{fromNum(0.0)});
   attachNative<JSPrimBox, NK_PRIM_BOX>(boolProto, JSPrimBox{JS_FALSE});
   attachNative<JSPrimBox, NK_PRIM_BOX>(strProto, JSPrimBox{fromPtr(TAG_STR, emptyStr)});
@@ -162,7 +161,6 @@ void JSRuntime::initBuiltins() {
   if (first) {
     customHasInstance = false;
     propCallee = internProp("callee");
-    strArguments = newString("Arguments", true);
     valTypeUndef = fromPtr(TAG_STR, internLitStr("undefined"));
     valTypeBool = fromPtr(TAG_STR, internLitStr("boolean"));
     valTypeNum = fromPtr(TAG_STR, internLitStr("number"));

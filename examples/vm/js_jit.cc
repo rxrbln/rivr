@@ -614,6 +614,7 @@ u32 JitLower::getH(u32 id) {
       {"js_has_priv", (void*)&js_has_priv, kValTy, 3, {IT_W, kValTy, IT_W}},
       {"js_new_regex", (void*)&js_new_regex, kValTy, 3, {IT_W, IT_W, IT_W}},
       {"js_tostr", fromClean<&js_tostr>(), kValTy, 2, {IT_W, kValTy}},
+      {"js_tokey", fromClean<&js_tokey>(), kValTy, 2, {IT_W, kValTy}},
       {"js_concat", fromClean<&js_concat>(), kValTy, 3, {IT_W, IT_W, IT_W}},
       {"js_throw", (void*)&js_throw, kValTy, 2, {IT_W, kValTy}},
       {"js_throw_tdz", (void*)&js_throw_tdz, kValTy, 2, {IT_W, IT_W}},
@@ -8597,12 +8598,12 @@ void JitLower::verifyIrTypes(const IRModule& M) {
     if (osrPc == UINT32_MAX && !asyncOnly) {
       root->callCount = 0;
       root->totalBackedges = 0;
-      if (root->isGen || root->isAsync)
+      if (root->suspends())
         root->genSteps = 0;
     }
     return false;
   };
-  const bool isGenRoot = root->isGen || root->isAsync;
+  const bool isGenRoot = root->suspends();
   if (!asyncOnly && isLargeForJit()) {
     if (!jitShareLeft())
       return false;
