@@ -34,11 +34,11 @@ inline std::string_view region_name(Locale locale, std::string_view code) {
 inline std::string_view region_name(Locale, std::string_view code) { return code; }
 #endif
 
-// Calls put(name) for the zones of places, by the names of CLDR
+// Calls put(name) for the zones besides UTC, by the names of CLDR
 template <class Put> void each_zone([[maybe_unused]] Put&& put) {
 #if LIB_INTL_ZONES
     each_text(data::kZoneNames, [&](size_t, std::string_view name) {
-        if (name.find('/') != name.npos && name.compare(0, 4, "Etc/") != 0) put(name);
+        if (name.find('/') != name.npos && name != "Etc/GMT" && name != "Etc/UTC") put(name);
         return false;
     });
 #endif

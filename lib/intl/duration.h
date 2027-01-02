@@ -16,22 +16,29 @@ using Duration = std::array<double, kDurationUnits>; // whole numbers of one sig
 
 // ECMA-402 13.5.4, IsValidDuration
 inline bool is_valid(const Duration& d) {
-    constexpr double kMostCalendar = 4294967296.0, kMostSeconds = 9007199254740992.0; // 2^32, 2^53
-    constexpr double kInSecond[] = {86400, 3600, 60, 1}, kOfSecond[] = {1e3, 1e6, 1e9};
-    bool             minus = false, plus = false;
-    for (const double v : d) {
-        if (!std::isfinite(v)) return false;
-        minus |= v < 0, plus |= v > 0;
+    constexpr double   kMostCalendar = 4294967296.0, kMostSeconds = 9007199254740992.0; // 2^32, 2^53
+    constexpr uint64_t kInSecond[] = {86400, 3600, 60, 1}, kOfSecond[] = {1000, 1000000, 1000000000};
+    bool               minus = false, plus = false;
+    uint64_t           seconds = 0, rest = 0; // what is less than a second, in nanoseconds
+    for (size_t i = 0; i < kDurationUnits; ++i) {
+        const double v = std::fabs(d[i]);
+        minus |= d[i] < 0, plus |= d[i] > 0;
+        if (i < 3) {
+            if (!(v < kMostCalendar)) return false;
+        } else if (i < 7) {
+            if (!(v * static_cast<double>(kInSecond[i - 3]) < kMostSeconds)) return false;
+            seconds += static_cast<uint64_t>(v) * kInSecond[i - 3];
+        } else {
+            const uint64_t size = kOfSecond[i - 7];
+            if (!(v < kMostSeconds * static_cast<double>(size))) return false;
+            // A long division, as a double of this size is exact in two parts only
+            const double   high = std::floor(v / kMostCalendar);
+            const uint64_t h = static_cast<uint64_t>(high), low = (h % size << 32) + static_cast<uint64_t>(v - high * kMostCalendar);
+            seconds += (h / size << 32) + low / size;
+            rest += low % size * (1000000000 / size);
+        }
     }
-    if ((minus && plus) || std::fabs(d[0]) >= kMostCalendar || std::fabs(d[1]) >= kMostCalendar || std::fabs(d[2]) >= kMostCalendar) return false;
-    double seconds = 0, rest = 0; // what is less than a second, in nanoseconds
-    for (size_t i = 0; i < std::size(kInSecond); ++i) seconds += std::fabs(d[3 + i]) * kInSecond[i];
-    for (size_t i = 0; i < std::size(kOfSecond); ++i) {
-        const double v = std::fabs(d[7 + i]), part = std::fmod(v, kOfSecond[i]);
-        seconds += (v - part) / kOfSecond[i];
-        rest += part * (1e9 / kOfSecond[i]);
-    }
-    return seconds + std::floor(rest / 1e9) < kMostSeconds;
+    return !(minus && plus) && seconds + rest / 1000000000 < static_cast<uint64_t>(kMostSeconds);
 }
 
 struct DurationOptions {
@@ -149,7 +156,7 @@ inline bool parse_duration(std::string_view text, Duration& out) {
     size_t     at = 0;
     bool       minus = false, any = false, time = false;
     const auto lower = [&](size_t i) { return i < text.size() ? static_cast<char>(text[i] | 0x20) : '\0'; };
-    if (lower(at) == ('+' | 0x20) || lower(at) == '-') minus = text[at++] == '-';
+    if (!text.empty() && (text[0] == '+' || text[0] == '-')) minus = text[at++] == '-';
     if (lower(at++) != 'p') return false;
     size_t next = 0; // the units are in their order
     while (at < text.size()) {
@@ -161,7 +168,7 @@ inline bool parse_duration(std::string_view text, Duration& out) {
         while (at < text.size() && text[at] >= '0' && text[at] <= '9') ++at;
         if (at == from || at == text.size()) return false;
         double value = 0;
-        std::from_chars(text.data() + from, text.data() + at, value);
+        if (std::from_chars(text.data() + from, text.data() + at, value).ec != std::errc()) return false; // beyond all limits
         std::string_view fraction;
         if (text[at] == '.' || text[at] == ',') {
             const size_t begin = ++at;

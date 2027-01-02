@@ -99,7 +99,11 @@ public:
             if (options.date_style != DateStyle::None) {
                 const std::string_view text = of(Item::FullDate, options.date_style);
                 date = data::one_of(text, 0);
-                _hebrew = data::one_of(text, 1) == "hebr";
+                const std::string_view numbers = data::one_of(text, 1);
+                _written = numbers == "hebr" ? Written::Hebrew : numbers == "d=hanidays" ? Written::ChineseDays : numbers == "M=romanlow" ? Written::RomanMonths : Written::Digits;
+                if (numbers == "hanidec")
+                    for (const data::System& system : data::kSystems)
+                        if (system.name == numbers) _digits = system.digits, _digit_size = std::string_view(_digits).size() / 10;
             }
             if (options.time_style != DateStyle::None) {
                 time = data::one_of(of(Item::FullTime, options.time_style), 0);
@@ -195,7 +199,7 @@ public:
             format(_pattern, a, zone_a, out);
             return;
         }
-        a.letters = b.letters = false; // as in ICU
+        a.written = b.written = Written::Digits; // as in ICU
         const Range range = range_of(static_cast<size_t>(differ));
         const auto  both = [&](std::string_view first, std::string_view second, Parts& to) {
             format(first, a, zone_a, to);
@@ -230,6 +234,8 @@ public:
     }
 
 private:
+    enum class Written : uint8_t { Digits, Hebrew, ChineseDays, RomanMonths }; // what some styles have in place of digits
+
     std::string _name;
     DateOptions _options;
     DateTexts   _texts;
@@ -237,23 +243,23 @@ private:
     const char* _digits = "";
     size_t      _digit_size = 1;
     char        _hour = 'H';
-    bool        _hebrew = false;         // the day and the year in Hebrew letters
+    Written     _written = Written::Digits;
     bool        _named_first_year = false; // of an era
 
     struct Shown : Moment {
         CalendarDate date;
-        bool         letters = false;
+        Written      written = Written::Digits;
 
         // 0 to 8 for era, year, month, day, half of the day, hour, minute, second, millisecond; -1 if they are the same
         int largest_difference(const Shown& o) const {
-            const bool differ[] = {date.era != o.date.era, date.year != o.date.year, date.month != o.date.month, date.day != o.date.day, hour / 12 != o.hour / 12,
+            const bool differ[] = {date.era != o.date.era, date.year != o.date.year, date.month != o.date.month || date.leap != o.date.leap, date.day != o.date.day, hour / 12 != o.hour / 12,
                                    hour != o.hour, minute != o.minute, second != o.second, millisecond != o.millisecond};
             for (size_t i = 0; i < std::size(differ); ++i)
                 if (differ[i]) return static_cast<int>(i);
             return -1;
         }
     };
-    Shown shown(const Moment& m) const { return {m, in_calendar(_options.calendar, m.year, m.month + 1, m.day), _hebrew}; }
+    Shown shown(const Moment& m) const { return {m, in_calendar(_options.calendar, m.year, m.month + 1, m.day), _written}; }
 
     // The fields that two points in time can differ in, with the letters that CLDR has for them
     static constexpr struct {
@@ -358,6 +364,10 @@ private:
     Range range_of(size_t differ) const {
         Range          out;
         const Skeleton has(_pattern);
+        if (is_lunar(_options.calendar) && has.has(Field::Year)) { // CLDR has no intervals for the year that they are written with
+            out.second = _pattern;
+            return out;
+        }
         std::string    date, time, plain_date, plain_time; // plain: as short as the skeletons of intervals
         for (size_t i = 0; i < kFields; ++i) {
             const Skeleton::Of& f = has.fields[i];
@@ -474,14 +484,15 @@ private:
         return out;
     }
 
-    void number(Parts& out, Part part, int64_t n, size_t least) const {
+    std::string digits(int64_t n, size_t least) const {
         std::string ascii = std::to_string(n), text;
         if (ascii.size() < least) ascii.insert(0, least - ascii.size(), '0');
         for (const char c : ascii)
             if (c == '-') text += c;
             else text.append(_digits + static_cast<size_t>(c - '0') * _digit_size, _digit_size);
-        out.add(part, text);
+        return text;
     }
+    void number(Parts& out, Part part, int64_t n, size_t least) const { out.add(part, digits(n, least)); }
     // The name from the list of its width: wide, abbreviated, narrow
     std::string_view named(data::DateItem wide, size_t size, size_t index) const {
         const size_t width = size == 4 ? 0 : size == 5 ? 2 : 1;
@@ -506,6 +517,14 @@ private:
         if (out.size() == kLetter) return out + "׳";
         return out.empty() ? out : out.insert(out.size() - kLetter, "״");
     }
+    static std::string chinese_day(int n) {
+        static constexpr const char* kNumbers[] = {"十", "一", "二", "三", "四", "五", "六", "七", "八", "九"};
+        const std::string            last = kNumbers[n % 10];
+        return n % 10 == 0 && n > 10 ? (n == 20 ? "二" : "三") + last : (n <= 10 ? "初" : n < 20 ? "十" : "廿") + last;
+    }
+    static std::string roman_month(int n) {
+        return std::string(static_cast<size_t>(n / 10), 'x') + std::array{"", "i", "ii", "iii", "iv", "v", "vi", "vii", "viii", "ix"}[static_cast<size_t>(n % 10)];
+    }
     void format(std::string_view pattern, const Shown& m, const ZoneText& zone, Parts& out) const {
         using Item = data::DateItem;
         const Skeleton has(pattern);
@@ -524,21 +543,30 @@ private:
             case 'G': out.add(Part::Era, named(Item::ErasWide, n, static_cast<size_t>(m.date.era))); break;
             case 'Y': // some texts of CLDR have it, but do not mean the year of the week
             case 'y': {
-                const int64_t year = m.date.year;
-                if (m.letters && year > 0) out.add(Part::Year, hebrew_number(year));
+                const int64_t year = is_lunar(_options.calendar) ? m.date.year_of_cycle() + 1 : m.date.year;
+                if (m.written == Written::Hebrew && year > 0) out.add(Part::Year, hebrew_number(year));
                 else if (year == 1 && _named_first_year && pattern.find("年") != pattern.npos) out.add(Part::Year, "元");
                 else number(out, Part::Year, n == 2 ? year % 100 : year, n);
                 break;
             }
+            case 'r': number(out, Part::RelatedYear, m.date.year, n); break;
+            case 'U': out.add(Part::YearName, data::one_of(_texts.at(Item::YearNames), static_cast<size_t>(m.date.year_of_cycle()))); break;
             case 'M':
-            case 'L':
-                if (n < 3) number(out, Part::Month, m.date.month_number, n);
-                else out.add(Part::Month, named(c == 'M' ? Item::MonthsWide : Item::MonthsAloneWide, n, static_cast<size_t>(m.date.month)));
+            case 'L': {
+                const std::string text = n < 3 && m.written == Written::RomanMonths ? roman_month(m.date.month_number)
+                                         : n < 3                                    ? digits(m.date.month_number, n)
+                                               : std::string(named(c == 'M' ? Item::MonthsWide : Item::MonthsAloneWide, n, static_cast<size_t>(m.date.month)));
+                out.add(Part::Month, !m.date.leap ? text : Patterns::filled(n < 3 ? _texts.at(Item::LeapMonthNumeric) : named(Item::LeapMonthWide, n, 0), {text}));
                 break;
+            }
             case 'E':
             case 'e':
             case 'c': out.add(Part::Weekday, named(c == 'c' ? Item::DaysAloneWide : Item::DaysWide, n, static_cast<size_t>(m.weekday))); break;
-            case 'd': m.letters ? out.add(Part::Day, hebrew_number(m.date.day)) : number(out, Part::Day, m.date.day, n); break;
+            case 'd':
+                if (m.written == Written::Hebrew) out.add(Part::Day, hebrew_number(m.date.day));
+                else if (m.written == Written::ChineseDays) out.add(Part::Day, chinese_day(m.date.day));
+                else number(out, Part::Day, m.date.day, n);
+                break;
             case 'B':
             case 'b':
             case 'a': {
